@@ -1,0 +1,650 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { AppConfig, Attachment, Comment, Project, Task, TaskStatus, User } from '@shared/types';
+import { api } from './api';
+import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
+import { StatsPage, DependencyPicker } from './pages/Analytics';
+import { ProjectsPage, UsersPage } from './pages/Admin';
+import { LoginPage, BindPage, type MeUser } from './pages/Auth';
+import { BrandLogo } from './components/BrandLogo';
+import { HomePage } from './pages/Home';
+import { ProjectHubPage } from './pages/ProjectHub';
+import Annotator from './components/Annotator';
+import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog } from './components/Views';
+
+type NavKey = 'home' | 'tasks' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
+const NAV_KEYS: NavKey[] = ['home', 'tasks', 'inbox', 'messages', 'activities', 'stats', 'projects', 'users', 'config'];
+
+// 轻量埋点：失败静默，不影响主流程
+function track(event: string, payload?: Record<string, unknown>) {
+  api.post('/telemetry', { event, payload }).catch(() => {});
+}
+
+function Avatar({ name, small }: { name?: string; small?: boolean }) {
+  return <div className={`avatar${small ? ' sm' : ''}`}>{name?.slice(0, 1) ?? '?'}</div>;
+}
+
+function StatusDot({ status }: { status: TaskStatus }) {
+  return <span className={`status-dot ${status === 'IN_PROGRESS' ? 'half' : status === 'DONE' ? 'check' : ''}`} />;
+}
+
+function formatDate(date: string | null) {
+  if (!date) return '—';
+  const [, m, d] = date.split('-');
+  return `${Number(m)} 月 ${Number(d)} 日`;
+}
+
+// 由品牌主题色推导出浅色背景，保持 CSS 变量与设置页一致
+function softColor(hex: string) {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
+  if (!m) return '#EFF6FF';
+  const n = parseInt(m[1], 16);
+  const c = (v: number) => Math.round(v * 0.1 + 255 * 0.9);
+  return `rgb(${c((n >> 16) & 255)}, ${c((n >> 8) & 255)}, ${c(n & 255)})`;
+}
+
+function isOverdue(date: string | null, status: TaskStatus) {
+  if (!date || status === 'DONE') return false;
+  return new Date(`${date}T23:59:59`).getTime() < Date.now();
+}
+
+// 距今天数内的未完成任务（不含已逾期）
+function isDueWithin(date: string | null, status: TaskStatus, days: number) {
+  if (!date || status === 'DONE') return false;
+  const left = new Date(`${date}T23:59:59`).getTime() - Date.now();
+  return left >= 0 && left <= days * 86400000;
+}
+
+type QuickFilter = 'all' | 'todo' | 'overdue' | 'dueSoon';
+const NO_STATUS_OPTIONS: { key: string; label: string }[] = [];
+
+function timeOf(iso: string) {
+  return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+export default function App() {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [projectId, setProjectId] = useState('');
+  // /tasks 为项目中心，/tasks/:id 为具体项目；空串表示停留在项目中心
+  const [taskRouteId, setTaskRouteId] = useState('');
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [tab, setTab] = useState<'comments' | 'activity'>('comments');
+  const [activities, setActivities] = useState<{ id: string; type: string; payload: Record<string, unknown>; createdAt: string; actorId: string }[]>([]);
+  const [query, setQuery] = useState('');
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
+  const [showDone, setShowDone] = useState(true);
+  const [showTodo, setShowTodo] = useState(true);
+  const [picker, setPicker] = useState<'assignee' | 'status' | null>(null);
+  const [draftAssignee, setDraftAssignee] = useState('');
+  const [draftStatus, setDraftStatus] = useState<TaskStatus>('TODO');
+  const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [nav, setNav] = useState<NavKey>('tasks');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
+  const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
+  const [annotating, setAnnotating] = useState<Attachment | null>(null);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [showDeps, setShowDeps] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [showNewTask, setShowNewTask] = useState(false);
+  const [mobileMore, setMobileMore] = useState(false);
+  const [me, setMe] = useState<MeUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  const loadTasks = async (id: string) => {
+    const list = await api.get<Task[]>(`/projects/${id}/tasks?sort=dueDate`);
+    setTasks(list);
+    return list;
+  };
+
+  const reloadBase = async () => {
+    const [p, u, c] = await Promise.all([
+      api.get<Project[]>('/projects'),
+      api.get<User[]>('/users'),
+      api.get<AppConfig>('/config'),
+    ]);
+    setProjects(p); setUsers(u); setConfig(c);
+    return p;
+  };
+
+  const [route, setRoute] = useState(location.pathname);
+  useEffect(() => {
+    const onPop = () => {
+      setRoute(location.pathname);
+      const seg = location.pathname.split('/').filter(Boolean);
+      const key = (seg[0] || 'home') as NavKey;
+      if (NAV_KEYS.includes(key)) setNav(key);
+      if (key === 'tasks') {
+        setTaskRouteId(seg[1] ?? '');
+        // 前进/后退到其他项目时，任务数据与当前项目要一起同步
+        if (seg[1]) { setProjectId(seg[1]); setSelectedId(''); loadTasks(seg[1]).catch(() => {}); }
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    const onExpired = () => { setMe(null); setTaskRouteId(''); navigate('home'); go('/login', true); };
+    window.addEventListener('auth:expired', onExpired);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('auth:expired', onExpired);
+    };
+  }, []);
+  const go = (path: string, replace = false) => {
+    if (replace) history.replaceState({}, '', path); else history.pushState({}, '', path);
+    setRoute(path);
+  };
+  const navigate = (key: NavKey) => {
+    setNav(key);
+    if (key === 'tasks') setTaskRouteId('');
+    go(key === 'home' ? '/' : `/${key}`);
+  };
+
+  const enterApp = async (u: MeUser, replace = false) => {
+    // 保留当前业务路径，刷新 /tasks/p-xxx 时仍停在对应项目
+    const seg = location.pathname.split('/').filter(Boolean);
+    const key = (seg[0] || 'home') as NavKey;
+    const valid = NAV_KEYS.includes(key);
+    setMe(u); setError('');
+    setNav(valid ? key : 'home');
+    setTaskRouteId(key === 'tasks' ? (seg[1] ?? '') : '');
+    go(valid ? location.pathname : '/', replace);
+    setLoading(true);
+    try {
+      const p = await reloadBase();
+      if (p.length) {
+        const saved = localStorage.getItem('todo_project');
+        const pid = p.find((x) => x.id === (key === 'tasks' ? seg[1] : ''))?.id
+          ?? p.find((x) => x.id === saved)?.id ?? p[0].id;
+        setProjectId(pid);
+        await loadTasks(pid);
+      }
+      // 默认不打开任务详情，进入时只显示列表
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '加载失败');
+    } finally { setLoading(false); }
+  };
+
+  useEffect(() => {
+    if (location.pathname === '/bind') { setAuthChecked(true); setLoading(false); return; }
+    (async () => {
+      try {
+        const u = await api.get<MeUser | null>('/auth/me');
+        if (!u) { setMe(null); setAuthChecked(true); setLoading(false); return; }
+        await enterApp(u, true);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '加载失败');
+        setLoading(false);
+      } finally { setAuthChecked(true); }
+    })();
+  }, []);
+
+  const selected = tasks.find((t) => t.id === selectedId) ?? null;
+
+  useEffect(() => {
+    if (!selectedId) return;
+    api.get<Comment[]>(`/tasks/${selectedId}/comments`).then(setComments).catch(() => setComments([]));
+    api.get<Attachment[]>(`/tasks/${selectedId}/attachments`).then(setAttachments).catch(() => setAttachments([]));
+    api.get<typeof activities>(`/tasks/${selectedId}/activities`).then(setActivities).catch(() => setActivities([]));
+  }, [selectedId]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tasks.filter((t) => {
+      if (q && !(t.title.toLowerCase().includes(q) || t.code.toLowerCase().includes(q))) return false;
+      if (quickFilter === 'todo' && t.status === 'DONE') return false;
+      if (quickFilter === 'overdue' && !isOverdue(t.dueDate, t.status)) return false;
+      if (quickFilter === 'dueSoon' && !isDueWithin(t.dueDate, t.status, 3)) return false;
+      return true;
+    });
+  }, [tasks, query, quickFilter]);
+  const undone = useMemo(() => filtered.filter((t) => t.status !== 'DONE'), [filtered]);
+  const done = useMemo(() => filtered.filter((t) => t.status === 'DONE'), [filtered]);
+  const userName = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
+
+  const switchProject = async (id: string, syncUrl = true) => {
+    setProjectId(id); setSelectedId(''); setPicker(null);
+    localStorage.setItem('todo_project', id);
+    if (syncUrl) { setNav('tasks'); setTaskRouteId(id); go(`/tasks/${id}`); }
+    await loadTasks(id);
+  };
+  const openProjectTasks = (id: string) => switchProject(id);
+
+  const patchTask = async (patch: Partial<Task>) => {
+    if (!selected) return;
+    const prev = selected;
+    setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, ...patch } : t));
+    try {
+      const updated = await api.patch<Task>(`/tasks/${selected.id}`, patch);
+      setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then(setActivities).catch(() => {});
+    } catch (e) {
+      setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
+      setError(e instanceof Error && e.message ? `${e.message}（已回滚）` : '更新失败，已回滚');
+    }
+    setPicker(null);
+  };
+
+  const sendComment = async () => {
+    if (!selected || !message.trim()) return;
+    const text = message.trim();
+    setMessage('');
+    const temp: Comment = { id: `tmp-${Date.now()}`, taskId: selected.id, authorId: me?.id ?? '', authorName: me?.name ?? '我', content: text, createdAt: new Date().toISOString() };
+    setComments((cs) => [...cs, temp]);
+    try {
+      const saved = await api.post<Comment>(`/tasks/${selected.id}/comments`, { content: text });
+      setComments((cs) => cs.map((c) => c.id === temp.id ? saved : c));
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then(setActivities).catch(() => {});
+    } catch {
+      setComments((cs) => cs.filter((c) => c.id !== temp.id));
+      setMessage(text);
+      setError('留言发送失败，已回滚');
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setShowSearch(true); }
+      if (e.key === 'Escape') { setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowArchive(false); setPicker(null); setSelectedId(''); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const applyBatch = async (patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean }) => {
+    const ids = [...selectedRows];
+    if (!ids.length) return;
+    try {
+      await api.post('/tasks/batch', { ids, patch });
+      setSelectedRows(new Set());
+      await loadTasks(projectId);
+      setSelectedId('');
+    } catch (e) { setError(e instanceof Error ? e.message : '批量操作失败'); }
+  };
+
+  const moveStatus = async (id: string, status: TaskStatus) => {
+    setTasks((ts) => ts.map((t) => t.id === id ? { ...t, status } : t));
+    try {
+      const updated = await api.patch<Task>(`/tasks/${id}`, { status });
+      setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
+    } catch (e) { loadTasks(projectId); setError(e instanceof Error && e.message ? `${e.message}（已恢复）` : '状态更新失败，已恢复'); }
+  };
+
+  const uploadFile = async (file: File) => {
+    if (!selected) return;
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const res = await fetch(`/api/tasks/${selected.id}/attachments`, { method: 'POST', body: form });
+      const json = await res.json();
+      if (json.code !== 0) throw new Error(json.message);
+      const list = await api.get<Attachment[]>(`/tasks/${selected.id}/attachments`);
+      setAttachments(list);
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then(setActivities).catch(() => {});
+    } catch (e) { setError(e instanceof Error ? e.message : '上传失败'); }
+  };
+
+  // 收件箱 / 全局搜索可能指向其他项目的任务，先切项目再选中
+  const openTaskById = async (taskId: string) => {
+    try {
+      const t = await api.get<Task>(`/tasks/${taskId}`);
+      setNav('tasks');
+      await switchProject(t.projectId);
+      setSelectedId(taskId);
+    } catch (e) { setError(e instanceof Error ? e.message : '任务打开失败'); }
+  };
+
+  const saveConfig = async (next: AppConfig) => {
+    const saved = await api.patch<AppConfig>('/config', next);
+    setConfig(saved);
+  };
+
+  const createTask = async (input: { title: string; assigneeId?: string; dueDate?: string }) => {
+    try {
+      const task = await api.post<Task>('/tasks', { projectId, ...input });
+      await loadTasks(projectId);
+      setSelectedId(task.id);
+    } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
+  };
+
+  if (!authChecked) return <div className="app"><div className="detail-empty">加载中…</div></div>;
+  if (route === '/bind') return <BindPage onBound={(u) => enterApp(u, true)} />;
+  if (!me) return <LoginPage onLogin={(u) => enterApp(u, true)} />;
+  if (loading) return <div className="app"><div className="detail-empty">加载中…</div></div>;
+
+  const isAdmin = me.role === 'admin';
+  const statusOptions = config?.task.statuses ?? NO_STATUS_OPTIONS;
+  const doneAll = tasks.filter((t) => t.status === 'DONE').length;
+  const overview = {
+    todo: tasks.length - doneAll,
+    overdue: tasks.filter((t) => isOverdue(t.dueDate, t.status)).length,
+    dueSoon: tasks.filter((t) => isDueWithin(t.dueDate, t.status, 3)).length,
+    completion: tasks.length ? Math.round(doneAll / tasks.length * 100) : 0,
+  };
+  const toggleQuick = (key: Exclude<QuickFilter, 'all'>) => setQuickFilter((f) => f === key ? 'all' : key);
+  const logout = async () => {
+    try { await api.post('/auth/logout', {}); } catch { /* 忽略网络错误 */ }
+    setMe(null); setNav('home'); setTaskRouteId(''); setSelectedId(''); go('/login', true);
+  };
+
+  return (
+    <div className="app" style={{ '--primary': config?.brand.primaryColor ?? '#2563EB', '--primary-soft': softColor(config?.brand.primaryColor ?? '#2563EB') } as React.CSSProperties}>
+      <header className="topbar">
+        <div className="brand"><div className="brand-mark"><BrandLogo size={20} /></div>{config?.brand.name ?? '序点'}</div>
+        <nav className="nav">
+          <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}>工作台</button>
+          <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
+          <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}>收件箱</button>
+          <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}>私信</button>
+          <button className={nav === 'stats' ? 'active' : ''} onClick={() => { navigate('stats'); track('nav_stats'); }}>统计</button>
+          <button className={nav === 'activities' ? 'active' : ''} onClick={() => { navigate('activities'); track('nav_activities'); }}>操作记录</button>
+        </nav>
+        <div className="topbar-right">
+          {isAdmin && <div className="nav nav-admin">
+            <button className={nav === 'projects' ? 'active' : ''} onClick={() => { navigate('projects'); track('nav_projects'); }}>项目</button>
+            <button className={nav === 'users' ? 'active' : ''} onClick={() => { navigate('users'); track('nav_users'); }}>成员</button>
+            <button className={nav === 'config' ? 'active' : ''} onClick={() => { navigate('config'); track('nav_config'); }}>设置</button>
+          </div>}
+          <span className="topbar-divider" />
+          <Avatar name={me.name} /><span className="me-name">{me.name}</span>
+          <button className="logout-btn" onClick={logout} title="退出登录">退出</button>
+        </div>
+      </header>
+
+      {nav === 'home' && <HomePage
+        name={me.name}
+        onOpenTask={openTaskById}
+        onNavigate={navigate}
+        onNewTask={() => { if (projectId) void openProjectTasks(projectId).then(() => setShowNewTask(true)); else navigate('tasks'); }}
+        onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
+      />}
+      {nav === 'tasks' && !taskRouteId && <ProjectHubPage
+        projects={projects} users={users} meId={me.id}
+        onOpen={(id) => { void openProjectTasks(id).catch(() => {}); }}
+        onBack={() => navigate('home')}
+      />}
+      {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
+      {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
+      {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
+      {nav === 'stats' && <StatsPage projects={projects} projectId={projectId} />}
+      {isAdmin && nav === 'projects' && <ProjectsPage projects={projects} users={users} meId={me.id} onChange={() => { reloadBase().catch(() => {}); track('project_changed'); }} />}
+      {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} onChange={() => { reloadBase().catch(() => {}); track('user_changed'); }} />}
+      {isAdmin && nav === 'config' && config && <ConfigPage config={config} onSave={saveConfig} />}
+
+      <div className={`workspace${selected ? ' detail-open' : ''}`} style={{ display: nav === 'tasks' && taskRouteId ? 'flex' : 'none' }}>
+        <section className="list-pane">
+          <div className="project-bar">
+            <button className="hub-back" onClick={() => navigate('tasks')}>‹ 项目列表</button>
+            <select className="project-select" value={projectId} onChange={(e) => switchProject(e.target.value)}>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <span className="breadcrumb">{projects.find((p) => p.id === projectId)?.name}{selected ? ` / ${selected.code}` : ''}</span>
+          </div>
+          <div className="list-head">
+            <div className="list-title-row">
+              <h1 className="list-title">{projects.find((p) => p.id === projectId)?.name ?? '任务'}</h1>
+              <span className="list-subtitle">共 {tasks.length} 条任务</span>
+            </div>
+            <div className="toolbar">
+              <div className="segmented">
+                <button className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')}>列表</button>
+                <button className={viewMode === 'kanban' ? 'on' : ''} onClick={() => setViewMode('kanban')}>看板</button>
+              </div>
+              <input placeholder="本页筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <button className="primary" onClick={() => setShowNewTask(true)}>+ 新任务</button>
+              <div className="tools-menu">
+                <button onClick={() => setToolsOpen(!toolsOpen)}>工具 ▾</button>
+                {toolsOpen && <div className="tools-dropdown">
+                  <button onClick={() => { setShowSearch(true); setToolsOpen(false); }}>🔍 全局搜索 <small>⌘K</small></button>
+                  <button onClick={() => { setShowTemplates(true); setToolsOpen(false); }}>任务模板</button>
+                  <button onClick={() => { setShowArchive(true); setToolsOpen(false); }}>归档任务</button>
+                  <button onClick={() => { navigate('stats'); setToolsOpen(false); }}>统计看板</button>
+                </div>}
+              </div>
+            </div>
+          </div>
+          <div className="overview-strip">
+            <button className={`ov-card${quickFilter === 'todo' ? ' on' : ''}`} onClick={() => toggleQuick('todo')}>
+              <div className="ov-label">未完成</div>
+              <div className="ov-value">{overview.todo}</div>
+              <div className="ov-hint">点击只看未完成</div>
+            </button>
+            <button className={`ov-card warn${quickFilter === 'overdue' ? ' on' : ''}`} onClick={() => toggleQuick('overdue')}>
+              <div className="ov-label">已逾期</div>
+              <div className="ov-value">{overview.overdue}</div>
+              <div className="ov-hint">超过截止日期</div>
+            </button>
+            <button className={`ov-card${quickFilter === 'dueSoon' ? ' on' : ''}`} onClick={() => toggleQuick('dueSoon')}>
+              <div className="ov-label">3 天内到期</div>
+              <div className="ov-value">{overview.dueSoon}</div>
+              <div className="ov-hint">临期任务</div>
+            </button>
+            <button className="ov-card" onClick={() => setQuickFilter('all')}>
+              <div className="ov-label">完成率</div>
+              <div className="ov-value">{overview.completion}%</div>
+              <div className="ov-progress"><i style={{ width: `${overview.completion}%` }} /></div>
+              <div className="ov-hint">{quickFilter === 'all' ? `共 ${tasks.length} 条任务` : '点击清除筛选'}</div>
+            </button>
+          </div>
+          <BatchBar count={selectedRows.size} users={users} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
+          {viewMode === 'kanban' ? (
+            <Kanban tasks={filtered} config={config} users={users} onOpen={setSelectedId} onMove={moveStatus} />
+          ) : (
+            <>
+              <div className="table-head">
+                <span className="th-code">编号</span><span>任务名称</span><span className="th-status">状态</span><span>负责人</span><span>截止日期</span>
+              </div>
+              <div className="task-scroll">
+                <Group title={`未完成 ${undone.length}`} open={showTodo} onToggle={() => setShowTodo(!showTodo)}>
+                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} />)}
+                </Group>
+                <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
+                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} />)}
+                </Group>
+              </div>
+            </>
+          )}
+        </section>
+
+        {selected && <section className="detail-pane">
+          <>
+              <div className="detail-head">
+                <button className="detail-close" onClick={() => setSelectedId('')} title="关闭详情（Esc）">×</button>
+                <button className="detail-back" onClick={() => setSelectedId('')}>‹ 返回</button>
+                <div className="detail-code">{projects.find((p) => p.id === projectId)?.name} / {selected.code}</div>
+                <h2>{selected.title}</h2>
+              </div>
+              <div className="detail-body">
+                <div className="prop-row">
+                  <span className="prop-label">负责人</span>
+                  <div className="popover-wrap">
+                    <button className="clickable" onClick={() => { setDraftAssignee(selected.assigneeId ?? ''); setPicker(picker === 'assignee' ? null : 'assignee'); }}>
+                      <Avatar name={userName(selected.assigneeId)} small />{userName(selected.assigneeId)} <span>▾</span>
+                    </button>
+                    {picker === 'assignee' && (
+                      <div className="popover">
+                        <div style={{ padding: '8px 10px', color: 'var(--muted)', fontSize: 12 }}>更换负责人</div>
+                        {users.map((u) => (
+                          <div key={u.id} className="item" onClick={() => setDraftAssignee(u.id)}>
+                            <Avatar name={u.name} small />{u.name}
+                            {u.id === selected.assigneeId && <span className="tag">当前</span>}
+                            {u.id === draftAssignee && <span className="check">✓</span>}
+                          </div>
+                        ))}
+                        <div className="actions">
+                          <button onClick={() => setPicker(null)}>取消</button>
+                          <button className="primary" onClick={() => patchTask({ assigneeId: draftAssignee })}>确定</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-label">状态</span>
+                  <div className="popover-wrap">
+                    <button className="clickable" onClick={() => { setDraftStatus(selected.status); setPicker(picker === 'status' ? null : 'status'); }}>
+                      <StatusDot status={selected.status} />{config?.task.statuses.find((s) => s.key === selected.status)?.label ?? selected.status} <span>▾</span>
+                    </button>
+                    {picker === 'status' && (
+                      <div className="popover">
+                        {config?.task.statuses.map((s) => (
+                          <div key={s.key} className="item" onClick={() => setDraftStatus(s.key)}>
+                            <StatusDot status={s.key} />{s.label}{s.key === draftStatus && <span className="check">✓</span>}
+                          </div>
+                        ))}
+                        <div className="actions">
+                          <button onClick={() => setPicker(null)}>取消</button>
+                          <button className="primary" onClick={() => patchTask({ status: draftStatus })}>确定</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="prop-row"><span className="prop-label">截止日期</span><span>{formatDate(selected.dueDate)}</span></div>
+                <div className="prop-row">
+                  <span className="prop-label">前置任务</span>
+                  <div className="dep-inline">
+                    {(selected.dependsOn ?? []).length === 0 ? <span className="muted">无</span> : (
+                      selected.dependsOn!.map((depId) => {
+                        const dep = tasks.find((t) => t.id === depId);
+                        return <span key={depId} className={`dep-chip${dep?.status === 'DONE' ? ' done' : ''}`} title={dep?.title}>
+                          {dep?.code ?? depId}{dep?.status === 'DONE' ? ' ✓' : ' · 未完成'}
+                        </span>;
+                      })
+                    )}
+                    <button className="link-btn" onClick={() => setShowDeps(true)}>设置</button>
+                  </div>
+                </div>
+                {config?.task.priority.enabled && selected.priority && (
+
+                  <div className="prop-row"><span className="prop-label">优先级</span><span>{selected.priority}{selected.prioritySource === 'auto' && <small style={{ color: 'var(--muted)', marginLeft: 6 }}>自动</small>}</span></div>
+                )}
+
+                <div className="prop-row">
+                  <span className="prop-label">附件</span>
+                  <div className="attachment-list">
+                    {attachments.map((a) => (
+                      <div key={a.id} className="attachment-chip" title={`${a.fileName}（点击标注）`} onClick={() => a.mimeType.startsWith('image/') && setAnnotating(a)}>
+                        {a.mimeType.startsWith('image/') ? <img src={a.url} alt={a.fileName} /> : <span className="file-icon">📄</span>}
+                        <span className="chip-name">{a.fileName}</span>
+                      </div>
+                    ))}
+                    <input ref={fileInputRef} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = ''; }} />
+                    <button className="add-attachment" onClick={() => fileInputRef.current?.click()}>+ 上传</button>
+                  </div>
+                </div>
+
+                <div className="tabs">
+                  <button className={tab === 'comments' ? 'active' : ''} onClick={() => setTab('comments')}>留言 {comments.length}</button>
+                  <button className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}>动态</button>
+                </div>
+                {tab === 'comments' ? (
+                  comments.map((c) => (
+                    <div className="comment" key={c.id}>
+                      <Avatar name={c.authorName} small />
+                      <div className="comment-body">
+                        <div className="comment-meta"><span className="name">{c.authorName}</span><span className="time">{timeOf(c.createdAt)}</span></div>
+                        <p>{c.content}</p>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  activities.map((a) => (
+                    <div className="comment" key={a.id}>
+                      <Avatar name={userName(a.actorId)} small />
+                      <div className="comment-body">
+                        <div className="comment-meta"><span className="name">{userName(a.actorId)}</span><span className="time">{timeOf(a.createdAt)}</span></div>
+                        <p>{describeActivity(a.type, a.payload)}</p>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="composer">
+                <input placeholder="写留言..." value={message} onChange={(e) => setMessage(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') sendComment(); }} />
+                <button disabled={!message.trim()} onClick={sendComment}>发送</button>
+              </div>
+          </>
+        </section>}
+
+      </div>
+
+      <nav className="mobile-nav">
+        <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}><span>⌂</span>工作台</button>
+        <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}><span>☰</span>任务</button>
+        <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}><span>▣</span>收件箱</button>
+        <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}><span>✉</span>私信</button>
+        <button className={mobileMore ? 'active' : ''} onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
+        {mobileMore && <div className="mobile-more">
+          <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
+          <button onClick={() => { navigate('activities'); setMobileMore(false); }}>操作记录</button>
+          {isAdmin && <>
+            <button onClick={() => { navigate('projects'); setMobileMore(false); }}>项目管理</button>
+            <button onClick={() => { navigate('users'); setMobileMore(false); }}>成员管理</button>
+            <button onClick={() => { navigate('config'); setMobileMore(false); }}>系统设置</button>
+          </>}
+        </div>}
+      </nav>
+      {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then(setAttachments)} />}
+      {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => loadTasks(projectId)} onClose={() => setShowTemplates(false)} />}
+      {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
+      {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
+      {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
+      {showNewTask && <NewTaskDialog users={users} onCreate={createTask} onClose={() => setShowNewTask(false)} />}
+      {error && <div onClick={() => setError('')} style={{ position: 'fixed', bottom: 20, right: 20, background: '#DC2626', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 99 }}>{error} · 点击关闭</div>}
+    </div>
+  );
+}
+
+function Group({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="group-head" onClick={onToggle}><span className={`chev${open ? '' : ' collapsed'}`}>⌄</span>{title}</div>
+      {open && children}
+    </div>
+  );
+}
+
+const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck }: { task: Task; selected: boolean; wide?: boolean; statuses: { key: string; label: string }[]; userName: string; onSelect: () => void; checked: boolean; onCheck: (c: boolean) => void }) {
+  return (
+    <div className={`task-row${selected ? ' selected' : ''}`} onClick={onSelect}>
+      {wide && <div className="cell-code">{task.code}</div>}
+      <div className="task-name">
+        <input type="checkbox" checked={checked} onClick={(e) => e.stopPropagation()} onChange={(e) => onCheck(e.target.checked)} />
+        <StatusDot status={task.status} /><span>{task.title}</span>
+      </div>
+      {wide && <div className="cell-status">
+        <span className={`state-mark ${task.status}`} />{statuses.find((s) => s.key === task.status)?.label ?? STATUS_LABEL[task.status]}
+      </div>}
+      <div className="cell-user"><Avatar name={userName} small />{userName}</div>
+      <div className={`cell-date${isOverdue(task.dueDate, task.status) ? ' overdue' : ''}`}>{formatDate(task.dueDate)}</div>
+    </div>
+  );
+});
+
+const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
+const PRIORITY_LABEL: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低' };
+
+function describeActivity(type: string, payload: Record<string, unknown>) {
+  switch (type) {
+    case 'STATUS_CHANGED': return `将状态从 ${STATUS_LABEL[String(payload.from)] ?? String(payload.from)} 改为 ${STATUS_LABEL[String(payload.to)] ?? String(payload.to)}`;
+    case 'ASSIGNEE_CHANGED': return `将负责人从 ${String(payload.from ?? '未分配')} 改为 ${String(payload.to ?? '未分配')}`;
+    case 'COMMENT_ADDED': return `留言：${String(payload.content)}`;
+    case 'TASK_CREATED': return `创建了任务 ${String(payload.code)}`;
+    case 'TASK_DELETED': return `删除了任务 ${String(payload.code ?? '')}`;
+    case 'DUE_DATE_CHANGED': return `调整截止日期：${String(payload.from ?? '—')} → ${String(payload.to ?? '—')}`;
+    case 'PRIORITY_CHANGED': return `调整优先级为 ${PRIORITY_LABEL[String(payload.to)] ?? String(payload.to)}`;
+    case 'DEPENDENCY_CHANGED': return '调整了前置任务';
+    case 'ATTACHMENT_ADDED': return `上传了附件 ${String(payload.fileName ?? '')}`;
+    case 'BATCH_CHANGED': return '批量修改了任务';
+    case 'CONFIG_CHANGED': return '更新了系统配置';
+    case 'SUBTASK_CHANGED': return '更新了子任务';
+    default: return type;
+  }
+}

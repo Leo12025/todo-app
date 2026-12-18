@@ -1,0 +1,236 @@
+import { useEffect, useRef, useState } from 'react';
+import type { AppConfig, User, Project } from '@shared/types';
+import { api } from '../api';
+
+type InboxItem = {
+  id: string; userId: string; type: string; taskId?: string; conversationId?: string;
+  payload: Record<string, string>; isRead: boolean; createdAt: string;
+};
+type ActivityItem = {
+  id: string; taskId?: string; projectId?: string; actorId: string; type: string;
+  payload: Record<string, unknown>; createdAt: string;
+};
+type UserLite = Pick<User, 'id' | 'name'>;
+
+const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+function Card({ title, actions, children }: { title: string; actions?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="page-card">
+      <div className="page-card-head"><h2>{title}</h2>{actions}</div>
+      <div className="page-card-body">{children}</div>
+    </div>
+  );
+}
+
+export function InboxPage({ users, onOpenTask }: { users: UserLite[]; onOpenTask: (id: string) => void }) {
+  const [items, setItems] = useState<InboxItem[]>([]);
+  const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('ALL');
+  useEffect(() => { api.get<InboxItem[]>('/inbox').then(setItems).catch(() => setItems([])); }, []);
+  const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
+  const label: Record<string, string> = { ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言', MENTIONED: '消息提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期' };
+  const shown = items.filter((i) => filter === 'ALL' || !i.isRead);
+  return (
+    <div className="page">
+      <Card title="收件箱" actions={<div className="toolbar"><button className={filter === 'ALL' ? 'on' : ''} onClick={() => setFilter('ALL')}>全部</button><button className={filter === 'UNREAD' ? 'on' : ''} onClick={() => setFilter('UNREAD')}>未读 {items.filter((i) => !i.isRead).length}</button></div>}>
+        {shown.length === 0 ? <div className="empty">暂无消息</div> : shown.map((i) => (
+          <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`} onClick={() => { if (i.taskId) onOpenTask(i.taskId); api.patch(`/inbox/${i.id}/read`, {}).then(() => setItems((xs) => xs.map((x) => x.id === i.id ? { ...x, isRead: true } : x))); }}>
+            <span className={`badge badge-${i.type.toLowerCase()}`}>{label[i.type] ?? i.type}</span>
+            <div className="list-item-main"><strong>{i.payload.title ?? i.payload.content ?? '任务动态'}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}</small></div>
+            <time>{time(i.createdAt)}</time>
+          </div>
+        ))}
+      </Card>
+    </div>
+  );
+}
+
+export function ActivitiesPage({ users, projects }: { users: UserLite[]; projects: Project[] }) {
+  const [items, setItems] = useState<ActivityItem[]>([]);
+  const [projectId, setProjectId] = useState('');
+  useEffect(() => { api.get<ActivityItem[]>('/activities').then(setItems).catch(() => setItems([])); }, []);
+  const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
+  const desc = (a: ActivityItem) => {
+    const p = a.payload;
+    switch (a.type) {
+      case 'STATUS_CHANGED': return `将状态从 ${p.from} 改为 ${p.to}`;
+      case 'ASSIGNEE_CHANGED': return `将负责人改为 ${name(String(p.to ?? ''))}`;
+      case 'COMMENT_ADDED': return `留言：${String(p.content)}`;
+      case 'TASK_CREATED': return `创建任务 ${String(p.code)} · ${String(p.title ?? '')}`;
+      case 'ATTACHMENT_ADDED': return `上传附件 ${String(p.fileName)}`;
+      case 'DUE_DATE_CHANGED': return `调整截止日期`;
+      case 'CONFIG_CHANGED': return '修改了系统配置';
+      default: return a.type;
+    }
+  };
+  const shown = items.filter((a) => !projectId || a.projectId === projectId);
+  return (
+    <div className="page">
+      <Card title="操作记录" actions={<select className="mini-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">全部项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}>
+        {shown.length === 0 ? <div className="empty">暂无记录</div> : shown.map((a) => (
+          <div key={a.id} className="list-item"><div className="avatar sm">{name(a.actorId).slice(0, 1)}</div><div className="list-item-main"><strong>{name(a.actorId)}</strong> {desc(a)}<small>{projects.find((p) => p.id === a.projectId)?.name ?? ''}</small></div><time>{time(a.createdAt)}</time></div>
+        ))}
+      </Card>
+    </div>
+  );
+}
+
+type Conversation = { id: string; type: 'DIRECT' | 'GROUP'; name?: string; memberIds: string[]; lastMessage: string; unread: number; lastMessageAt: string };
+type ChatMessage = { id: string; conversationId: string; senderId: string; content: string; createdAt: string };
+
+export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string }) {
+  const [convs, setConvs] = useState<Conversation[]>([]);
+  const [active, setActive] = useState<string>('');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState('');
+  const [newOpen, setNewOpen] = useState(false);
+  const [newType, setNewType] = useState<'DIRECT' | 'GROUP'>('DIRECT');
+  const [newMember, setNewMember] = useState('');
+  const [newName, setNewName] = useState('');
+  const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
+
+  const loadConvs = () => api.get<Conversation[]>('/conversations').then((cs) => { setConvs(cs); if (!active && cs.length) setActive(cs[0].id); });
+  useEffect(() => { loadConvs().catch(() => {}); }, []);
+  useEffect(() => { if (active) { api.get<ChatMessage[]>(`/conversations/${active}/messages`).then(setMessages).catch(() => setMessages([])); api.patch(`/conversations/${active}/read`, {}).then(loadConvs); } }, [active]);
+
+  const send = async () => {
+    if (!draft.trim() || !active) return;
+    const text = draft.trim(); setDraft('');
+    const temp: ChatMessage = { id: `tmp-${Date.now()}`, conversationId: active, senderId: meId, content: text, createdAt: new Date().toISOString() };
+    setMessages((ms) => [...ms, temp]);
+    try {
+      const saved = await api.post<ChatMessage>(`/conversations/${active}/messages`, { content: text });
+      setMessages((ms) => ms.map((m) => m.id === temp.id ? saved : m));
+      loadConvs();
+    } catch { setMessages((ms) => ms.filter((m) => m.id !== temp.id)); setDraft(text); }
+  };
+
+  const create = async () => {
+    if (!newMember) return;
+    try {
+      const c = await api.post<Conversation>('/conversations', {
+        type: newType, name: newType === 'GROUP' ? newName || '新群聊' : undefined,
+        memberIds: [newMember, ...(newType === 'GROUP' ? users.filter((u) => u.id !== meId && u.id !== newMember).map((u) => u.id) : [])],
+      });
+      setNewOpen(false); setActive(c.id); loadConvs();
+    } catch { /* ignore */ }
+  };
+
+  const current = convs.find((c) => c.id === active);
+  return (
+    <div className="page messages-page">
+      <div className="msg-sidebar">
+        <div className="msg-side-head"><strong>消息</strong><button onClick={() => setNewOpen(!newOpen)}>+ 新建</button></div>
+        {newOpen && <div className="new-conv">
+          <div className="toolbar"><button className={newType === 'DIRECT' ? 'on' : ''} onClick={() => setNewType('DIRECT')}>一对一</button><button className={newType === 'GROUP' ? 'on' : ''} onClick={() => setNewType('GROUP')}>群聊</button></div>
+          {newType === 'GROUP' && <input placeholder="群名称" value={newName} onChange={(e) => setNewName(e.target.value)} />}
+          <select value={newMember} onChange={(e) => setNewMember(e.target.value)}><option value="">选择成员</option>{users.filter((u) => u.id !== meId).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+          <button className="primary" onClick={create}>创建</button>
+        </div>}
+        {convs.map((c) => <div key={c.id} className={`conv-item${c.id === active ? ' active' : ''}`} onClick={() => setActive(c.id)}>
+          <div className="avatar sm">{c.type === 'GROUP' ? '群' : name(c.memberIds.find((m) => m !== meId) ?? '').slice(0, 1)}</div>
+          <div><strong>{c.type === 'GROUP' ? c.name : name(c.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{c.lastMessage || '暂无消息'}</small></div>
+          {c.unread > 0 && <span className="unread-dot">{c.unread}</span>}
+        </div>)}
+        {convs.length === 0 && <div className="empty">暂无会话，点击「新建」开始</div>}
+      </div>
+      <div className="msg-main">
+        {!current ? <div className="empty">选择一个会话</div> : <>
+          <div className="msg-head"><strong>{current.type === 'GROUP' ? current.name : name(current.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{current.memberIds.length} 位成员</small></div>
+          <div className="msg-list">{messages.map((m) => <div key={m.id} className={`bubble${m.senderId === meId ? ' mine' : ''}`}><div className="avatar sm">{name(m.senderId).slice(0, 1)}</div><div><small>{name(m.senderId)} · {time(m.createdAt)}</small><p>{m.content}</p></div></div>)}</div>
+          <div className="msg-composer"><input placeholder="发消息... （输入 @ 提及成员）" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} /><button onClick={send}>发送</button></div>
+        </>}
+      </div>
+    </div>
+  );
+}
+
+export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: AppConfig) => void }) {
+  const [draft, setDraft] = useState<AppConfig>(structuredClone(config));
+  const [saved, setSaved] = useState(false);
+  const [wecomInfo, setWecomInfo] = useState('');
+  const [configInfo, setConfigInfo] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const exportConfig = async () => {
+    try {
+      const r = await api.get<{ config: AppConfig; exportedAt: string; note: string }>('/config/export');
+      const blob = new Blob([JSON.stringify(r.config, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `todo-config-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      URL.revokeObjectURL(url);
+      setConfigInfo('已导出配置（Secret 已脱敏）');
+    } catch (e) { setConfigInfo(e instanceof Error ? e.message : '导出失败'); }
+  };
+  const importConfig = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as AppConfig;
+      const result = await api.post<AppConfig>('/config/import', { config: parsed });
+      setDraft(result);
+      setConfigInfo('配置已导入并生效（Secret 保留当前值）');
+    } catch (e) { setConfigInfo(e instanceof Error ? `导入失败：${e.message}` : '导入失败'); }
+  };
+  const syncContacts = async () => {
+    try {
+      const r = await api.post<{ synced: number; note: string }>('/wecom/sync-contacts', {});
+      setWecomInfo(`已同步 ${r.synced} 位成员 · ${r.note}`);
+    } catch (e) { setWecomInfo(e instanceof Error ? e.message : '同步失败'); }
+  };
+  const wecomLogin = async () => {
+    try {
+      const r = await api.get<{ url: string; real: boolean }>('/auth/wecom/url');
+      if (!r.url) { setWecomInfo('未配置完整企微凭据，请先填写 CorpID / AgentID / Secret'); return; }
+      window.open(r.url, '_blank');
+    } catch (e) { setWecomInfo(e instanceof Error ? e.message : '无法发起登录'); }
+  };
+  const save = async () => {
+    try {
+      await onSave(draft);
+      setSaved(true); setTimeout(() => setSaved(false), 2000);
+    } catch (e) { setConfigInfo(e instanceof Error ? `保存失败：${e.message}` : '保存失败'); }
+  };
+  const set = (path: string[], value: unknown) => {
+    const next = structuredClone(draft) as unknown as Record<string, unknown>;
+    let cur = next;
+    for (const k of path.slice(0, -1)) cur = cur[k] as Record<string, unknown>;
+    cur[path[path.length - 1]] = value;
+    setDraft(next as unknown as AppConfig);
+  };
+  return (
+    <div className="page config-page">
+      <Card title="品牌与外观">
+        <label className="field"><span>品牌名称</span><input value={draft.brand.name} onChange={(e) => set(['brand', 'name'], e.target.value)} /></label>
+        <label className="field"><span>主题色</span><input type="color" value={draft.brand.primaryColor} onChange={(e) => set(['brand', 'primaryColor'], e.target.value)} /><code>{draft.brand.primaryColor}</code></label>
+        <label className="field"><span>字体</span><input value={draft.brand.fontFamily} disabled /><small>MiSans 固定，不可修改</small></label>
+      </Card>
+      <Card title="任务字段">
+        <label className="field"><span>优先级</span><input type="checkbox" checked={draft.task.priority.enabled} onChange={(e) => set(['task', 'priority', 'enabled'], e.target.checked)} /><small>启用后可在任务中显示优先级</small></label>
+        <label className="field"><span>标签</span><input type="checkbox" checked={draft.task.tags.enabled} onChange={(e) => set(['task', 'tags', 'enabled'], e.target.checked)} /></label>
+        <label className="field"><span>子任务</span><input type="checkbox" checked={draft.task.subtasks.enabled} onChange={(e) => set(['task', 'subtasks', 'enabled'], e.target.checked)} /></label>
+        <div className="sub-section"><strong>状态定义</strong>{draft.task.statuses.map((s, i) => <div key={s.key} className="field row"><input value={s.label} onChange={(e) => set(['task', 'statuses', String(i), 'label'], e.target.value)} /><input type="color" value={s.color} onChange={(e) => set(['task', 'statuses', String(i), 'color'], e.target.value)} /><code>{s.key}</code></div>)}</div>
+        <div className="sub-section"><strong>自动判断规则</strong>{draft.task.priority.rules.map((r, i) => <div key={r.id} className="field row"><input value={r.keyword.join('、')} onChange={(e) => set(['task', 'priority', 'rules', String(i), 'keyword'], e.target.value.split(/[、,]/).map((s) => s.trim()).filter(Boolean))} /><code>→ {r.value}</code></div>)}</div>
+      </Card>
+      <Card title="企业微信通知">
+        <label className="field"><span>启用</span><input type="checkbox" checked={draft.notification.wecomEnabled} onChange={(e) => set(['notification', 'wecomEnabled'], e.target.checked)} /></label>
+        <label className="field"><span>CorpID</span><input value={draft.notification.wecomCorpId} onChange={(e) => set(['notification', 'wecomCorpId'], e.target.value)} /></label>
+        <label className="field"><span>AgentID</span><input value={draft.notification.wecomAgentId} onChange={(e) => set(['notification', 'wecomAgentId'], e.target.value)} /></label>
+        <label className="field"><span>Secret</span><input type="password" value={draft.notification.wecomSecret} onChange={(e) => set(['notification', 'wecomSecret'], e.target.value)} /></label>
+        <label className="field"><span>群机器人 Webhook</span><input value={draft.notification.groupRobotWebhook ?? ''} onChange={(e) => set(['notification', 'groupRobotWebhook'], e.target.value)} /></label>
+        <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
+        <div className="field row"><span style={{ width: 140 }}>身份与通讯录</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
+      </Card>
+      <Card title="配置备份与迁移">
+        <div className="field row"><span style={{ width: 140 }}>导入 / 导出</span>
+          <button onClick={exportConfig}>导出配置 JSON</button>
+          <button onClick={() => fileRef.current?.click()}>导入配置</button>
+          <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importConfig(f); e.target.value = ''; }} />
+          {configInfo && <small className="wecom-tip">{configInfo}</small>}
+        </div>
+        <small className="hint" style={{ marginLeft: 140 }}>导出的配置中 Secret 已脱敏；导入时保留当前 Secret，避免密钥泄露。</small>
+      </Card>
+      <div className="config-actions"><button className="primary" onClick={save}>保存配置</button>{saved && <span className="saved-tip">已保存并生效</span>}</div>
+    </div>
+  );
+}
