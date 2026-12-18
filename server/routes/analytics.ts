@@ -1,0 +1,116 @@
+import { Router } from 'express';
+import { db } from '../db.js';
+import { actor as currentActor, requireAdmin } from '../auth.js';
+import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
+import type { AppConfig, ApiResponse } from '@shared/types';
+
+export const analytics = Router();
+
+const uid = () => globalThis.crypto.randomUUID();
+const now = () => new Date().toISOString();
+const ok = <T>(data: T): ApiResponse<T> => ({ code: 0, data, message: 'ok' });
+const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: null, message });
+
+// ---------- 统计看板 ----------
+analytics.get('/stats', (req, res) => {
+  const projectId = req.query.projectId as string | undefined;
+  const where = projectId ? 'WHERE archived=0 AND project_id=?' : 'WHERE archived=0';
+  const params = projectId ? [projectId] : [];
+
+  const totals = db.prepare(`SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN status='TODO' THEN 1 ELSE 0 END) AS todo,
+      SUM(CASE WHEN status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
+      SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date < date('now') THEN 1 ELSE 0 END) AS overdue
+    FROM tasks ${where}`).get(...params) as Record<string, number>;
+
+  const byAssignee = db.prepare(`SELECT u.id, u.name,
+      COUNT(t.id) AS total,
+      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
+      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < date('now') THEN 1 ELSE 0 END) AS overdue
+    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 ${projectId ? 'AND t.project_id=?' : ''}
+    GROUP BY u.id ORDER BY total DESC`).all(...params) as Record<string, unknown>[];
+
+  // 近 7 天创建 / 完成趋势（后端补零，前端直接画）
+  const dayList: string[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    dayList.push(d.toISOString().slice(0, 10));
+  }
+  const trendWhere = projectId ? 'WHERE archived=0 AND project_id=? AND ' : 'WHERE archived=0 AND ';
+  const createdRows = db.prepare(`SELECT substr(created_at,1,10) AS day, COUNT(*) AS n
+    FROM tasks ${trendWhere}created_at >= ? GROUP BY day`).all(...params, dayList[0]) as { day: string; n: number }[];
+  const doneRows = db.prepare(`SELECT substr(completed_at,1,10) AS day, COUNT(*) AS n
+    FROM tasks ${trendWhere}status='DONE' AND completed_at IS NOT NULL AND completed_at >= ? GROUP BY day`).all(...params, dayList[0]) as { day: string; n: number }[];
+  const createdMap = Object.fromEntries(createdRows.map((r) => [r.day, r.n]));
+  const doneMap = Object.fromEntries(doneRows.map((r) => [r.day, r.n]));
+  const trend = dayList.map((day) => ({ day: `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`, created: createdMap[day] ?? 0, completed: doneMap[day] ?? 0 }));
+
+  const total = totals.total ?? 0;
+  const done = totals.done ?? 0;
+  const overdue = totals.overdue ?? 0;
+  res.json(ok({
+    total,
+    byStatus: { TODO: totals.todo ?? 0, IN_PROGRESS: totals.in_progress ?? 0, DONE: done },
+    completionRate: total ? Math.round((done / total) * 100) : 0,
+    overdueCount: overdue,
+    overdueRate: total ? Math.round((overdue / total) * 100) : 0,
+    byAssignee: byAssignee.map((r) => ({
+      id: r.id, name: r.name, total: r.total, done: r.done, inProgress: r.in_progress, overdue: r.overdue,
+    })),
+    trend,
+  }));
+});
+
+// ---------- 埋点 ----------
+analytics.post('/telemetry', (req, res) => {
+  const { event, payload } = req.body as { event: string; payload?: Record<string, unknown> };
+  if (!event?.trim()) return res.status(400).json(fail('事件名必填'));
+  db.prepare('INSERT INTO telemetry (id,event,user_id,payload,created_at) VALUES (?,?,?,?,?)')
+    .run(uid(), event.trim().slice(0, 60), currentActor(req), JSON.stringify(payload ?? {}), now());
+  res.json(ok({ ok: true }));
+});
+
+analytics.get('/telemetry', requireAdmin, (req, res) => {
+  const limit = Math.min(Number(req.query.limit ?? 50), 200);
+  const rows = db.prepare('SELECT * FROM telemetry ORDER BY created_at DESC LIMIT ?').all(limit) as Record<string, unknown>[];
+  res.json(ok(rows.map((r) => ({
+    id: r.id, event: r.event, userId: r.user_id,
+    payload: JSON.parse(r.payload as string), createdAt: r.created_at,
+  }))));
+});
+
+analytics.get('/telemetry/summary', requireAdmin, (_req, res) => {
+  const rows = db.prepare(`SELECT event, COUNT(*) AS count, MAX(created_at) AS lastAt
+    FROM telemetry GROUP BY event ORDER BY count DESC`).all() as Record<string, unknown>[];
+  res.json(ok(rows.map((r) => ({ event: r.event, count: r.count, lastAt: r.lastAt }))));
+});
+
+// ---------- 配置导入 / 导出 ----------
+analytics.get('/config/export', requireAdmin, (_req, res) => {
+  const config = getConfig();
+  // 导出时对 Secret 脱敏，避免明文外泄
+  const safe = structuredClone(config);
+  safe.notification.wecomSecret = safe.notification.wecomSecret ? '******' : '';
+  res.json(ok({ config: safe, exportedAt: now(), note: 'Secret 已脱敏，导入后需重新填写' }));
+});
+
+analytics.post('/config/import', requireAdmin, (req, res) => {
+  const incoming = (req.body as { config?: Partial<AppConfig> }).config;
+  if (!incoming || typeof incoming !== 'object') return res.status(400).json(fail('配置内容无效'));
+  const current = getConfig();
+  // 深合并已知字段，保留当前 Secret（导入文件里的脱敏值不覆盖），并做关键字段校验
+  const next = mergeConfig(current, incoming);
+  next.notification.wecomSecret = current.notification.wecomSecret;
+  const invalid = validateConfig(next);
+  if (invalid) return res.status(400).json(fail(invalid));
+  next.id = 'default'; next.updatedAt = now(); next.updatedBy = currentActor(req);
+  saveConfig(next);
+  db.prepare('INSERT INTO activities (id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?)')
+    .run(uid(), '', currentActor(req), 'CONFIG_CHANGED', JSON.stringify({ imported: true }), now());
+  const safe = structuredClone(next);
+  safe.notification.wecomSecret = safe.notification.wecomSecret ? '******' : '';
+  res.json(ok(safe));
+});
