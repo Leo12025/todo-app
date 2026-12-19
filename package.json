@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch server/index.ts",
+    "dev:server": "cross-env SEPARATE_DEV=1 tsx watch server/index.ts",
+    "dev:web": "vite",
     "build": "vite build",
     "start": "cross-env NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc --noEmit"

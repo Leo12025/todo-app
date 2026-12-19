@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
+// 与服务端共用同一份环境配置，保证前端端口与 API 代理目标始终一致
+import { WEB_PORT, HMR_PORT, HOST, API_PROXY_TARGET } from './server/env.ts';
 
 export default defineConfig({
   root: path.resolve(__dirname, 'web'),
@@ -15,10 +17,14 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    port: 5173,
+    host: HOST,
+    port: WEB_PORT,
+    // 端口被占用时直接报错，避免自动 +1 后与 API_PROXY_TARGET 不一致
+    strictPort: true,
+    hmr: { port: HMR_PORT },
     proxy: {
-      '/api': 'http://localhost:3001',
-      '/uploads': 'http://localhost:3001',
+      '/api': { target: API_PROXY_TARGET, changeOrigin: true },
+      '/uploads': { target: API_PROXY_TARGET, changeOrigin: true },
     },
   },
 });

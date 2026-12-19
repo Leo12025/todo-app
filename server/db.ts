@@ -1,3 +1,5 @@
+// 先加载 .env，确保 DEFAULT_PASSWORD / SEED_DEMO 等从文件生效
+import './env.js';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';

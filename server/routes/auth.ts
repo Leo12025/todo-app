@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { db } from '../db.js';
 import { getConfig } from '../config.js';
+import { PUBLIC_BASE_URL } from '../env.js';
 import {
   verifyPassword, createSession, destroySession,
   createBindTicket, readBindTicket, currentUserPayload,
@@ -134,7 +135,7 @@ authRoutes.get('/wecom/config', (_req, res) => {
 authRoutes.get('/wecom/url', (_req, res) => {
   const c = getConfig();
   if (!weComRealReady(c)) return res.json(ok({ url: '', real: false }));
-  const base = process.env.PUBLIC_BASE_URL ?? 'http://localhost:3001';
+  const base = PUBLIC_BASE_URL;
   const redirect = encodeURIComponent(`${base}/api/auth/wecom/callback`);
   const state = createOAuthState();
   const url = `https://open.work.weixin.qq.com/wwopen/sso/qrConnect?appid=${encodeURIComponent(c.notification.wecomCorpId)}&agentid=${encodeURIComponent(c.notification.wecomAgentId)}&redirect_uri=${redirect}&state=${state}`;

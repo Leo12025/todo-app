@@ -1,3 +1,5 @@
+// 必须最先求值：把 .env 注入 process.env，供 db.ts / auth.ts 等读取
+import { SERVER_PORT, WEB_PORT, HOST, HMR_PORT, PUBLIC_BASE_URL, SEPARATE_DEV } from './env.js';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -34,11 +36,14 @@ if (isProd) {
   const webDir = path.join(ROOT, 'dist/web');
   app.use(express.static(webDir));
   app.get('*', (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
+} else if (SEPARATE_DEV) {
+  // 分离模式：后端只提供 API，前端由 npm run dev:web（WEB_PORT）独立启动并代理到这里
+  console.log(`[server] API-only mode, web dev server expected at http://localhost:${WEB_PORT}`);
 } else {
   const { createServer } = await import('vite');
   const vite = await createServer({
     root: path.join(ROOT, 'web'),
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: { port: HMR_PORT } },
     appType: 'spa',
   });
   app.use(vite.middlewares);
@@ -71,5 +76,8 @@ app.use((err: Error & { type?: string; status?: number }, _req: express.Request,
   }
 });
 
-const PORT = Number(process.env.PORT ?? 3001);
-app.listen(PORT, () => console.log(`[server] http://localhost:${PORT} (${isProd ? 'production' : 'development'})`));
+const shownHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
+app.listen(SERVER_PORT, HOST, () => {
+  console.log(`[server] http://${shownHost}:${SERVER_PORT} (${isProd ? 'production' : 'development'})`);
+  console.log(`[server] host=${HOST} webPort=${WEB_PORT} publicBase=${PUBLIC_BASE_URL}`);
+});
