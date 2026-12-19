@@ -17,7 +17,41 @@ npm run build
 npm start          # 单进程同时提供页面与 API
 ```
 
-可用环境变量：`PORT`（默认 3001）、`PUBLIC_BASE_URL`（企微回调域名）、`DEMO_MODE=0`（强制关闭演示扫码，生产默认关闭）、`DEFAULT_PASSWORD`（内置账号初始密码，默认 `123456`）、`SEED_DEMO=1`（仅用于还原截图演示数据，默认关闭）。
+## 环境变量与端口
+
+复制模板后按需修改，重启服务即生效（`.env` / `.env.local` 已被忽略，只有 `.env.example` 入库）：
+
+```bash
+cp .env.example .env
+```
+
+优先级：**启动命令中的 shell 变量 > `.env.local` > `.env` > 内置默认值**。模板支持 `#` 注释、`export KEY=VALUE`、单双引号、行尾注释与 `${VAR}` 展开，`server/env.ts` 为前后端共用的加载模块。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | 服务绑定地址；`0.0.0.0` 允许局域网访问 |
+| `PORT` | `3001` | 后端 API 端口，也是**单程序模式**下页面端口；可用 `SERVER_PORT` 代替（优先级更高） |
+| `WEB_PORT` | `5173` | **分离模式**下独立 Vite 开发服务器端口 |
+| `HMR_PORT` | `24678` | Vite 热更新 WebSocket 端口 |
+| `API_PROXY_TARGET` | `http://${HOST}:${PORT}` | 前端代理到后端的地址，自动推导，一般不用手填 |
+| `PUBLIC_BASE_URL` | `http://localhost:${PORT}` | 企微 OAuth 回调等绝对地址；上线时改为公网域名 |
+| `SEPARATE_DEV` | `0` | `=1` 时后端只提供 API；`npm run dev:server` 已自动设置 |
+| `DEFAULT_PASSWORD` | `123456` | 内置管理员初始密码（仅首次建库生效） |
+| `SEED_DEMO` | `0` | `=1` 还原截图演示数据 |
+| `DEMO_MODE` | 开发环境开 / 生产环境关 | `=0` 强制关闭演示扫码；`=1` 在生产显式开启 |
+| `NODE_ENV` | 由脚本设置 | `npm start` 自动设为 `production` |
+
+**两种运行方式**
+
+- **单程序模式（默认，推荐）**：`npm run dev` / `npm start`，前后端同进程同端口。改端口只需 `PORT=4100 npm run dev`，访问 `http://localhost:4100`。
+- **分离模式**（前端独立启动、便于单独调试 Vite）：两个终端分别执行
+  ```bash
+  PORT=4100 npm run dev:server   # 只提供 API（SEPARATE_DEV=1 已内置）
+  PORT=4100 WEB_PORT=5200 npm run dev:web   # Vite 页面 + /api、/uploads 代理
+  ```
+  访问 `http://localhost:5200`。两端的 `PORT` 必须一致（或都从 `.env` 读取），`API_PROXY_TARGET` 与 `PUBLIC_BASE_URL` 会自动跟随，无需再改硬编码地址。
+
+端口会做 1–65535 校验，非法值直接报错；Vite 使用 `strictPort`，端口占用时不再自动换端口，避免与代理目标错位。品牌名、主题色、任务状态、通知规则与企业微信凭据都在「设置」页可视化配置（存入 `app_config`），不走环境变量。
 
 ## 首次运行
 
@@ -70,7 +104,9 @@ npm start          # 单进程同时提供页面与 API
 ## 目录
 
 ```
+.env.example          环境变量模板（端口/地址/运行参数）
 shared/types.ts       前后端共享类型（唯一数据源）
+server/env.ts         统一环境加载：.env 解析、端口校验、代理/回调地址推导（服务端与 vite.config 共用）
 server/index.ts       Express 入口，API + 静态资源 + 全局鉴权/错误处理
 server/auth.ts        会话、requireAuth/requireAdmin、限流、OAuth state、绑定票据
 server/password.ts    异步 scrypt 密码哈希（+ 启动用同步版本）
