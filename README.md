@@ -35,6 +35,7 @@ cp .env.example .env
 | `HMR_PORT` | `24678` | Vite 热更新 WebSocket 端口 |
 | `API_PROXY_TARGET` | `http://${HOST}:${PORT}` | 前端代理到后端的地址，自动推导，一般不用手填 |
 | `PUBLIC_BASE_URL` | `http://localhost:${PORT}` | 企微 OAuth 回调等绝对地址；上线时改为公网域名 |
+| `ALLOWED_HOSTS` | 空（仅 IP / localhost） | 自定义域名或反向代理访问时的 Vite Host 白名单；逗号分隔多个，`.example.com` 可通配子域，`true`/`*` 放行全部（不推荐） |
 | `SEPARATE_DEV` | `0` | `=1` 时后端只提供 API；`npm run dev:server` 已自动设置 |
 | `DEFAULT_PASSWORD` | `123456` | 内置管理员初始密码（仅首次建库生效） |
 | `SEED_DEMO` | `0` | `=1` 还原截图演示数据 |
@@ -51,7 +52,18 @@ cp .env.example .env
   ```
   访问 `http://localhost:5200`。两端的 `PORT` 必须一致（或都从 `.env` 读取），`API_PROXY_TARGET` 与 `PUBLIC_BASE_URL` 会自动跟随，无需再改硬编码地址。
 
-端口会做 1–65535 校验，非法值直接报错；Vite 使用 `strictPort`，端口占用时不再自动换端口，避免与代理目标错位。品牌名、主题色、任务状态、通知规则与企业微信凭据都在「设置」页可视化配置（存入 `app_config`），不走环境变量。
+端口会做 1–65535 校验，非法值直接报错；Vite 使用 `strictPort`，端口占用时不再自动换端口，避免与代理目标错位。
+
+**自定义域名 / 反向代理**：Vite 6 默认只放行 IP、`localhost` 与 `*.localhost`，用域名访问会返回 `Blocked request. This host (...) is not allowed`。把域名写进 `ALLOWED_HOSTS` 即可（单程序模式与分离模式两处 Vite 都已接入该白名单），例如 `.env` 中：
+
+```bash
+ALLOWED_HOSTS=todo.example.com
+PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
+```
+
+反向代理需把请求转发到 `HOST:PORT`；若走 HTTPS，热更新 WebSocket（`HMR_PORT`）可能需要额外代理或配置 `clientPort`，页面功能本身不受影响。用 `npm start` 生产模式时由 Express 直接提供静态资源，不经过 Vite，无此限制。
+
+品牌名、主题色、任务状态、通知规则与企业微信凭据都在「设置」页可视化配置（存入 `app_config`），不走环境变量。
 
 ## 首次运行
 
@@ -106,7 +118,7 @@ cp .env.example .env
 ```
 .env.example          环境变量模板（端口/地址/运行参数）
 shared/types.ts       前后端共享类型（唯一数据源）
-server/env.ts         统一环境加载：.env 解析、端口校验、代理/回调地址推导（服务端与 vite.config 共用）
+server/env.ts         统一环境加载：.env 解析、端口校验、Host 白名单、代理/回调地址推导（服务端与 vite.config 共用）
 server/index.ts       Express 入口，API + 静态资源 + 全局鉴权/错误处理
 server/auth.ts        会话、requireAuth/requireAdmin、限流、OAuth state、绑定票据
 server/password.ts    异步 scrypt 密码哈希（+ 启动用同步版本）
