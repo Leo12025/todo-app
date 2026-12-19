@@ -93,13 +93,12 @@ export function LoginPage({ onLogin }: { onLogin: (u: MeUser) => void }) {
         <p className="auth-hint">使用内部账号或企业微信登录</p>
         <form onSubmit={submit} className="auth-form">
           <label>用户名<input autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder="如 admin" /></label>
-          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="初始密码 123456" /></label>
+          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="请输入密码" /></label>
           {error && <div className="auth-error">{error}</div>}
           <button className="auth-submit" disabled={busy}>{busy ? '请稍候…' : '登录'}</button>
         </form>
         <div className="auth-divider"><span>或</span></div>
         <button className="auth-wecom" onClick={startWecom} disabled={busy}><span className="wecom-icon">微</span> 企业微信登录</button>
-        <p className="auth-note">内置管理员账号 <code>admin</code>，初始密码 <code>123456</code>，登录后请到「成员管理」修改</p>
       </div>
 
       {demoOpen && (
