@@ -76,6 +76,18 @@ export function portOf(value: string | undefined, fallback: number, name: string
 /** 服务绑定地址；0.0.0.0 表示允许局域网访问 */
 export const HOST = process.env.HOST || '127.0.0.1';
 
+/**
+ * 允许访问 Vite 开发服务器的自定义 Host（Vite 6 的 DNS rebinding 白名单）。
+ * 逗号分隔多个；`.example.com` 可匹配子域；`true` / `*` 表示放行全部（不推荐）。
+ * 留空时保持 Vite 默认：仅 IP、localhost、*.localhost。
+ */
+export const ALLOWED_HOSTS: string[] | true = (() => {
+  const raw = (process.env.ALLOWED_HOSTS || '').trim();
+  if (!raw) return [];
+  if (raw === 'true' || raw === '*') return true;
+  return raw.split(',').map((h) => h.trim().replace(/:\d+$/, '')).filter(Boolean);
+})();
+
 /** 后端 API 端口，同时也是「单程序模式」下前端页面的端口；PORT 为兼容别名 */
 export const SERVER_PORT = portOf(process.env.SERVER_PORT ?? process.env.PORT, 3001, 'SERVER_PORT / PORT');
 

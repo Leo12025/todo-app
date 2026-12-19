@@ -1,5 +1,5 @@
 // 必须最先求值：把 .env 注入 process.env，供 db.ts / auth.ts 等读取
-import { SERVER_PORT, WEB_PORT, HOST, HMR_PORT, PUBLIC_BASE_URL, SEPARATE_DEV } from './env.js';
+import { SERVER_PORT, WEB_PORT, HOST, HMR_PORT, PUBLIC_BASE_URL, SEPARATE_DEV, ALLOWED_HOSTS } from './env.js';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -43,7 +43,8 @@ if (isProd) {
   const { createServer } = await import('vite');
   const vite = await createServer({
     root: path.join(ROOT, 'web'),
-    server: { middlewareMode: true, hmr: { port: HMR_PORT } },
+    // middlewareMode 同样会经过 Vite 的 Host 校验，白名单必须与 vite.config.ts 一致
+    server: { middlewareMode: true, hmr: { port: HMR_PORT }, allowedHosts: ALLOWED_HOSTS },
     appType: 'spa',
   });
   app.use(vite.middlewares);
