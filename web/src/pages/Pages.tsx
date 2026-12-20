@@ -87,6 +87,8 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
   const [newType, setNewType] = useState<'DIRECT' | 'GROUP'>('DIRECT');
   const [newMember, setNewMember] = useState('');
   const [newName, setNewName] = useState('');
+  // 手机端会话列表与聊天窗口互斥显示，平板/桌面保持双栏
+  const [mobileChat, setMobileChat] = useState(false);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
 
   const loadConvs = () => api.get<Conversation[]>('/conversations').then((cs) => { setConvs(cs); if (!active && cs.length) setActive(cs[0].id); });
@@ -112,13 +114,13 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
         type: newType, name: newType === 'GROUP' ? newName || '新群聊' : undefined,
         memberIds: [newMember, ...(newType === 'GROUP' ? users.filter((u) => u.id !== meId && u.id !== newMember).map((u) => u.id) : [])],
       });
-      setNewOpen(false); setActive(c.id); loadConvs();
+      setNewOpen(false); setActive(c.id); setMobileChat(true); loadConvs();
     } catch { /* ignore */ }
   };
 
   const current = convs.find((c) => c.id === active);
   return (
-    <div className="page messages-page">
+    <div className={`page messages-page${mobileChat && current ? ' chat-open' : ''}`}>
       <div className="msg-sidebar">
         <div className="msg-side-head"><strong>消息</strong><button onClick={() => setNewOpen(!newOpen)}>+ 新建</button></div>
         {newOpen && <div className="new-conv">
@@ -127,7 +129,7 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
           <select value={newMember} onChange={(e) => setNewMember(e.target.value)}><option value="">选择成员</option>{users.filter((u) => u.id !== meId).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
           <button className="primary" onClick={create}>创建</button>
         </div>}
-        {convs.map((c) => <div key={c.id} className={`conv-item${c.id === active ? ' active' : ''}`} onClick={() => setActive(c.id)}>
+        {convs.map((c) => <div key={c.id} className={`conv-item${c.id === active ? ' active' : ''}`} onClick={() => { setActive(c.id); setMobileChat(true); }}>
           <div className="avatar sm">{c.type === 'GROUP' ? '群' : name(c.memberIds.find((m) => m !== meId) ?? '').slice(0, 1)}</div>
           <div><strong>{c.type === 'GROUP' ? c.name : name(c.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{c.lastMessage || '暂无消息'}</small></div>
           {c.unread > 0 && <span className="unread-dot">{c.unread}</span>}
@@ -136,7 +138,7 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
       </div>
       <div className="msg-main">
         {!current ? <div className="empty">选择一个会话</div> : <>
-          <div className="msg-head"><strong>{current.type === 'GROUP' ? current.name : name(current.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{current.memberIds.length} 位成员</small></div>
+          <div className="msg-head"><button className="msg-back" onClick={() => setMobileChat(false)}>‹ 会话列表</button><strong>{current.type === 'GROUP' ? current.name : name(current.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{current.memberIds.length} 位成员</small></div>
           <div className="msg-list">{messages.map((m) => <div key={m.id} className={`bubble${m.senderId === meId ? ' mine' : ''}`}><div className="avatar sm">{name(m.senderId).slice(0, 1)}</div><div><small>{name(m.senderId)} · {time(m.createdAt)}</small><p>{m.content}</p></div></div>)}</div>
           <div className="msg-composer"><input placeholder="发消息... （输入 @ 提及成员）" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} /><button onClick={send}>发送</button></div>
         </>}

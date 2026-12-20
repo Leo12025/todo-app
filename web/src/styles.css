@@ -175,19 +175,40 @@ button { cursor: pointer; }
 .popover .actions button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
 .popover-wrap { position: relative; display: inline-flex; }
 
-@media (max-width: 900px) {
-  .topbar { gap: 12px; padding: 0 14px; }
+/* ===== 手机 UI（≤600px）：单列 + 底部导航 + 全屏详情 ===== */
+@media (max-width: 600px) {
+  .topbar { gap: 8px; padding: 0 12px; }
   .nav { display: none; }
-  .workspace, .workspace.detail-open { flex-direction: column; --task-cols: 1fr 72px 84px; }
-  .list-pane { flex: none; width: 100%; min-width: 0; height: 42%; border-right: 0; border-bottom: 1px solid var(--border); }
-  .workspace:not(.detail-open) .list-pane { height: 100%; border-bottom: 0; }
-  .cell-code, .cell-status, .th-code, .th-status { display: none !important; }
-  .overview-strip { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 0 14px 12px; }
-  .detail-pane { position: static; width: auto; min-width: 0; flex: 1; box-shadow: none; border-left: 0; border-top: 1px solid var(--border); animation: none; }
-  .detail-body { padding: 16px; }
-  .detail-head { padding: 14px 16px; }
-  .detail-close { right: 14px; top: 14px; }
-  .composer { padding: 10px 16px; }
+  .workspace, .workspace.detail-open {
+    flex-direction: column; --task-cols: minmax(0, 1fr) auto;
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+  .list-pane { flex: 1; width: 100%; min-width: 0; height: 100%; border-right: 0; border-bottom: 0; }
+  .cell-code, .cell-status, .th-code, .th-status, .table-head { display: none !important; }
+  .overview-strip { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 0 12px 12px; }
+  .ov-card { padding: 10px 12px; }
+  .ov-value { font-size: 18px; }
+  .ov-hint { display: none; }
+  /* 任务行改为卡片：标题独占一行，负责人与截止日期落到底部 */
+  .task-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto;
+    gap: 8px 10px; padding: 12px 14px;
+  }
+  .task-name { grid-column: 1 / -1; }
+  .task-name span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cell-user { grid-column: 1; }
+  .cell-date { grid-column: 2; text-align: right; }
+  /* 详情覆盖整个工作区，底部导航保留 */
+  .detail-pane {
+    position: absolute; inset: 0 0 calc(56px + env(safe-area-inset-bottom, 0px)) 0;
+    width: auto; min-width: 0; z-index: 50; box-shadow: none;
+    border-left: 0; animation: drawer-up .22s cubic-bezier(.2,.8,.2,1);
+  }
+  @keyframes drawer-up { from { opacity: .5; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+  .detail-body { padding: 12px 16px; }
+  .detail-head { padding: 14px 16px 12px; }
+  .detail-close { display: none; }
+  .composer { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* ===== 附件 ===== */
@@ -263,9 +284,9 @@ button { cursor: pointer; }
 .config-actions .primary { border: 0; background: var(--primary); color: #fff; border-radius: 8px; padding: 10px 24px; }
 .saved-tip { color: var(--green); }
 
-@media (max-width: 900px) {
+@media (max-width: 600px) {
   .page { padding: 16px; }
-  .msg-sidebar { width: 100%; flex: 0 0 42%; }
+  .msg-sidebar { width: 100%; flex: 0 0 100%; }
   .config-page .field > span:first-child { width: 100px; flex-basis: 100px; }
 }
 
@@ -423,8 +444,8 @@ button.danger:hover { background: #FEE2E2; }
 .detail-back { display: none; border: 0; background: transparent; color: var(--primary); font-size: 15px; padding: 0 0 8px; }
 .mobile-nav { display: none; }
 
-@media (max-width: 900px) {
-  .kanban-col { flex-basis: 200px; width: 200px; }
+@media (max-width: 600px) {
+  .kanban-col { flex-basis: 270px; width: 270px; }
   .annotator-body { flex-direction: column; }
   .annotator-side { width: 100%; flex: none; border-left: 0; border-top: 1px solid var(--border); }
   .stat-cards { grid-template-columns: repeat(2, 1fr); }
@@ -432,16 +453,17 @@ button.danger:hover { background: #FEE2E2; }
   .donut-wrap { justify-content: center; }
   .nav { display: none; }
   .me-name, .topbar-divider { display: none; }
-  .topbar { height: 50px; flex-basis: 50px; }
-  .workspace { padding-bottom: 54px; }
+  .topbar { height: 52px; flex-basis: 52px; }
+  .workspace { padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px)); }
   .detail-back { display: block; }
   .mobile-nav {
-    display: flex; position: fixed; bottom: 0; left: 0; right: 0; height: 54px;
+    display: flex; position: fixed; bottom: 0; left: 0; right: 0;
+    height: calc(56px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px);
     background: #fff; border-top: 1px solid var(--border); z-index: 40;
   }
-  .mobile-nav button { flex: 1; border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 11px; }
+  .mobile-nav button { flex: 1; border: 0; background: transparent; color: var(--muted); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10px; min-height: 44px; }
   .mobile-nav button.active { color: var(--primary); }
-  .mobile-nav button span { font-size: 17px; line-height: 1; }
+  .mobile-nav button span { font-size: 18px; line-height: 1; }
   .admin-row { flex-wrap: wrap; gap: 8px 12px; }
   .admin-members { max-width: 100%; justify-content: flex-start; }
   .tools-menu { margin-left: 0; }
@@ -487,12 +509,13 @@ button.danger:hover { background: #FEE2E2; }
 .logout-btn { border: 1px solid var(--border); background: #fff; color: var(--muted); border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .logout-btn:hover { color: #DC2626; border-color: #FCA5A5; }
 
-@media (max-width: 900px) {
-  .auth-page { flex-direction: column; }
-  .auth-left { min-height: 180px; padding: 24px; }
-  .auth-pitch h1 { font-size: 26px; }
+@media (max-width: 600px) {
+  .auth-page { display: flex; flex-direction: column; }
+  .auth-left { min-height: 120px; padding: 20px 24px; }
+  .auth-pitch h1 { font-size: 22px; margin-bottom: 0; }
   .auth-pitch p, .auth-foot { display: none; }
-  .auth-right { padding: 24px 20px; }
+  .auth-right { padding: 24px 20px calc(24px + env(safe-area-inset-bottom, 0px)); }
+  .auth-card { max-width: none; }
 }
 
 /* 移动端「更多」菜单 */
@@ -552,13 +575,16 @@ button.danger:hover { background: #FEE2E2; }
 @media (max-width: 1100px) {
   .home-grid { grid-template-columns: 1fr; }
 }
-@media (max-width: 900px) {
-  .home-page { padding: 20px 14px 90px; }
-  .home-hero { flex-direction: column; align-items: flex-start; gap: 16px; }
-  .home-hero h1 { font-size: 21px; }
-  .home-metrics { grid-template-columns: repeat(2, 1fr); gap: 10px; }
-  .home-metric { padding: 12px 14px; }
-  .home-metric strong { font-size: 24px; }
+@media (max-width: 600px) {
+  .home-page { padding: 16px 12px calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .home-hero { flex-direction: column; align-items: flex-start; gap: 14px; margin-bottom: 18px; }
+  .home-hero h1 { font-size: 20px; }
+  .home-actions { width: 100%; }
+  .home-actions button { flex: 1; min-height: 40px; }
+  .home-metrics { grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 16px; }
+  .home-metric { padding: 12px; }
+  .home-metric strong { font-size: 22px; }
+  .home-head-hint { display: none; }
 }
 
 /* ===== 项目中心（我参与的项目） ===== */
@@ -585,7 +611,141 @@ button.danger:hover { background: #FEE2E2; }
 .hub-avatars span { width: 22px; height: 22px; border-radius: 50%; background: #E2E8F0; color: var(--text); display: grid; place-items: center; font-size: 10px; border: 2px solid #fff; margin-left: -6px; }
 .hub-avatars span:first-child { margin-left: 0; }
 .hub-back { border: 0; background: none; color: var(--primary); font-size: 13px; padding: 0; margin-right: 4px; }
-@media (max-width: 900px) {
-  .hub-page { padding: 20px 14px 90px; }
-  .hub-grid { grid-template-columns: 1fr; }
+@media (max-width: 600px) {
+  .hub-page { padding: 16px 12px calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .hub-head { align-items: flex-start; }
+  .hub-head h1 { font-size: 22px; }
+  .hub-head button { white-space: nowrap; flex: 0 0 auto; }
+  .hub-grid { grid-template-columns: 1fr; gap: 12px; }
+}
+
+/* ===== 平板 UI（601–1024px）：紧凑顶栏 + 双栏工作区 ===== */
+@media (min-width: 601px) and (max-width: 1024px) {
+  .topbar { height: 52px; flex-basis: 52px; gap: 10px; padding: 0 14px; }
+  .brand { flex: 0 0 auto; font-size: 15px; }
+  .brand-mark { width: 26px; height: 26px; }
+  .nav { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; gap: 2px; }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav button { padding: 6px 9px; font-size: 12px; white-space: nowrap; }
+  .nav-admin { flex: 0 0 auto; }
+  .nav-admin button { padding: 5px 8px; font-size: 12px; }
+  .me-name, .topbar-divider { display: none; }
+  .topbar-right { flex: 0 0 auto; gap: 8px; }
+  .logout-btn { padding: 5px 8px; font-size: 11px; }
+  .mobile-nav { display: none; }
+  .detail-back { display: none; }
+  .workspace, .workspace.detail-open { flex-direction: row; padding-bottom: 0; }
+  .workspace { --task-cols: 82px minmax(180px, 1fr) 88px 96px 88px; }
+  /* 详情抽屉打开时列表收窄，只保留任务名与截止日期 */
+  .workspace.detail-open { --task-cols: minmax(0, 1fr) 78px; }
+  .workspace.detail-open .cell-code, .workspace.detail-open .th-code,
+  .workspace.detail-open .cell-status, .workspace.detail-open .th-status,
+  .workspace.detail-open .cell-user, .workspace.detail-open .table-head span:nth-child(4) { display: none; }
+  .list-pane { flex: 1; width: auto; min-width: 0; height: 100%; }
+  /* 平板采用并排：列表让出抽屉宽度，概览与任务列不被遮挡 */
+  .workspace.detail-open .list-pane {
+    flex: 0 0 calc(100% - min(520px, 62%)); width: calc(100% - min(520px, 62%));
+  }
+  .detail-pane { position: absolute; width: min(520px, 62%); min-width: 340px; }
+  .detail-head { padding: 16px 20px 12px; }
+  .detail-body { padding: 14px 20px; }
+  .composer { padding: 10px 20px; }
+  .project-bar, .list-head { padding-left: 14px; padding-right: 14px; }
+  .table-head, .task-row, .group-head { padding-left: 14px; padding-right: 14px; }
+  .overview-strip { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 0 14px 12px; }
+  .ov-hint { display: none; }
+  .breadcrumb { display: none; }
+  .toolbar { flex-wrap: wrap; }
+  .page { padding: 20px 18px; }
+  .page-card-head { padding: 13px 16px; }
+  .msg-sidebar { width: 240px; flex-basis: 240px; }
+  .msg-back { display: none; }
+  .auth-page { grid-template-columns: 38% 62%; }
+  .auth-left { padding: 32px 28px; }
+  .auth-pitch h1 { font-size: 30px; }
+  .auth-pitch p { font-size: 13px; }
+  .auth-right { padding: 28px 20px; }
+  .home-page, .hub-page { padding: 22px 18px 40px; }
+  .home-metrics { grid-template-columns: repeat(2, 1fr); }
+  .home-metric strong { font-size: 26px; }
+  .hub-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kanban-col { flex-basis: 220px; width: 220px; }
+  .annotator-side { width: 180px; flex-basis: 180px; }
+  .stat-cards { grid-template-columns: repeat(2, 1fr); }
+  .stats-grid { grid-template-columns: 1fr; }
+  .config-page .field > span:first-child { width: 120px; flex-basis: 120px; }
+  .admin-form .field > span:first-child { width: 100px; flex-basis: 100px; }
+}
+
+/* ===== 手机补充：会话单列、触控目标、表单与弹窗 ===== */
+.msg-back {
+  display: none; align-items: center; gap: 4px; border: 0; background: transparent;
+  color: var(--primary); font: inherit; font-size: 14px; padding: 6px 0; margin-right: 4px;
+}
+
+@media (max-width: 600px) {
+  /* 私信：会话列表与聊天窗口互斥 */
+  .messages-page { display: block; padding: 0; height: 100%; }
+  .msg-sidebar { width: 100%; flex: none; height: 100%; }
+  .msg-main { display: none; height: 100%; }
+  .messages-page.chat-open .msg-sidebar { display: none; }
+  .messages-page.chat-open .msg-main { display: flex; }
+  .msg-back { display: inline-flex; }
+  .msg-head { display: flex; align-items: center; padding: 12px 14px; }
+  .msg-head small { margin-left: auto; }
+  .msg-list { padding: 12px 14px; }
+  .msg-composer { padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .conv-item { padding: 14px 12px; }
+  .new-conv { padding: 12px; }
+
+  /* 输入框 ≥16px 避免 iOS 自动缩放；按钮保持可触控尺寸 */
+  .toolbar input, .composer input, .msg-composer input, .auth-form input,
+  .config-page input, .admin-form input, .modal input, .modal textarea,
+  .new-conv input, .new-conv select { font-size: 16px; }
+  .toolbar { flex-wrap: wrap; }
+  .toolbar input { min-width: 120px; }
+  .toolbar button, .tools-dropdown button, .modal-foot button,
+  .config-actions button, .msg-side-head button, .msg-composer button { min-height: 40px; }
+  .breadcrumb { display: none; }
+  .project-select { max-width: 62vw; font-size: 15px; }
+
+  .page-card-head { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+  .page-card-body { padding: 6px 14px 12px; }
+  .list-item { gap: 8px; }
+  .list-item time { display: none; }
+  .config-page .field { flex-direction: column; align-items: stretch; gap: 6px; }
+  .config-page .field > span:first-child { width: auto; flex-basis: auto; }
+  .config-page .field.row { flex-direction: row; }
+  .admin-form .field { flex-direction: column; align-items: stretch; gap: 6px; }
+  .admin-form .field > span:first-child { width: auto; flex-basis: auto; }
+  .admin-row { flex-direction: column; align-items: flex-start; }
+  .admin-actions { width: 100%; }
+  .admin-actions button { flex: 1; }
+
+  .stat-card { padding: 14px; }
+  .stat-num { font-size: 24px; }
+  .stats-head { flex-wrap: wrap; gap: 8px; }
+  .donut { width: 110px; height: 110px; }
+  .donut-hole { width: 70px; height: 70px; }
+  .donut-hole strong { font-size: 20px; }
+  .trend-chart { height: 110px; }
+  .workload-overdue { width: auto; }
+  .batch-bar { padding: 8px 12px; }
+
+  .modal-backdrop { padding: 0; }
+  .modal { width: 100%; max-height: 100%; height: 100%; border-radius: 0; }
+  .search-backdrop { padding: 0; }
+  .search-modal { width: 100%; height: auto; max-height: 88vh; margin-top: 8vh; border-radius: 12px; }
+  .annotator-body { min-height: 0; }
+  .canvas-wrap canvas { max-height: 50vh; }
+
+  .detail-head h2 { font-size: 18px; }
+  .detail-back { min-height: 36px; font-size: 16px; }
+  .prop-row { flex-wrap: wrap; gap: 6px; }
+  .prop-label { width: 64px; }
+  .attachment-chip { width: 80px; }
+  .attachment-chip img, .attachment-chip .file-icon { width: 80px; height: 60px; }
+  .add-attachment { height: 80px; }
+  .tabs { gap: 16px; }
+  .popover { max-width: calc(100vw - 40px); }
 }
