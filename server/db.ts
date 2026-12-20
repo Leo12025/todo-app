@@ -124,27 +124,28 @@ function seedDemo() {
   const insertDemoUser = db.prepare(`INSERT OR IGNORE INTO users
     (id,name,role,username,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`);
   for (const u of [
-    { id: 'u-lin', name: '林晓', username: 'linxiao' },
-    { id: 'u-chen', name: '小陈', username: 'xiaochen' },
-  ]) insertDemoUser.run(u.id, u.name, 'member', u.username, hashPasswordSync(DEFAULT_PASSWORD), JSON.stringify(['p-shanyu']), now);
-  db.prepare("UPDATE users SET project_ids=? WHERE id='u-admin'").run(JSON.stringify(['p-shanyu']));
+    { id: 'u-zhao', name: '赵一鸣', username: 'zhaoyiming' },
+    { id: 'u-qian', name: '钱悦', username: 'qianyue' },
+    { id: 'u-sun', name: '孙航', username: 'sunhang' },
+  ]) insertDemoUser.run(u.id, u.name, 'member', u.username, hashPasswordSync(DEFAULT_PASSWORD), JSON.stringify(['p-xinghe']), now);
+  db.prepare("UPDATE users SET project_ids=? WHERE id='u-admin'").run(JSON.stringify(['p-xinghe']));
 
   db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?,?)')
-    .run('p-shanyu', '山屿小住', 'SY', 25, 'u-admin', JSON.stringify(['u-admin', 'u-lin', 'u-chen']), now);
+    .run('p-xinghe', '星河科技', 'XH', 25, 'u-admin', JSON.stringify(['u-admin', 'u-zhao', 'u-qian', 'u-sun']), now);
   db.prepare('INSERT INTO task_sets (id,project_id,name,created_at) VALUES (?,?,?,?)')
-    .run('ts-web', 'p-shanyu', '官网改版', now);
+    .run('ts-home', 'p-xinghe', '首页与导航', now);
 
   const tasks = [
-    ['SY-15', '房型页补上早餐时间', 'TODO', 'u-chen', '2026-12-21', 1],
-    ['SY-16', '房间照片按楼层排序', 'TODO', 'u-admin', '2026-12-18', 2],
-    ['SY-17', '停车场地定位改到南门', 'IN_PROGRESS', 'u-lin', '2026-12-19', 3],
-    ['SY-18', '节假日退订规则', 'IN_PROGRESS', 'u-chen', '2026-12-21', 4],
-    ['SY-19', '英文站房型名称核对', 'TODO', 'u-admin', '2026-12-22', 5],
-    ['SY-20', '补拍院子夜景', 'TODO', 'u-lin', '2026-12-23', 6],
-    ['SY-21', '首营批次预订入口', 'DONE', 'u-chen', '2026-12-16', 7],
-    ['SY-22', '上传新房型平面图', 'DONE', 'u-lin', '2026-12-15', 8],
-    ['SY-23', '整理客房设施清单', 'DONE', 'u-admin', '2026-12-14', 9],
-    ['SY-24', '手机端首页换图', 'IN_PROGRESS', 'u-lin', '2026-12-18', 10],
+    ['XH-15', '梳理首页信息架构', 'TODO', 'u-qian', '2026-12-21', 1],
+    ['XH-16', '补充产品对比模块', 'TODO', 'u-admin', '2026-12-18', 2],
+    ['XH-17', '调整导航层级', 'IN_PROGRESS', 'u-zhao', '2026-12-19', 3],
+    ['XH-18', '统一按钮与表单样式', 'IN_PROGRESS', 'u-qian', '2026-12-21', 4],
+    ['XH-19', '核对页脚备案信息', 'TODO', 'u-admin', '2026-12-22', 5],
+    ['XH-20', '导出切图资源', 'TODO', 'u-zhao', '2026-12-23', 6],
+    ['XH-21', '完成无障碍检查', 'DONE', 'u-qian', '2026-12-16', 7],
+    ['XH-22', '配置 SEO 元信息', 'DONE', 'u-zhao', '2026-12-15', 8],
+    ['XH-23', '迁移旧版公告', 'DONE', 'u-admin', '2026-12-14', 9],
+    ['XH-24', '评审首页视觉稿', 'IN_PROGRESS', 'u-zhao', '2026-12-18', 10],
   ] as const;
   const insertTask = db.prepare(`
     INSERT INTO tasks (id,code,project_id,task_set_id,title,status,assignee_id,due_date,sort_order,
@@ -152,24 +153,24 @@ function seedDemo() {
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   for (const [code, title, status, assignee, due, order] of tasks) {
     insertTask.run(
-      `t-${code}`, code, 'p-shanyu', 'ts-web', title, status, assignee, due, order,
+      `t-${code}`, code, 'p-xinghe', 'ts-home', title, status, assignee, due, order,
       'u-admin', now, now, status === 'DONE' ? now : null,
     );
   }
 
   const insertComment = db.prepare('INSERT INTO comments (id,task_id,author_id,content,created_at) VALUES (?,?,?,?,?)');
-  const t1620 = new Date('2026-12-18T16:08:00').toISOString();
-  const t1621 = new Date('2026-12-18T16:09:00').toISOString();
-  insertComment.run('c-1', 't-SY-24', 'u-lin', '电脑上那张已经换好了，手机上还得裁一下。', t1620);
-  insertComment.run('c-2', 't-SY-24', 'u-lin', '用窗边这张。老板说了，别把猫裁掉。', t1621);
+  const t1620 = new Date('2026-12-20T16:08:00').toISOString();
+  const t1621 = new Date('2026-12-20T16:09:00').toISOString();
+  insertComment.run('c-1', 't-XH-24', 'u-zhao', '第一版视觉稿已放到附件，重点看主视觉和留白。', t1620);
+  insertComment.run('c-2', 't-XH-24', 'u-zhao', '导航区域建议再压缩 20px，首屏能多露出一块内容。', t1621);
 
   db.prepare(`INSERT INTO attachments (id,task_id,file_name,url,mime_type,size,uploaded_by,created_at)
     VALUES (?,?,?,?,?,?,?,?)`).run(
-    'a-1', 't-SY-24', '窗边.jpg', '/uploads/sample-window.svg', 'image/svg+xml', 0, 'u-lin', t1620,
+    'a-1', 't-XH-24', '首页视觉稿.png', '/uploads/sample-design.svg', 'image/svg+xml', 0, 'u-zhao', t1620,
   );
 
   db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)')
-    .run('act-1', 't-SY-24', 'p-shanyu', 'u-lin', 'STATUS_CHANGED', JSON.stringify({ from: 'TODO', to: 'IN_PROGRESS' }), now);
+    .run('act-1', 't-XH-24', 'p-xinghe', 'u-zhao', 'STATUS_CHANGED', JSON.stringify({ from: 'TODO', to: 'IN_PROGRESS' }), now);
 
   console.log('[db] seeded demo data from screenshots (SEED_DEMO=1)');
 }

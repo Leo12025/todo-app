@@ -168,7 +168,7 @@ export function NewTaskDialog({ users, onCreate, onClose }: {
       <div className="modal" style={{ width: 'min(420px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3>新建任务</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
-          <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：手机端首页换图"
+          <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：评审首页视觉稿"
             onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
           <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
             <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}

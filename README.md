@@ -83,7 +83,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 多项目切换 | ✅ | 项目任务页顶部项目下拉切换 |
 | 任务列表 | ✅ | 未完成/已完成分组、状态圆点、逾期高亮、搜索、新建 |
 | 任务详情 | ✅ | 负责人/状态浮层、截止日期、附件预览、留言/动态 Tab |
-| 编号自增 | ✅ | 事务内 `next_seq + 1`，SY-24 → SY-25 |
+| 编号自增 | ✅ | 事务内 `next_seq + 1`，XH-24 → XH-25 |
 | 乐观更新 | ✅ | 状态/负责人/留言先改 UI，失败回滚 |
 | 自动判断优先级 | ✅ | 规则引擎，命中关键词自动填 HIGH，标记「自动」可覆盖 |
 | 附件上传 | ✅ | 详情区「+ 上传」，图片/文本/PDF，20MB 限制 |
@@ -132,6 +132,7 @@ web/src/App.tsx       主界面（导航/路由/任务列表/详情）
 web/src/pages/        工作台/项目中心/登录/绑定/收件箱/操作记录/消息/设置/统计/前置任务/项目管理/成员管理
 web/src/components/   看板/批量/模板/归档/搜索/标注/新建任务/错误边界
 web/public/fonts/     MiSans WOFF2 子集
+docs/screenshots/     PC / 手机 / 平板界面截图（README 预览用）
 data/                 SQLite 与附件、备份（不进版本库）
 ```
 
@@ -146,6 +147,60 @@ npm run dev
 ```
 
 若需要在空库上还原截图里的示例项目与任务，用 `SEED_DEMO=1 npm run dev` 启动一次即可；之后正常启动不会再重新导入。
+
+## 界面预览
+
+以下截图基于临时演示数据（2 个项目 / 15 条任务 / 私信会话与未读提醒），仅用于展示界面；正常启动不会导入这些数据，清库后可用 `SEED_DEMO=1 npm run dev` 还原基础示例。原图位于 `docs/screenshots/`。
+
+### PC（1440 × 900）
+
+**工作台**：跨项目聚合「我现在该做什么」——逾期与临期任务、未读提醒、项目负载、最近动态。
+
+![PC 工作台](docs/screenshots/pc-home.png)
+
+**项目中心**：先列出我参与的项目卡片，点击进入单项目任务页。
+
+![PC 项目中心](docs/screenshots/pc-projects.png)
+
+**项目任务 · 详情抽屉**：列表保持全宽，点击任务后详情从右侧滑出；概览卡、留言与附件在同一屏内。
+
+![PC 项目任务与详情抽屉](docs/screenshots/pc-tasks-detail.png)
+
+**私信**：会话列表与聊天窗口双栏，一对一与群聊共用同一界面。
+
+![PC 私信](docs/screenshots/pc-messages.png)
+
+### 手机（390 × 844）
+
+**工作台**：底部五宫格导航，指标两列，任务按紧急度排序。
+
+![手机工作台](docs/screenshots/phone-home.png)
+
+**项目任务**：任务行改为卡片式，标题、负责人与截止日期分层展示，触控目标 ≥40px。
+
+![手机项目任务](docs/screenshots/phone-tasks.png)
+
+**任务详情**：覆盖整个工作区，「‹ 返回」收起，底部导航保留。
+
+![手机任务详情](docs/screenshots/phone-detail.png)
+
+**私信**：会话列表与聊天窗口单列切换，带「‹ 会话列表」返回按钮。
+
+![手机私信](docs/screenshots/phone-messages.png)
+
+### 平板（1024 × 768）
+
+**工作台**：紧凑顶栏、指标与项目卡片两列。
+
+![平板工作台](docs/screenshots/tablet-home.png)
+
+**项目任务 · 详情抽屉**：详情从右侧滑出时列表让出宽度并排显示，四个概览卡与「任务名称 / 截止日期」列始终可见。
+
+![平板项目任务与详情抽屉](docs/screenshots/tablet-tasks-detail.png)
+
+**私信**：双栏布局，会话列表与聊天窗口同时可见。
+
+![平板私信](docs/screenshots/tablet-messages.png)
 
 ## 界面布局
 

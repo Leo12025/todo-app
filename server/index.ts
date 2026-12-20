@@ -31,6 +31,35 @@ app.use('/api', home);
 // 附件属于内部数据，必须登录后才能访问
 app.use('/uploads', requireAuth, express.static(UPLOAD_DIR));
 
+// 示例图片（内联 SVG 模拟视觉稿，便于演示）。必须放在 Vite/静态 fallback 之前，
+// 否则开发模式会被 Vite 的 SPA 兜底抢先返回 index.html，导致附件缩略图加载失败。
+app.get('/uploads/sample-design.svg', requireAuth, (_req, res) => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800">
+  <rect width="1200" height="800" fill="#f8fafc"/>
+  <rect width="1200" height="72" fill="#172554"/>
+  <text x="48" y="44" font-family="sans-serif" font-size="26" fill="#ffffff">星河科技</text>
+  <rect x="48" y="120" width="520" height="280" rx="12" fill="#dbeafe"/>
+  <text x="80" y="180" font-family="sans-serif" font-size="34" fill="#1e3a8a">首页视觉稿</text>
+  <rect x="80" y="210" width="300" height="16" rx="8" fill="#93c5fd"/>
+  <rect x="80" y="246" width="380" height="16" rx="8" fill="#bfdbfe"/>
+  <rect x="80" y="282" width="240" height="16" rx="8" fill="#bfdbfe"/>
+  <rect x="600" y="120" width="552" height="280" rx="12" fill="#e0e7ff"/>
+  <circle cx="876" cy="260" r="96" fill="#a5b4fc"/>
+  <rect x="648" y="340" width="456" height="16" rx="8" fill="#c7d2fe"/>
+  <rect x="48" y="440" width="344" height="200" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+  <rect x="428" y="440" width="344" height="200" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+  <rect x="808" y="440" width="344" height="200" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+  <rect x="80" y="480" width="180" height="18" rx="9" fill="#2563eb"/>
+  <rect x="80" y="524" width="240" height="14" rx="7" fill="#cbd5e1"/>
+  <rect x="460" y="480" width="180" height="18" rx="9" fill="#2563eb"/>
+  <rect x="460" y="524" width="240" height="14" rx="7" fill="#cbd5e1"/>
+  <rect x="840" y="480" width="180" height="18" rx="9" fill="#2563eb"/>
+  <rect x="840" y="524" width="240" height="14" rx="7" fill="#cbd5e1"/>
+  <text x="600" y="720" text-anchor="middle" font-family="sans-serif" font-size="26" fill="#64748b">示例 · 首页视觉稿</text>
+</svg>`;
+  res.type('image/svg+xml').send(svg);
+});
+
 const isProd = process.env.NODE_ENV === 'production';
 if (isProd) {
   const webDir = path.join(ROOT, 'dist/web');
@@ -49,23 +78,6 @@ if (isProd) {
   });
   app.use(vite.middlewares);
 }
-
-// 示例图片（用内联 SVG 代替真实照片，便于演示）
-app.get('/uploads/sample-window.svg', requireAuth, (_req, res) => {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800">
-  <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#cfe8f3"/><stop offset="1" stop-color="#f6e6cf"/>
-  </linearGradient></defs>
-  <rect width="1200" height="800" fill="url(#sky)"/>
-  <rect x="80" y="60" width="1040" height="680" rx="8" fill="none" stroke="#8b6f4e" stroke-width="24"/>
-  <line x1="600" y1="60" x2="600" y2="740" stroke="#8b6f4e" stroke-width="18"/>
-  <line x1="80" y1="400" x2="1120" y2="400" stroke="#8b6f4e" stroke-width="18"/>
-  <circle cx="860" cy="600" r="46" fill="#3a3a3a"/><circle cx="845" cy="555" r="20" fill="#3a3a3a"/>
-  <circle cx="905" cy="555" r="20" fill="#3a3a3a"/><ellipse cx="880" cy="625" rx="26" ry="16" fill="#e8d8b8"/>
-  <text x="600" y="760" text-anchor="middle" font-family="sans-serif" font-size="28" fill="#8b6f4e">窗边 · 演示图</text>
-</svg>`;
-  res.type('image/svg+xml').send(svg);
-});
 
 // 全局错误处理：统一返回 JSON，避免 Express 默认 HTML 错误页（含堆栈）导致前端解析失败
 app.use((err: Error & { type?: string; status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

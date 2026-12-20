@@ -88,7 +88,7 @@ export function ProjectsPage({ projects, users, meId, onChange }: {
       {editing && (
         <Card title={editing.id ? '编辑项目' : '新建项目'}>
           <div className="admin-form">
-            <label className="field"><span>项目名称</span><input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="如：山屿小住" /></label>
+            <label className="field"><span>项目名称</span><input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="如：星河科技" /></label>
             <label className="field"><span>编号前缀</span><input value={editing.codePrefix} onChange={(e) => setEditing({ ...editing, codePrefix: e.target.value.toUpperCase() })} placeholder="如：SY" /></label>
             <label className="field"><span>描述</span><input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="选填" /></label>
             <label className="field"><span>项目成员</span></label>
