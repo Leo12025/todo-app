@@ -38,6 +38,7 @@ cp .env.example .env
 | `ALLOWED_HOSTS` | 空（仅 IP / localhost） | 自定义域名或反向代理访问时的 Vite Host 白名单；逗号分隔多个，`.example.com` 可通配子域，`true`/`*` 放行全部（不推荐） |
 | `SEPARATE_DEV` | `0` | `=1` 时后端只提供 API；`npm run dev:server` 已自动设置 |
 | `DEFAULT_PASSWORD` | `123456` | 内置管理员初始密码（仅首次建库生效） |
+| `AI_API_KEY` | 空 | AI 能力的可选密钥；在「设置 → AI 能力」里填写环境变量名（默认 `AI_API_KEY`），密钥只从服务端环境变量读取，不入库、不回显 |
 | `SEED_DEMO` | `0` | `=1` 还原截图演示数据 |
 | `DEMO_MODE` | 开发环境开 / 生产环境关 | `=0` 强制关闭演示扫码；`=1` 在生产显式开启 |
 | `NODE_ENV` | 由脚本设置 | `npm start` 自动设为 `production` |
@@ -112,6 +113,17 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 安全加固 | ✅ | 管理员鉴权（配置/成员/项目/埋点）、会话成员隔离、附件鉴权、登录失败限流、异步 scrypt、会话 token 哈希入库、OAuth state 校验、演示扫码白名单、配置深合并与校验、PNG 魔数校验、Secret 永不下发 |
 | 工程健壮性 | ✅ | 全局 JSON 错误处理、ErrorBoundary、事务化迁移、单实例启动锁、配置缓存、备份目录自检、node-cron 4（audit 0 漏洞） |
 | 交互完善 | ✅ | 主题色实时生效、动态日志中文描述、移动端「更多」菜单、新建任务弹窗、跨项目跳转、导航同步 URL、项目选择持久化 |
+| 标签体系 | ✅ | 5 个系统标签组（任务类型/业务场景/风险状态/优先级/协作角色）共 40 个标签；自定义标签组与标签、任务多选、按组折叠搜索与快捷新建；同组 OR、跨组 AND 的跨项目筛选 |
+| 项目可见性 | ✅ | 公开/私密（member 预留）；所有项目/任务/统计/搜索/附件接口统一服务端权限过滤，私密项目不泄露；切公开需二次确认 |
+| 结项与事件折叠记录单 | ✅ | 允许带未完成任务结项，未完成项自动写入「遗留问题跟踪」；按双面三折模板生成只读记录单快照，浏览器打印/另存为 PDF，可重开项目并保留历史版本 |
+| AI 能力（预留） | ✅ | OpenAI 兼容协议适配器，默认关闭；任务拆分建议与项目总结草稿，`ai_jobs` 调用审计；所有输出仅作草稿，不自动写入业务数据 |
+
+### 标签、可见性、结项与 AI
+
+- **标签**：进入任一项目，任务详情「标签」行按组选择；项目中心「标签聚合」可跨项目筛选，服务端始终叠加项目可见性条件。
+- **可见性**：「项目」管理页可设置公开/私密；公开项目其他登录用户可查看但不可写，私密项目仅所有者、成员与管理员可见。
+- **事件折叠记录单**：项目管理页或项目任务页「工具 → 结项 / 记录单」进入；结项后项目只读，记录单保留生成时快照，支持打印为 A4 双面三折纸质存档。
+- **AI**：在「设置 → AI 能力」开启并配置接口/模型/密钥环境变量名后，可在任务详情生成拆分建议、在结项表单生成概要与结论草稿；未配置时接口明确提示，不会伪造结果。
 
 ## 目录
 
@@ -124,13 +136,16 @@ server/auth.ts        会话、requireAuth/requireAdmin、限流、OAuth state�
 server/password.ts    异步 scrypt 密码哈希（+ 启动用同步版本）
 server/config.ts      配置缓存、深合并、字段校验
 server/taskRules.ts   任务依赖公共校验（单条与批量共用）
-server/routes/        API 路由（index + social + extensions + analytics + auth + home）
+server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai）
 server/routes/home.ts 工作台聚合接口 GET /api/home
+server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖与筛选 SQL
+server/visibility.ts  项目可见性/读写权限统一判定与路由守卫
+server/ai/provider.ts OpenAI 兼容协议适配器（环境变量密钥、超时、JSON 输出校验）
 server/jobs.ts        node-cron 4 定时任务（提醒/日报/备份）
-server/migrations/    SQL 迁移（001–005）
+server/migrations/    SQL 迁移（001–006：标签/可见性/结项/AI 任务表）
 web/src/App.tsx       主界面（导航/路由/任务列表/详情）
 web/src/pages/        工作台/项目中心/登录/绑定/收件箱/操作记录/消息/设置/统计/前置任务/项目管理/成员管理
-web/src/components/   看板/批量/模板/归档/搜索/标注/新建任务/错误边界
+web/src/components/   看板/批量/模板/归档/搜索/标注/新建任务/标签选择器/事件折叠记录单/错误边界
 web/public/fonts/     MiSans WOFF2 子集
 docs/screenshots/     PC / 手机 / 平板界面截图（README 预览用）
 data/                 SQLite 与附件、备份（不进版本库）
