@@ -94,9 +94,12 @@ extensions.delete('/templates/:id', (req, res) => {
 extensions.post('/projects/:id/tasks/from-template', (req, res) => {
   const project = guardProjectTaskWrite(req, res, req.params.id);
   if (!project) return;
-  const { templateId } = req.body as { templateId: string };
+  const { templateId, taskSetId } = req.body as { templateId: string; taskSetId?: string | null };
   const tpl = db.prepare('SELECT * FROM task_templates WHERE id=?').get(templateId) as { items: string; name: string } | undefined;
   if (!tpl) return res.status(404).json(fail('模板不存在', 404));
+  if (taskSetId && (typeof taskSetId !== 'string' || !db.prepare('SELECT 1 FROM task_sets WHERE id=? AND project_id=?').get(taskSetId, req.params.id))) {
+    return res.status(400).json(fail('任务分组不存在或不属于该项目'));
+  }
   const items = JSON.parse(tpl.items) as { title: string; assigneeId?: string; dueOffsetDays?: number; priority?: string }[];
   const created = db.transaction(() => {
     const codes: string[] = [];
@@ -107,9 +110,9 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
         ? new Date(Date.now() + item.dueOffsetDays * 86400000).toISOString().slice(0, 10) : null;
       const id = `t-${uid()}`; const ts = now();
       const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=?').get(req.params.id) as { m: number | null }).m ?? 0;
-      db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,priority,priority_source,created_by,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        id, code, req.params.id, item.title, 'TODO', item.assigneeId ?? null, due, maxOrder + 1,
+      db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,status,assignee_id,due_date,sort_order,priority,priority_source,created_by,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        id, code, req.params.id, taskSetId || null, item.title, 'TODO', item.assigneeId ?? null, due, maxOrder + 1,
         item.priority ?? null, 'manual', currentActor(req), ts, ts,
       );
       db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)')
@@ -160,7 +163,7 @@ extensions.get('/search', (req, res) => {
 
 // ---------- 批量操作 ----------
 extensions.post('/tasks/batch', (req, res) => {
-  const { ids, patch } = req.body as { ids: string[]; patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean } };
+  const { ids, patch } = req.body as { ids: string[]; patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean; taskSetId?: string | null } };
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json(fail('未选择任务'));
   if (ids.length > 100) return res.status(400).json(fail('单次最多批量操作 100 条任务'));
   const uniqueIds = [...new Set(ids)];
@@ -168,6 +171,13 @@ extensions.post('/tasks/batch', (req, res) => {
     .all(...uniqueIds) as { id: string; code: string; title: string; status: string; assignee_id: string | null; project_id: string }[];
   if (rows.length !== uniqueIds.length) return res.status(404).json(fail('部分任务不存在', 404));
   for (const r of rows) if (!guardTaskWrite(req, res, r.id)) return;
+  if ('taskSetId' in patch) {
+    const target = patch.taskSetId;
+    if (target && (typeof target !== 'string' || rows.some((r) => !db.prepare('SELECT 1 FROM task_sets WHERE id=? AND project_id=?').get(target, r.project_id)))) {
+      return res.status(400).json(fail('任务分组不存在或不属于该项目'));
+    }
+    patch.taskSetId = typeof target === 'string' && target ? target : null;
+  }
   // 与单条更新一致：前置任务未完成时禁止标记完成
   if (patch.status === 'DONE') {
     for (const r of rows) {
@@ -175,7 +185,7 @@ extensions.post('/tasks/batch', (req, res) => {
       if (blockers.length) return res.status(400).json(fail(`${r.code} 的前置任务未完成：${blockers.join('、')}`));
     }
   }
-  const allowed: Record<string, string> = { status: 'status', assigneeId: 'assignee_id', dueDate: 'due_date' };
+  const allowed: Record<string, string> = { status: 'status', assigneeId: 'assignee_id', dueDate: 'due_date', taskSetId: 'task_set_id' };
   const sets: string[] = []; const values: unknown[] = [];
   for (const [key, col] of Object.entries(allowed)) {
     if (key in patch) { sets.push(`${col}=?`); values.push((patch as Record<string, unknown>)[key] ?? null); }

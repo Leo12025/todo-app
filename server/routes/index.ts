@@ -308,17 +308,94 @@ api.delete('/projects/:id', requireAdmin, (req, res) => {
   res.json(ok({ id: req.params.id }));
 });
 
+// ---------- 项目内任务分组（任务集：单归属） ----------
+const TASK_SET_SELECT = `SELECT s.*, (SELECT COUNT(*) FROM tasks t WHERE t.task_set_id=s.id AND t.archived=0) AS task_count
+  FROM task_sets s`;
+
+function mapTaskSet(r: Record<string, unknown>) {
+  return {
+    id: r.id as string, projectId: r.project_id as string, name: r.name as string,
+    sortOrder: (r.sort_order as number) ?? 0, createdAt: r.created_at as string,
+    taskCount: (r.task_count as number) ?? 0,
+  };
+}
+
+/** 校验分组 ID 属于指定项目；返回 null 表示置为「未分组」，ok=false 表示非法归属 */
+function parseTaskSetId(id: unknown, projectId: string): { ok: true; value: string | null } | { ok: false } {
+  if (id === undefined || id === null || id === '') return { ok: true, value: null };
+  if (typeof id !== 'string') return { ok: false };
+  return db.prepare('SELECT 1 FROM task_sets WHERE id=? AND project_id=?').get(id, projectId)
+    ? { ok: true, value: id } : { ok: false };
+}
+
 api.get('/projects/:id/tasksets', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
-  const rows = db.prepare('SELECT * FROM task_sets WHERE project_id=? ORDER BY created_at').all(req.params.id) as Record<string, unknown>[];
-  res.json(ok(rows.map((r) => ({ id: r.id, projectId: r.project_id, name: r.name, createdAt: r.created_at }))));
+  const rows = db.prepare(`${TASK_SET_SELECT} WHERE s.project_id=? ORDER BY s.sort_order, s.created_at`)
+    .all(req.params.id) as Record<string, unknown>[];
+  res.json(ok(rows.map(mapTaskSet)));
+});
+
+api.post('/projects/:id/tasksets', (req, res) => {
+  if (!guardProjectTaskWrite(req, res, req.params.id)) return;
+  const { name, sortOrder } = req.body as { name?: string; sortOrder?: number };
+  if (!name?.trim()) return res.status(400).json(fail('分组名称必填'));
+  const clean = name.trim();
+  if (db.prepare('SELECT 1 FROM task_sets WHERE project_id=? AND name=?').get(req.params.id, clean)) {
+    return res.status(400).json(fail('分组名称已存在'));
+  }
+  const maxOrder = (db.prepare('SELECT COALESCE(MAX(sort_order),0) AS m FROM task_sets WHERE project_id=?')
+    .get(req.params.id) as { m: number }).m;
+  const order = sortOrder !== undefined && Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : maxOrder + 1;
+  const id = `ts-${uid().slice(0, 8)}`;
+  const ts = now();
+  db.prepare('INSERT INTO task_sets (id,project_id,name,sort_order,created_at) VALUES (?,?,?,?,?)')
+    .run(id, req.params.id, clean, order, ts);
+  res.json(ok({ id, projectId: req.params.id, name: clean, sortOrder: order, createdAt: ts, taskCount: 0 }));
+});
+
+api.patch('/tasksets/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM task_sets WHERE id=?').get(req.params.id) as Record<string, unknown> | undefined;
+  if (!row) return res.status(404).json(fail('任务分组不存在', 404));
+  if (!guardProjectTaskWrite(req, res, row.project_id as string)) return;
+  const patch = req.body as { name?: string; sortOrder?: number };
+  const sets: string[] = []; const values: unknown[] = [];
+  if (patch.name !== undefined) {
+    const clean = patch.name.trim();
+    if (!clean) return res.status(400).json(fail('分组名称不能为空'));
+    if (db.prepare('SELECT 1 FROM task_sets WHERE project_id=? AND name=? AND id<>?')
+      .get(row.project_id, clean, req.params.id)) {
+      return res.status(400).json(fail('分组名称已存在'));
+    }
+    sets.push('name=?'); values.push(clean);
+  }
+  if (patch.sortOrder !== undefined) {
+    if (!Number.isFinite(Number(patch.sortOrder))) return res.status(400).json(fail('排序值无效'));
+    sets.push('sort_order=?'); values.push(Number(patch.sortOrder));
+  }
+  if (!sets.length) return res.status(400).json(fail('无更新内容'));
+  db.prepare(`UPDATE task_sets SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
+  const updated = db.prepare(`${TASK_SET_SELECT} WHERE s.id=?`).get(req.params.id) as Record<string, unknown>;
+  res.json(ok(mapTaskSet(updated)));
+});
+
+api.delete('/tasksets/:id', (req, res) => {
+  const row = db.prepare('SELECT * FROM task_sets WHERE id=?').get(req.params.id) as Record<string, unknown> | undefined;
+  if (!row) return res.status(404).json(fail('任务分组不存在', 404));
+  if (!guardProjectTaskWrite(req, res, row.project_id as string)) return;
+  const ts = now();
+  const reassigned = db.transaction(() => {
+    const r = db.prepare('UPDATE tasks SET task_set_id=NULL, updated_at=? WHERE task_set_id=?').run(ts, req.params.id);
+    db.prepare('DELETE FROM task_sets WHERE id=?').run(req.params.id);
+    return r.changes;
+  })();
+  res.json(ok({ id: req.params.id, reassigned }));
 });
 
 // ---------- 任务 ----------
 function mapTask(r: Record<string, unknown>): Task {
   return {
     id: r.id as string, code: r.code as string, projectId: r.project_id as string,
-    taskSetId: r.task_set_id as string | undefined, title: r.title as string,
+    taskSetId: (r.task_set_id as string) ?? undefined, title: r.title as string,
     description: r.description as string | undefined, status: r.status as TaskStatus,
     assigneeId: (r.assignee_id as string) ?? null, dueDate: (r.due_date as string) ?? null,
     order: r.sort_order as number,
@@ -389,6 +466,8 @@ api.post('/tasks', (req, res) => {
   if (!input.projectId || !input.title?.trim()) return res.status(400).json(fail('项目与任务标题必填'));
   const project = guardProjectTaskWrite(req, res, input.projectId);
   if (!project) return;
+  const taskSet = parseTaskSetId(input.taskSetId, input.projectId);
+  if (!taskSet.ok) return res.status(400).json(fail('任务分组不存在或不属于该项目'));
   const dependsOn = Array.isArray(input.dependsOn) ? [...new Set(input.dependsOn)] : [];
   const config = getConfig();
   const auto = applyAutoRules(input, config);
@@ -403,7 +482,7 @@ api.post('/tasks', (req, res) => {
     db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,description,status,assignee_id,due_date,
       sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-      id, code, input.projectId, input.taskSetId ?? null, input.title.trim(), input.description ?? null,
+      id, code, input.projectId, taskSet.value, input.title.trim(), input.description ?? null,
       'TODO', input.assigneeId ?? null, input.dueDate ?? null, maxOrder + 1,
       input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
       '[]', '[]', JSON.stringify(dependsOn), currentActor(req), ts, ts,
@@ -424,8 +503,13 @@ api.patch('/tasks/:id', (req, res) => {
   const found = guardTaskWrite(req, res, req.params.id);
   if (!found) return;
   const current = found.task;
-  const patch = req.body as Partial<Task> & { title?: string; tagIds?: string[] };
+  const patch = req.body as Omit<Partial<Task>, 'taskSetId'> & { title?: string; tagIds?: string[]; taskSetId?: string | null };
   const config = getConfig();
+  if ('taskSetId' in patch) {
+    const taskSet = parseTaskSetId(patch.taskSetId, current.project_id as string);
+    if (!taskSet.ok) return res.status(400).json(fail('任务分组不存在或不属于该项目'));
+    patch.taskSetId = taskSet.value;
+  }
   // 依赖校验：循环依赖 + 前置未完成禁止完成
   if ('dependsOn' in patch) {
     const deps = Array.isArray(patch.dependsOn) ? [...new Set(patch.dependsOn as string[])] : [];
@@ -441,7 +525,7 @@ api.patch('/tasks/:id', (req, res) => {
   const allowed: Record<string, string> = {
     title: 'title', description: 'description', status: 'status', assigneeId: 'assignee_id',
     dueDate: 'due_date', order: 'sort_order', priority: 'priority', tags: 'tags', subtasks: 'subtasks',
-    dependsOn: 'depends_on',
+    dependsOn: 'depends_on', taskSetId: 'task_set_id',
   };
   const sets: string[] = [];
   const values: unknown[] = [];

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, Project, ProjectCollection, ProjectRecord, Tag, TagGroup, Task, TaskStatus, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, Project, ProjectCollection, ProjectRecord, Tag, TagGroup, Task, TaskSet, TaskStatus, User } from '@shared/types';
 import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
@@ -10,7 +10,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
-import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog } from './components/Views';
+import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel } from './components/Views';
 import { TagPicker } from './components/TagPicker';
 import { EventRecordDialog } from './components/EventRecordDialog';
 
@@ -73,6 +73,7 @@ export default function App() {
   // /tasks 为项目中心，/tasks/:id 为具体项目；空串表示停留在项目中心
   const [taskRouteId, setTaskRouteId] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [taskSets, setTaskSets] = useState<TaskSet[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [comments, setComments] = useState<Comment[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -82,18 +83,21 @@ export default function App() {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [showDone, setShowDone] = useState(true);
   const [showTodo, setShowTodo] = useState(true);
-  const [picker, setPicker] = useState<'assignee' | 'status' | null>(null);
+  const [picker, setPicker] = useState<'assignee' | 'status' | 'taskSet' | null>(null);
   const [draftAssignee, setDraftAssignee] = useState('');
   const [draftStatus, setDraftStatus] = useState<TaskStatus>('TODO');
+  const [draftTaskSet, setDraftTaskSet] = useState<string>('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [nav, setNav] = useState<NavKey>('tasks');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
+  const [kanbanBy, setKanbanBy] = useState<'status' | 'taskSet'>('status');
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [annotating, setAnnotating] = useState<Attachment | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
+  const [showTaskSets, setShowTaskSets] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showDeps, setShowDeps] = useState(false);
@@ -118,8 +122,11 @@ export default function App() {
   const loadTasks = async (id: string) => {
     const tf = selectedTagIdsRef.current;
     const qs = `sort=dueDate${tf.length ? `&tagIds=${tf.join(',')}` : ''}`;
-    const list = await api.get<Task[]>(`/projects/${id}/tasks?${qs}`);
-    setTasks(list);
+    const [list, sets] = await Promise.all([
+      api.get<Task[]>(`/projects/${id}/tasks?${qs}`),
+      api.get<TaskSet[]>(`/projects/${id}/tasksets`),
+    ]);
+    setTasks(list); setTaskSets(sets);
     return list;
   };
 
@@ -242,10 +249,12 @@ export default function App() {
   };
   const openProjectTasks = (id: string) => switchProject(id);
 
-  const patchTask = async (patch: Partial<Task>) => {
+  const patchTask = async (patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null }) => {
     if (!selected) return;
     const prev = selected;
-    setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, ...patch } : t));
+    const { taskSetId, ...rest } = patch;
+    const optimistic: Partial<Task> = { ...rest, ...(taskSetId !== undefined ? { taskSetId: taskSetId ?? undefined } : {}) };
+    setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, ...optimistic } : t));
     try {
       const updated = await api.patch<Task>(`/tasks/${selected.id}`, patch);
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
@@ -334,13 +343,13 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setShowSearch(true); }
-      if (e.key === 'Escape') { setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowArchive(false); setPicker(null); setSelectedId(''); }
+      if (e.key === 'Escape') { setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowTaskSets(false); setShowArchive(false); setPicker(null); setSelectedId(''); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const applyBatch = async (patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean }) => {
+  const applyBatch = async (patch: { status?: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; archive?: boolean }) => {
     const ids = [...selectedRows];
     if (!ids.length) return;
     try {
@@ -357,6 +366,14 @@ export default function App() {
       const updated = await api.patch<Task>(`/tasks/${id}`, { status });
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
     } catch (e) { loadTasks(projectId); setError(e instanceof Error && e.message ? `${e.message}（已恢复）` : '状态更新失败，已恢复'); }
+  };
+
+  const moveTaskSet = async (id: string, taskSetId: string | null) => {
+    setTasks((ts) => ts.map((t) => t.id === id ? { ...t, taskSetId: taskSetId ?? undefined } : t));
+    try {
+      const updated = await api.patch<Task>(`/tasks/${id}`, { taskSetId });
+      setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
+    } catch (e) { loadTasks(projectId); setError(e instanceof Error && e.message ? `${e.message}（已恢复）` : '分组更新失败，已恢复'); }
   };
 
   const uploadFile = async (file: File) => {
@@ -388,7 +405,7 @@ export default function App() {
     setConfig(saved);
   };
 
-  const createTask = async (input: { title: string; assigneeId?: string; dueDate?: string }) => {
+  const createTask = async (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => {
     try {
       const task = await api.post<Task>('/tasks', { projectId, ...input });
       await loadTasks(projectId);
@@ -486,6 +503,10 @@ export default function App() {
                 <button className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')}>列表</button>
                 <button className={viewMode === 'kanban' ? 'on' : ''} onClick={() => setViewMode('kanban')}>看板</button>
               </div>
+              {viewMode === 'kanban' && <div className="segmented">
+                <button className={kanbanBy === 'status' ? 'on' : ''} onClick={() => setKanbanBy('status')}>按状态</button>
+                <button className={kanbanBy === 'taskSet' ? 'on' : ''} onClick={() => setKanbanBy('taskSet')}>按分组</button>
+              </div>}
               <input placeholder="本页筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
               <div className="popover-wrap">
                 <button className={selectedTagIds.length ? 'on' : ''} onClick={() => setTagFilterOpen(!tagFilterOpen)}>
@@ -501,6 +522,7 @@ export default function App() {
                 <button onClick={() => setToolsOpen(!toolsOpen)}>工具 ▾</button>
                 {toolsOpen && <div className="tools-dropdown">
                   <button onClick={() => { setShowSearch(true); setToolsOpen(false); }}>🔍 全局搜索 <small>⌘K</small></button>
+                  <button onClick={() => { setShowTaskSets(true); setToolsOpen(false); }}>任务分组</button>
                   <button onClick={() => { setShowTemplates(true); setToolsOpen(false); }}>任务模板</button>
                   <button onClick={() => { setShowArchive(true); setToolsOpen(false); }}>归档任务</button>
                   <button onClick={() => { navigate('stats'); setToolsOpen(false); }}>统计看板</button>
@@ -536,9 +558,10 @@ export default function App() {
               <div className="ov-hint">{quickFilter === 'all' ? `共 ${tasks.length} 条任务` : '点击清除筛选'}</div>
             </button>
           </div>
-          <BatchBar count={selectedRows.size} users={users} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
+          <BatchBar count={selectedRows.size} users={users} sets={taskSets} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
           {viewMode === 'kanban' ? (
-            <Kanban tasks={filtered} config={config} users={users} onOpen={setSelectedId} onMove={moveStatus} />
+            <Kanban tasks={filtered} config={config} users={users} sets={taskSets} groupBy={kanbanBy}
+              onOpen={setSelectedId} onMove={moveStatus} onMoveSet={moveTaskSet} />
           ) : (
             <>
               <div className="table-head">
@@ -605,6 +628,26 @@ export default function App() {
                         <div className="actions">
                           <button onClick={() => setPicker(null)}>取消</button>
                           <button className="primary" onClick={() => patchTask({ status: draftStatus })}>确定</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-label">分组</span>
+                  <div className="popover-wrap">
+                    <button className="clickable" onClick={() => { setDraftTaskSet(selected.taskSetId ?? ''); setPicker(picker === 'taskSet' ? null : 'taskSet'); }}>
+                      {taskSets.find((s) => s.id === selected.taskSetId)?.name ?? '未分组'} <span>▾</span>
+                    </button>
+                    {picker === 'taskSet' && (
+                      <div className="popover">
+                        <div className="item" onClick={() => setDraftTaskSet('')}>未分组{draftTaskSet === '' && <span className="check">✓</span>}</div>
+                        {taskSets.map((s) => (
+                          <div key={s.id} className="item" onClick={() => setDraftTaskSet(s.id)}>{s.name}{draftTaskSet === s.id && <span className="check">✓</span>}</div>
+                        ))}
+                        <div className="actions">
+                          <button onClick={() => setPicker(null)}>取消</button>
+                          <button className="primary" onClick={() => patchTask({ taskSetId: draftTaskSet || null })}>确定</button>
                         </div>
                       </div>
                     )}
@@ -720,10 +763,11 @@ export default function App() {
       </nav>
       {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then(setAttachments)} />}
       {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => loadTasks(projectId)} onClose={() => setShowTemplates(false)} />}
+      {showTaskSets && <TaskSetsPanel projectId={projectId} sets={taskSets} onChange={() => loadTasks(projectId)} onClose={() => setShowTaskSets(false)} />}
       {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
-      {showNewTask && <NewTaskDialog users={users} onCreate={createTask} onClose={() => setShowNewTask(false)} />}
+      {showNewTask && <NewTaskDialog users={users} sets={taskSets} onCreate={createTask} onClose={() => setShowNewTask(false)} />}
       {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
         <div className="modal" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head"><h3>AI 任务拆分建议</h3><button onClick={() => setAiSuggestions(null)}>×</button></div>

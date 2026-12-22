@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Project, Task, TaskStatus, User, AppConfig } from '@shared/types';
+import type { Project, Task, TaskSet, TaskStatus, User, AppConfig } from '@shared/types';
 import { api } from '../api';
 
 export function Avatar({ name, small }: { name?: string; small?: boolean }) {
@@ -7,57 +7,88 @@ export function Avatar({ name, small }: { name?: string; small?: boolean }) {
 }
 
 // ---------- 看板 ----------
-export function Kanban({ tasks, config, users, onOpen, onMove }: {
-  tasks: Task[]; config: AppConfig | null; users: User[]; onOpen: (id: string) => void;
+const UNGROUPED_KEY = '__ungrouped__';
+
+export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, onMoveSet }: {
+  tasks: Task[]; config: AppConfig | null; users: User[]; sets: TaskSet[];
+  groupBy: 'status' | 'taskSet'; onOpen: (id: string) => void;
   onMove: (id: string, status: TaskStatus) => void;
+  onMoveSet: (id: string, taskSetId: string | null) => void;
 }) {
-  const [dragOver, setDragOver] = useState<TaskStatus | null>(null);
+  const [dragOver, setDragOver] = useState<string | null>(null);
   const statuses = config?.task.statuses ?? [];
   const name = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
+  const columns = groupBy === 'status'
+    ? statuses.map((s) => ({ key: s.key, label: s.label, color: s.color, list: tasks.filter((t) => t.status === s.key) }))
+    : [
+      ...sets.map((s) => ({ key: s.id, label: s.name, color: '#2563EB', list: tasks.filter((t) => t.taskSetId === s.id) })),
+      {
+        key: UNGROUPED_KEY, label: '未分组', color: '#94A3B8',
+        list: tasks.filter((t) => !t.taskSetId || !sets.some((s) => s.id === t.taskSetId)),
+      },
+    ];
+  const drop = (key: string, id: string) => {
+    if (groupBy === 'status') onMove(id, key as TaskStatus);
+    else onMoveSet(id, key === UNGROUPED_KEY ? null : key);
+  };
   return (
     <div className="kanban">
-      {statuses.map((s) => {
-        const list = tasks.filter((t) => t.status === s.key);
-        return (
-          <div key={s.key} className={`kanban-col${dragOver === s.key ? ' drag-over' : ''}`}
-            onDragOver={(e) => { e.preventDefault(); setDragOver(s.key); }}
-            onDragLeave={() => setDragOver(null)}
-            onDrop={(e) => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); if (id) onMove(id, s.key); setDragOver(null); }}>
-            <div className="kanban-col-head"><span className="status-dot" style={{ borderColor: s.color }} />{s.label}<span className="count">{list.length}</span></div>
-            <div className="kanban-col-body">
-              {list.map((t) => (
+      {columns.map((s) => (
+        <div key={s.key} className={`kanban-col${dragOver === s.key ? ' drag-over' : ''}`}
+          onDragOver={(e) => { e.preventDefault(); setDragOver(s.key); }}
+          onDragLeave={() => setDragOver(null)}
+          onDrop={(e) => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); if (id) drop(s.key, id); setDragOver(null); }}>
+          <div className="kanban-col-head"><span className="status-dot" style={{ borderColor: s.color }} />{s.label}<span className="count">{s.list.length}</span></div>
+          <div className="kanban-col-body">
+            {s.list.map((t) => {
+              const st = statuses.find((x) => x.key === t.status);
+              return (
                 <div key={t.id} className="kanban-card" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)} onClick={() => onOpen(t.id)}>
-                  <div className="kanban-code">{t.code}</div>
+                  <div className="kanban-code">{t.code}{groupBy === 'taskSet' && (
+                    <span className="kanban-status" title={st?.label ?? t.status}>
+                      <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
+                      {st?.label ?? t.status}
+                    </span>
+                  )}</div>
                   <div className="kanban-title">{t.title}</div>
                   <div className="kanban-meta"><Avatar name={name(t.assigneeId)} small /><span>{t.dueDate?.slice(5).replace('-', '/') ?? '—'}</span></div>
                 </div>
-              ))}
-              {list.length === 0 && <div className="kanban-empty">拖到此处</div>}
-            </div>
+              );
+            })}
+            {s.list.length === 0 && <div className="kanban-empty">拖到此处</div>}
           </div>
-        );
-      })}
+        </div>
+      ))}
     </div>
   );
 }
 
 // ---------- 批量操作条 ----------
-export function BatchBar({ count, users, onApply, onClear }: {
-  count: number; users: User[];
-  onApply: (patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean }) => void;
+export function BatchBar({ count, users, sets, onApply, onClear }: {
+  count: number; users: User[]; sets: TaskSet[];
+  onApply: (patch: { status?: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; archive?: boolean }) => void;
   onClear: () => void;
 }) {
   const [status, setStatus] = useState('');
   const [assignee, setAssignee] = useState('');
   const [due, setDue] = useState('');
+  const [taskSet, setTaskSet] = useState('');
   if (!count) return null;
   return (
     <div className="batch-bar">
       <strong>已选 {count} 项</strong>
       <select value={status} onChange={(e) => setStatus(e.target.value)}><option value="">改状态</option><option value="TODO">待开始</option><option value="IN_PROGRESS">进行中</option><option value="DONE">已完成</option></select>
       <select value={assignee} onChange={(e) => setAssignee(e.target.value)}><option value="">改负责人</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+      <select value={taskSet} onChange={(e) => setTaskSet(e.target.value)}>
+        <option value="">改分组</option>
+        {sets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        <option value={UNGROUPED_KEY}>移到未分组</option>
+      </select>
       <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-      <button className="primary" onClick={() => onApply({ status: status || undefined, assigneeId: assignee || undefined, dueDate: due || undefined })}>应用</button>
+      <button className="primary" onClick={() => onApply({
+        status: status || undefined, assigneeId: assignee || undefined, dueDate: due || undefined,
+        ...(taskSet ? { taskSetId: taskSet === UNGROUPED_KEY ? null : taskSet } : {}),
+      })}>应用</button>
       <button onClick={() => onApply({ archive: true })}>归档</button>
       <button onClick={onClear}>取消</button>
     </div>
@@ -145,21 +176,25 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
   );
 }
 
-// 新建任务弹窗：替代 window.prompt，可同时指定负责人与截止日期
-export function NewTaskDialog({ users, onCreate, onClose }: {
-  users: User[];
-  onCreate: (input: { title: string; assigneeId?: string; dueDate?: string }) => Promise<void>;
+// 新建任务弹窗：替代 window.prompt，可同时指定负责人、分组与截止日期
+export function NewTaskDialog({ users, sets, onCreate, onClose }: {
+  users: User[]; sets: TaskSet[];
+  onCreate: (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => Promise<void>;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState('');
   const [assigneeId, setAssigneeId] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [taskSetId, setTaskSetId] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     if (!title.trim() || busy) return;
     setBusy(true);
     try {
-      await onCreate({ title: title.trim(), assigneeId: assigneeId || undefined, dueDate: dueDate || undefined });
+      await onCreate({
+        title: title.trim(), assigneeId: assigneeId || undefined,
+        dueDate: dueDate || undefined, taskSetId: taskSetId || null,
+      });
       onClose();
     } finally { setBusy(false); }
   };
@@ -170,12 +205,99 @@ export function NewTaskDialog({ users, onCreate, onClose }: {
         <div className="modal-body">
           <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：评审首页视觉稿"
             onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
+          <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>
+            <option value="">未分组</option>{sets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select></label>
           <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
             <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select></label>
           <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
         </div>
         <div className="modal-foot"><button onClick={onClose}>取消</button><button className="primary" disabled={!title.trim() || busy} onClick={submit}>{busy ? '创建中…' : '创建任务'}</button></div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- 任务分组维护 ----------
+export function TaskSetsPanel({ projectId, sets, onChange, onClose }: {
+  projectId: string; sets: TaskSet[]; onChange: () => void | Promise<unknown>; onClose: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [editingId, setEditingId] = useState('');
+  const [editingName, setEditingName] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(true); setError('');
+    try { await fn(); await onChange(); }
+    catch (e) { setError(e instanceof Error ? e.message : '操作失败'); }
+    finally { setBusy(false); }
+  };
+  const add = () => run(async () => {
+    await api.post(`/projects/${projectId}/tasksets`, { name });
+    setName('');
+  });
+  const rename = (id: string) => run(async () => {
+    await api.patch(`/tasksets/${id}`, { name: editingName });
+    setEditingId('');
+  });
+  const remove = (s: TaskSet) => {
+    if (!window.confirm(`删除分组「${s.name}」？组内任务将变为「未分组」，不会被删除。`)) return;
+    void run(() => api.delete(`/tasksets/${s.id}`));
+  };
+  const move = (s: TaskSet, delta: number) => {
+    const idx = sets.findIndex((x) => x.id === s.id);
+    const swapIdx = idx + delta;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= sets.length) return;
+    const next = [...sets];
+    [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
+    void run(async () => {
+      for (let i = 0; i < next.length; i++) {
+        if ((next[i].sortOrder ?? 0) !== i) await api.patch(`/tasksets/${next[i].id}`, { sortOrder: i });
+      }
+    });
+  };
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" style={{ width: 'min(480px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3>任务分组</h3><button onClick={onClose}>✕</button></div>
+        <div className="modal-body">
+          <div className="rec-notice">每条任务只归属一个分组；看板可切换「按分组」展示，拖动卡片只调整分组、不改变状态。</div>
+          <div className="tool-group">
+            <strong>新建分组</strong>
+            <div className="task-set-add">
+              <input placeholder="例如：设计 / 开发 / 验收" value={name}
+                onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') add(); }} />
+              <button className="primary" disabled={!name.trim() || busy} onClick={add}>添加</button>
+            </div>
+          </div>
+          <div className="tool-group">
+            <strong>已有分组（{sets.length}）</strong>
+            {sets.length === 0 && <div className="empty">暂无分组，可先新建；未指定分组的任务会显示在「未分组」列。</div>}
+            {sets.map((s, i) => (
+              <div key={s.id} className="task-set-row">
+                {editingId === s.id ? (
+                  <input autoFocus value={editingName} onChange={(e) => setEditingName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') rename(s.id); if (e.key === 'Escape') setEditingId(''); }} />
+                ) : <span><strong>{s.name}</strong><small>{s.taskCount ?? 0} 条任务</small></span>}
+                <div className="task-set-actions">
+                  {editingId === s.id ? <>
+                    <button className="primary" disabled={!editingName.trim() || busy} onClick={() => rename(s.id)}>保存</button>
+                    <button onClick={() => setEditingId('')}>取消</button>
+                  </> : <>
+                    <button disabled={i === 0 || busy} onClick={() => move(s, -1)} title="上移">↑</button>
+                    <button disabled={i === sets.length - 1 || busy} onClick={() => move(s, 1)} title="下移">↓</button>
+                    <button onClick={() => { setEditingId(s.id); setEditingName(s.name); }}>改名</button>
+                    <button className="danger" disabled={busy} onClick={() => remove(s)}>删除</button>
+                  </>}
+                </div>
+              </div>
+            ))}
+          </div>
+          {error && <div className="task-set-error">{error}</div>}
+        </div>
       </div>
     </div>
   );

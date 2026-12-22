@@ -77,6 +77,8 @@ export interface TaskSet {
   id: string;
   projectId: string;
   name: string;
+  sortOrder?: number;
+  taskCount?: number;
   createdAt: string;
 }
 
