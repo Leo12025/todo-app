@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
+import { visibleProjectWhere, visibleTaskProjectWhere } from '../visibility.js';
 import type { ApiResponse, HomeActivity, HomeData, HomeNotice, HomeTask, TaskStatus } from '@shared/types';
 
 export const home = Router();
@@ -38,10 +39,13 @@ home.get('/home', (req, res) => {
   const today = localDay(now);
   const in3days = localDay(new Date(now.getTime() + 3 * 86400000));
 
-  // 我的未完成任务（跨项目，未归档）
+  const visP = visibleProjectWhere(req.authUser!, 'p');
+  const visT = visibleTaskProjectWhere(req.authUser!, 't');
+
+  // 我的未完成任务（跨项目，未归档，仅可见项目）
   const mine = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name
     FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.archived = 0 AND t.assignee_id = ? AND t.status <> 'DONE'`).all(me) as {
+    WHERE t.archived = 0 AND t.assignee_id = ? AND t.status <> 'DONE'${visP.sql}`).all(me, ...visP.params) as {
       id: string; code: string; title: string; status: string; due_date: string | null; project_id: string; project_name: string;
     }[];
 
@@ -57,11 +61,11 @@ home.get('/home', (req, res) => {
   ).slice(0, 8);
 
   const totals = db.prepare(`SELECT COUNT(*) AS total,
-      SUM(CASE WHEN status = 'DONE' THEN 1 ELSE 0 END) AS done
-    FROM tasks WHERE archived = 0 AND assignee_id = ?`).get(me) as { total: number; done: number | null };
-  const doneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks
-    WHERE archived = 0 AND assignee_id = ? AND status = 'DONE' AND substr(completed_at, 1, 10) = ?`)
-    .get(me, today) as { n: number }).n;
+      SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
+    FROM tasks t WHERE t.archived = 0 AND t.assignee_id = ?${visT.sql}`).get(me, ...visT.params) as { total: number; done: number | null };
+  const doneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
+    WHERE t.archived = 0 AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}`)
+    .get(me, today, ...visT.params) as { n: number }).n;
 
   const noticeRows = db.prepare(`SELECT * FROM inbox WHERE user_id = ? AND is_read = 0
     ORDER BY created_at DESC LIMIT 5`).all(me) as Record<string, unknown>[];
@@ -75,8 +79,8 @@ home.get('/home', (req, res) => {
   const unread = (db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id = ? AND is_read = 0').get(me) as { n: number }).n;
 
   const activityRows = db.prepare(`SELECT a.*, u.name AS actor_name, p.name AS project_name
-    FROM activities a LEFT JOIN users u ON u.id = a.actor_id LEFT JOIN projects p ON p.id = a.project_id
-    ORDER BY a.created_at DESC LIMIT 6`).all() as Record<string, unknown>[];
+    FROM activities a LEFT JOIN users u ON u.id = a.actor_id JOIN projects p ON p.id = a.project_id
+    WHERE 1=1${visP.sql} ORDER BY a.created_at DESC LIMIT 6`).all(...visP.params) as Record<string, unknown>[];
   const recent: HomeActivity[] = activityRows.map((r) => ({
     id: r.id as string,
     actorName: (r.actor_name as string) ?? '未知用户',
@@ -89,7 +93,7 @@ home.get('/home', (req, res) => {
   const projectLoad = db.prepare(`SELECT p.id, p.name, p.code_prefix,
       (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.assignee_id = ?) AS total,
       (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.assignee_id = ? AND t.status <> 'DONE') AS open
-    FROM projects p ORDER BY open DESC, p.name`).all(me, me) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
+    FROM projects p WHERE 1=1${visP.sql} ORDER BY open DESC, p.name`).all(me, me, ...visP.params) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
 
   const data: HomeData = {
     generatedAt: now.toISOString(),

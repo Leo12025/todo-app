@@ -10,9 +10,17 @@ import { extensions } from './routes/extensions.js';
 import { analytics } from './routes/analytics.js';
 import { home } from './routes/home.js';
 import { authRoutes } from './routes/auth.js';
+import { tagRoutes } from './routes/tags.js';
+import { recordRoutes } from './routes/records.js';
+import { aiRoutes } from './routes/ai.js';
 import { requireAuth } from './auth.js';
-import { UPLOAD_DIR } from './db.js';
+import { UPLOAD_DIR, db } from './db.js';
+import { projectRow, canViewProject, NO_PERMISSION } from './visibility.js';
+import { seedTagSystem, migrateLegacyTags, needsLegacyMigration } from './tags.js';
 import './jobs.js';
+
+// 系统标签幂等初始化；首次升级或中断补偿时把旧 tasks.tags 字符串迁移到 task_tags
+if (seedTagSystem() || needsLegacyMigration()) migrateLegacyTags();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -27,9 +35,24 @@ app.use('/api', social);
 app.use('/api', extensions);
 app.use('/api', analytics);
 app.use('/api', home);
+app.use('/api', tagRoutes);
+app.use('/api', recordRoutes);
+app.use('/api', aiRoutes);
 
-// 附件属于内部数据，必须登录后才能访问
-app.use('/uploads', requireAuth, express.static(UPLOAD_DIR));
+// 附件属于内部数据：必须登录，且所属项目对当前用户可见
+app.use('/uploads', requireAuth, (req, res, next) => {
+  const file = path.basename(req.path);
+  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE a.url LIKE ?
+    UNION SELECT t.project_id FROM attachment_versions v
+      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id WHERE v.url LIKE ? LIMIT 1`)
+    .get(`%/${file}`, `%/${file}`) as { project_id: string } | undefined;
+  if (!ref) return next(); // 内置示例图等无任务归属的资源
+  const p = projectRow(ref.project_id);
+  if (!p || !canViewProject(req.authUser!, p)) {
+    return res.status(403).json({ code: 403, data: null, message: NO_PERMISSION });
+  }
+  next();
+}, express.static(UPLOAD_DIR));
 
 // 示例图片（内联 SVG 模拟视觉稿，便于演示）。必须放在 Vite/静态 fallback 之前，
 // 否则开发模式会被 Vite 的 SPA 兜底抢先返回 index.html，导致附件缩略图加载失败。

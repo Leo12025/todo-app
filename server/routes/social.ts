@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor } from '../auth.js';
+import { guardTaskWrite } from '../visibility.js';
 import type { ApiResponse } from '@shared/types';
 
 export const social = Router();
@@ -33,11 +34,8 @@ const upload = multer({
 
 social.post('/tasks/:id/attachments', upload.single('file'), (req, res) => {
   if (!req.file) return res.status(400).json(fail('未收到文件或类型不支持'));
-  const task = db.prepare('SELECT id FROM tasks WHERE id=?').get(req.params.id);
-  if (!task) {
-    fs.unlinkSync(req.file.path);
-    return res.status(404).json(fail('任务不存在', 404));
-  }
+  const found = guardTaskWrite(req, res, req.params.id);
+  if (!found) { fs.unlinkSync(req.file.path); return; }
   const id = uid();
   const ts = now();
   const me = currentActor(req);
@@ -47,15 +45,15 @@ social.post('/tasks/:id/attachments', upload.single('file'), (req, res) => {
     req.file.mimetype, req.file.size, me, ts,
   );
   db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)')
-    .run(uid(), req.params.id, (db.prepare('SELECT project_id FROM tasks WHERE id=?').get(req.params.id) as { project_id: string }).project_id,
-      me, 'ATTACHMENT_ADDED', JSON.stringify({ fileName: req.file.originalname }), ts);
+    .run(uid(), req.params.id, found.project.id, me, 'ATTACHMENT_ADDED', JSON.stringify({ fileName: req.file.originalname }), ts);
   res.json(ok({ id, taskId: req.params.id, fileName: req.file.originalname, url: `/uploads/${req.file.filename}`,
     mimeType: req.file.mimetype, size: req.file.size, uploadedBy: me, createdAt: ts }));
 });
 
 social.delete('/attachments/:id', (req, res) => {
-  const row = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { url: string } | undefined;
+  const row = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { url: string; task_id: string } | undefined;
   if (!row) return res.status(404).json(fail('附件不存在', 404));
+  if (!guardTaskWrite(req, res, row.task_id)) return;
   const filePath = path.join(UPLOAD_DIR, path.basename(row.url));
   if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   db.prepare('DELETE FROM attachments WHERE id=?').run(req.params.id);

@@ -5,6 +5,7 @@ import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { unfinishedDeps, depsOf } from '../taskRules.js';
 import { getConfig } from '../config.js';
+import { guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite, visibleTaskProjectWhere } from '../visibility.js';
 import type { ApiResponse } from '@shared/types';
 
 const uid = () => globalThis.crypto.randomUUID();
@@ -15,8 +16,13 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export const extensions = Router();
 
+const taskIdOfAttachment = (id: string): string | undefined =>
+  (db.prepare('SELECT task_id FROM attachments WHERE id=?').get(id) as { task_id: string } | undefined)?.task_id;
+
 // ---------- 附件版本 ----------
 extensions.get('/attachments/:id/versions', (req, res) => {
+  const taskId = taskIdOfAttachment(req.params.id);
+  if (!taskId || !guardTaskView(req, res, taskId)) return;
   const rows = db.prepare('SELECT * FROM attachment_versions WHERE attachment_id=? ORDER BY version').all(req.params.id) as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({
     id: r.id, attachmentId: r.attachment_id, version: r.version, url: r.url,
@@ -26,6 +32,8 @@ extensions.get('/attachments/:id/versions', (req, res) => {
 
 // 保存标注（接收 PNG dataURL），生成新版本
 extensions.post('/attachments/:id/annotate', (req, res) => {
+  const taskId = taskIdOfAttachment(req.params.id);
+  if (!taskId || !guardTaskWrite(req, res, taskId)) return;
   const att = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { id: string; file_name: string } | undefined;
   if (!att) return res.status(404).json(fail('附件不存在', 404));
   const { dataUrl, note } = req.body as { dataUrl: string; note?: string };
@@ -50,6 +58,8 @@ extensions.post('/attachments/:id/annotate', (req, res) => {
 
 // 恢复某个历史版本为主图
 extensions.post('/attachments/:id/versions/:version/restore', (req, res) => {
+  const taskId = taskIdOfAttachment(req.params.id);
+  if (!taskId || !guardTaskWrite(req, res, taskId)) return;
   const row = db.prepare('SELECT url FROM attachment_versions WHERE attachment_id=? AND version=?')
     .get(req.params.id, Number(req.params.version)) as { url: string } | undefined;
   if (!row) return res.status(404).json(fail('版本不存在', 404));
@@ -82,10 +92,11 @@ extensions.delete('/templates/:id', (req, res) => {
 
 // 用模板批量创建任务（事务 + 编号自增）
 extensions.post('/projects/:id/tasks/from-template', (req, res) => {
+  const project = guardProjectWrite(req, res, req.params.id);
+  if (!project) return;
   const { templateId } = req.body as { templateId: string };
   const tpl = db.prepare('SELECT * FROM task_templates WHERE id=?').get(templateId) as { items: string; name: string } | undefined;
-  const project = db.prepare('SELECT code_prefix FROM projects WHERE id=?').get(req.params.id) as { code_prefix: string } | undefined;
-  if (!tpl || !project) return res.status(404).json(fail('模板或项目不存在', 404));
+  if (!tpl) return res.status(404).json(fail('模板不存在', 404));
   const items = JSON.parse(tpl.items) as { title: string; assigneeId?: string; dueOffsetDays?: number; priority?: string }[];
   const created = db.transaction(() => {
     const codes: string[] = [];
@@ -112,16 +123,19 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
 
 // ---------- 归档 ----------
 extensions.get('/projects/:id/archived', (req, res) => {
+  if (!guardProjectView(req, res, req.params.id)) return;
   const rows = db.prepare('SELECT * FROM tasks WHERE project_id=? AND archived=1 ORDER BY updated_at DESC').all(req.params.id) as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({ id: r.id, code: r.code, title: r.title, updatedAt: r.updated_at }))));
 });
 
 extensions.post('/tasks/:id/archive', (req, res) => {
+  if (!guardTaskWrite(req, res, req.params.id)) return;
   db.prepare('UPDATE tasks SET archived=1, updated_at=? WHERE id=?').run(now(), req.params.id);
   res.json(ok({ id: req.params.id }));
 });
 
 extensions.post('/tasks/:id/unarchive', (req, res) => {
+  if (!guardTaskWrite(req, res, req.params.id)) return;
   db.prepare('UPDATE tasks SET archived=0, updated_at=? WHERE id=?').run(now(), req.params.id);
   res.json(ok({ id: req.params.id }));
 });
@@ -131,10 +145,13 @@ extensions.get('/search', (req, res) => {
   const q = String(req.query.q ?? '').trim();
   if (!q) return res.json(ok([]));
   const like = `%${q}%`;
-  const tasks = db.prepare(`SELECT id, code, title, project_id, status FROM tasks WHERE archived=0 AND (title LIKE ? OR code LIKE ? OR description LIKE ?) LIMIT 30`)
-    .all(like, like, like) as Record<string, unknown>[];
+  const vis = visibleTaskProjectWhere(req.authUser!, 't');
+  const tasks = db.prepare(`SELECT t.id, t.code, t.title, t.project_id, t.status FROM tasks t
+    WHERE t.archived=0 AND (t.title LIKE ? OR t.code LIKE ? OR t.description LIKE ?)${vis.sql} LIMIT 30`)
+    .all(like, like, like, ...vis.params) as Record<string, unknown>[];
   const comments = db.prepare(`SELECT c.task_id, c.content, c.created_at, t.code, t.title
-    FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND c.content LIKE ? LIMIT 30`).all(like) as Record<string, unknown>[];
+    FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND c.content LIKE ?${vis.sql} LIMIT 30`)
+    .all(like, ...vis.params) as Record<string, unknown>[];
   res.json(ok({
     tasks: tasks.map((t) => ({ id: t.id, code: t.code, title: t.title, projectId: t.project_id, status: t.status })),
     comments: comments.map((c) => ({ taskId: c.task_id, code: c.code, title: c.title, content: c.content, createdAt: c.created_at })),
@@ -150,6 +167,7 @@ extensions.post('/tasks/batch', (req, res) => {
   const rows = db.prepare(`SELECT id, code, title, status, assignee_id, project_id FROM tasks WHERE id IN (${uniqueIds.map(() => '?').join(',')})`)
     .all(...uniqueIds) as { id: string; code: string; title: string; status: string; assignee_id: string | null; project_id: string }[];
   if (rows.length !== uniqueIds.length) return res.status(404).json(fail('部分任务不存在', 404));
+  for (const r of rows) if (!guardTaskWrite(req, res, r.id)) return;
   // 与单条更新一致：前置任务未完成时禁止标记完成
   if (patch.status === 'DONE') {
     for (const r of rows) {

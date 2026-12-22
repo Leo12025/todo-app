@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
+import { visibleProjectIds } from '../visibility.js';
 import type { AppConfig, ApiResponse } from '@shared/types';
 
 export const analytics = Router();
@@ -14,8 +15,11 @@ const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: nu
 // ---------- 统计看板 ----------
 analytics.get('/stats', (req, res) => {
   const projectId = req.query.projectId as string | undefined;
-  const where = projectId ? 'WHERE archived=0 AND project_id=?' : 'WHERE archived=0';
-  const params = projectId ? [projectId] : [];
+  const visible = visibleProjectIds(req.authUser!);
+  const scope = projectId ? (visible.includes(projectId) ? [projectId] : []) : visible;
+  const inSql = scope.length ? scope.map(() => '?').join(',') : 'NULL';
+  const where = `WHERE archived=0 AND project_id IN (${inSql})`;
+  const params = scope;
 
   const totals = db.prepare(`SELECT
       COUNT(*) AS total,
@@ -30,7 +34,7 @@ analytics.get('/stats', (req, res) => {
       SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
       SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < date('now') THEN 1 ELSE 0 END) AS overdue
-    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 ${projectId ? 'AND t.project_id=?' : ''}
+    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.project_id IN (${inSql})
     GROUP BY u.id ORDER BY total DESC`).all(...params) as Record<string, unknown>[];
 
   // 近 7 天创建 / 完成趋势（后端补零，前端直接画）
@@ -39,7 +43,7 @@ analytics.get('/stats', (req, res) => {
     const d = new Date(); d.setDate(d.getDate() - i);
     dayList.push(d.toISOString().slice(0, 10));
   }
-  const trendWhere = projectId ? 'WHERE archived=0 AND project_id=? AND ' : 'WHERE archived=0 AND ';
+  const trendWhere = `WHERE archived=0 AND project_id IN (${inSql}) AND `;
   const createdRows = db.prepare(`SELECT substr(created_at,1,10) AS day, COUNT(*) AS n
     FROM tasks ${trendWhere}created_at >= ? GROUP BY day`).all(...params, dayList[0]) as { day: string; n: number }[];
   const doneRows = db.prepare(`SELECT substr(completed_at,1,10) AS day, COUNT(*) AS n
