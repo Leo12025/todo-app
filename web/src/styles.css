@@ -165,11 +165,11 @@ button { cursor: pointer; }
 .composer button { border: 0; border-radius: 8px; background: var(--primary); color: #fff; padding: 0 20px; font-weight: 500; }
 .composer button:disabled { background: var(--border); color: var(--muted); cursor: not-allowed; }
 
-.popover { position: absolute; z-index: 20; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px rgba(15,23,42,.14); padding: 6px; min-width: 200px; }
+.popover { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px rgba(15,23,42,.14); padding: 6px; min-width: 200px; }
 .popover .item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
 .popover .item:hover { background: #F1F5F9; }
 .popover .item .tag { margin-left: auto; color: var(--muted); font-size: 12px; }
-.popover .item .check { margin-left: auto; color: var(--primary); }
+.popover .item .check:not(.status-dot) { margin-left: auto; color: var(--primary); }
 .popover .actions { display: flex; gap: 8px; padding: 8px 6px 4px; border-top: 1px solid var(--border); margin-top: 6px; }
 .popover .actions button { flex: 1; border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 6px; }
 .popover .actions button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
