@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, Project, ProjectRecord, Tag, TagGroup, Task, TaskStatus, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, Project, ProjectCollection, ProjectRecord, Tag, TagGroup, Task, TaskStatus, User } from '@shared/types';
 import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
@@ -65,6 +65,7 @@ function timeOf(iso: string) {
 
 export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [collections, setCollections] = useState<ProjectCollection[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [projectId, setProjectId] = useState('');
@@ -122,14 +123,15 @@ export default function App() {
   };
 
   const reloadBase = async () => {
-    const [p, u, c, tg, ts] = await Promise.all([
+    const [p, col, u, c, tg, ts] = await Promise.all([
       api.get<Project[]>('/projects'),
+      api.get<ProjectCollection[]>('/collections'),
       api.get<User[]>('/users'),
       api.get<AppConfig>('/config'),
       api.get<TagGroup[]>('/tag-groups'),
       api.get<Tag[]>('/tags'),
     ]);
-    setProjects(p); setUsers(u); setConfig(c); setTagGroups(tg); setTags(ts);
+    setProjects(p); setCollections(col); setUsers(u); setConfig(c); setTagGroups(tg); setTags(ts);
     return p;
   };
 
@@ -445,10 +447,12 @@ export default function App() {
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
       />}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
-        projects={projects} users={users} meId={me.id} tagGroups={tagGroups} tags={tags}
+        projects={projects} collections={collections} users={users} meId={me.id}
+        isAdmin={isAdmin} tagGroups={tagGroups} tags={tags}
         onOpen={(id) => { void openProjectTasks(id).catch(() => {}); }}
         onOpenTask={(id) => { void openTaskById(id); }}
         onBack={() => navigate('home')}
+        onChange={() => { reloadBase().catch(() => {}); track('collection_changed'); }}
       />}
       {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
