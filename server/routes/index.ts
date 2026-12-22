@@ -10,6 +10,8 @@ import { getTaskTagIds, getTaskTags, setTaskTags, tagFilterSql } from '../tags.j
 import {
   canViewProject, guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite,
   projectRow, visibleCollectionWhere, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
+  detachUserFromMemberLists, ownerRelationsOf, refreshUsersProjectIds, setUserProjectMemberships,
+  syncProjectMembersToUsers, withOwner,
 } from '../visibility.js';
 import type { AppConfig, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
 
@@ -94,9 +96,14 @@ api.post('/users', requireAdmin, asyncRoute(async (req, res) => {
   }
   const id = `u-${uid().slice(0, 8)}`;
   const ts = now();
-  db.prepare('INSERT INTO users (id,name,role,project_ids,wecom_user_id,username,password_hash,created_at) VALUES (?,?,?,?,?,?,?,?)')
-    .run(id, name.trim(), role === 'admin' ? 'admin' : 'member', JSON.stringify(projectIds ?? []),
-      wecomUserId ?? null, loginName, await hashPassword(password || DEFAULT_PASSWORD), ts);
+  const passwordHash = await hashPassword(password || DEFAULT_PASSWORD);
+  db.transaction(() => {
+    db.prepare('INSERT INTO users (id,name,role,project_ids,wecom_user_id,username,password_hash,created_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run(id, name.trim(), role === 'admin' ? 'admin' : 'member', JSON.stringify(projectIds ?? []),
+        wecomUserId ?? null, loginName, passwordHash, ts);
+    // 成员页勾选的所属项目必须落到权限真相源 projects.member_ids，否则勾选不生效
+    setUserProjectMemberships(id, projectIds);
+  })();
   const row = db.prepare('SELECT * FROM users WHERE id=?').get(id) as Record<string, unknown>;
   res.json(ok(mapUser(row)));
 }));
@@ -122,7 +129,11 @@ api.patch('/users/:id', requireAdmin, asyncRoute(async (req, res) => {
     sets.push('password_hash=?'); values.push(await hashPassword(patch.password));
   }
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
-  db.prepare(`UPDATE users SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
+  db.transaction(() => {
+    db.prepare(`UPDATE users SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
+    // 成员页改「所属项目」时，同步落到项目的成员列表，权限即时生效
+    if ('projectIds' in patch) setUserProjectMemberships(req.params.id, patch.projectIds ?? []);
+  })();
   res.json(ok(mapUser(db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id) as Record<string, unknown>)));
 }));
 
@@ -135,7 +146,18 @@ api.delete('/users/:id', requireAdmin, (req, res) => {
   }
   const refs = userRefCount(req.params.id);
   if (refs > 0) return res.status(400).json(fail(`该成员关联 ${refs} 条任务/留言，请先转交后再删除`));
+  // 负责人是权限链根节点，删除会留下悬空 owner（合集 owner_id 还有外键约束），必须先转交
+  const owned = ownerRelationsOf(req.params.id);
+  if (owned.projects.length || owned.collections.length) {
+    const parts = [
+      owned.projects.length ? `项目「${owned.projects.join('、')}」` : '',
+      owned.collections.length ? `合集「${owned.collections.join('、')}」` : '',
+    ].filter(Boolean);
+    return res.status(400).json(fail(`该成员仍负责 ${parts.join('、')}，请先转交后再删除`));
+  }
   db.transaction(() => {
+    // 清理项目/合集成员列表中的残留 ID，避免留下幽灵权限关联
+    detachUserFromMemberLists(req.params.id);
     db.prepare('DELETE FROM wecom_contacts WHERE bound_user_id=?').run(req.params.id);
     db.prepare('DELETE FROM conversation_reads WHERE user_id=?').run(req.params.id);
     db.prepare('DELETE FROM inbox WHERE user_id=?').run(req.params.id);
@@ -210,9 +232,13 @@ api.post('/projects', requireAdmin, (req, res) => {
   if (!name || !codePrefix) return res.status(400).json(fail('项目名称与编号前缀必填'));
   if (!VISIBILITIES.has(visibility)) return res.status(400).json(fail('项目可见性无效'));
   const id = `p-${uid().slice(0, 8)}`;
-  const members = memberIds?.length ? [...new Set([ownerId, ...memberIds])] : [ownerId];
-  db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(id, name, codePrefix.toUpperCase(), 1, description ?? null, ownerId, JSON.stringify(members), now(), visibility);
+  const members = withOwner(memberIds ?? [], ownerId);
+  db.transaction(() => {
+    db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(id, name, codePrefix.toUpperCase(), 1, description ?? null, ownerId, JSON.stringify(members), now(), visibility);
+    // 项目成员在项目管理页配置，回写用户冗余字段保持成员页一致
+    refreshUsersProjectIds(members);
+  })();
   res.json(ok({ id, name, codePrefix: codePrefix.toUpperCase(), nextSeq: 1, description, ownerId, memberIds: members, createdAt: now(), visibility, status: 'ACTIVE' }));
 });
 
@@ -230,15 +256,25 @@ api.patch('/projects/:id', requireAdmin, (req, res) => {
     sets.push('code_prefix=?'); values.push(prefix);
   }
   if ('description' in patch) { sets.push('description=?'); values.push(patch.description || null); }
-  if ('memberIds' in patch) { sets.push('member_ids=?'); values.push(JSON.stringify(patch.memberIds ?? [])); }
-  if ('ownerId' in patch) { sets.push('owner_id=?'); values.push(patch.ownerId || row.owner_id); }
+  // owner 变更或成员变更都重算成员列表，保证 owner 永远在成员内
+  const newOwner = 'ownerId' in patch ? (patch.ownerId || row.owner_id) : row.owner_id;
+  const nextMembers = 'memberIds' in patch
+    ? withOwner(patch.memberIds ?? [], newOwner)
+    : withOwner(JSON.parse(row.member_ids as string) as string[], newOwner);
+  if ('memberIds' in patch || 'ownerId' in patch) { sets.push('member_ids=?'); values.push(JSON.stringify(nextMembers)); }
+  if ('ownerId' in patch) { sets.push('owner_id=?'); values.push(newOwner); }
   if ('visibility' in patch) {
     if (!patch.visibility || !VISIBILITIES.has(patch.visibility)) return res.status(400).json(fail('项目可见性无效'));
     sets.push('visibility=?', 'visibility_updated_at=?', 'visibility_updated_by=?');
     values.push(patch.visibility, now(), currentActor(req));
   }
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
-  db.prepare(`UPDATE projects SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
+  db.transaction(() => {
+    db.prepare(`UPDATE projects SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
+    if ('memberIds' in patch || 'ownerId' in patch) {
+      syncProjectMembersToUsers(JSON.parse(row.member_ids as string) as string[], nextMembers);
+    }
+  })();
   const updated = projectRow(req.params.id)!;
   res.json(ok({
     id: updated.id, name: updated.name, codePrefix: updated.code_prefix, nextSeq: updated.next_seq,
@@ -252,12 +288,15 @@ api.patch('/projects/:id', requireAdmin, (req, res) => {
 api.delete('/projects/:id', requireAdmin, (req, res) => {
   const taskCount = (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id=?').get(req.params.id) as { n: number }).n;
   if (taskCount > 0) return res.status(400).json(fail(`项目下还有 ${taskCount} 条任务，请先归档或转移后再删除`));
+  const formerMembers = JSON.parse(projectRow(req.params.id)?.member_ids ?? '[]') as string[];
   db.transaction(() => {
     db.prepare('DELETE FROM project_records WHERE project_id=?').run(req.params.id);
     db.prepare('DELETE FROM collection_projects WHERE project_id=?').run(req.params.id);
     db.prepare('DELETE FROM task_sets WHERE project_id=?').run(req.params.id);
     db.prepare("DELETE FROM activities WHERE project_id=?").run(req.params.id);
     db.prepare('DELETE FROM projects WHERE id=?').run(req.params.id);
+    // 项目删除后成员页不应再显示该项目
+    refreshUsersProjectIds(formerMembers);
   })();
   res.json(ok({ id: req.params.id }));
 });

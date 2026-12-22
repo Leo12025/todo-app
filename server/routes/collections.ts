@@ -3,7 +3,8 @@ import { db } from '../db.js';
 import { actor as currentActor, requireAdmin, type AuthUser } from '../auth.js';
 import {
   canManageCollection, canViewProject, guardCollectionManage, guardCollectionView,
-  projectRow, visibleCollectionWhere, visibleProjectWhere, VISIBILITIES,
+  collectionMemberIds, projectRow, refreshUsersProjectIds, visibleCollectionWhere,
+  visibleProjectWhere, VISIBILITIES, withOwner,
   type CollectionRow,
 } from '../visibility.js';
 import { projectDto } from './index.js';
@@ -124,9 +125,17 @@ collectionRoutes.patch('/collections/:id', (req, res) => {
     if (!patch.ownerId || !db.prepare('SELECT 1 FROM users WHERE id=?').get(patch.ownerId)) return res.status(400).json(fail('部门负责人不存在'));
     sets.push('owner_id=?'); values.push(patch.ownerId);
   }
-  if (patch.memberIds !== undefined) {
+  if (patch.ownerId !== undefined || patch.memberIds !== undefined) {
     const owner = patch.ownerId || c.owner_id;
-    sets.push('member_ids=?'); values.push(JSON.stringify([...new Set([owner, ...(Array.isArray(patch.memberIds) ? patch.memberIds : []).map(String)])]));
+    const base = patch.memberIds !== undefined
+      ? (Array.isArray(patch.memberIds) ? patch.memberIds : []).map(String)
+      : collectionMemberIds(c);
+    let next = withOwner(base, owner);
+    // 换负责人时移除旧负责人的成员身份，避免其继续保留查看/维护入口
+    if (patch.ownerId !== undefined && patch.ownerId !== c.owner_id) {
+      next = next.filter((id) => id !== c.owner_id);
+    }
+    sets.push('member_ids=?'); values.push(JSON.stringify(next));
   }
   if (patch.visibility !== undefined) {
     if (!VISIBILITIES.has(patch.visibility)) return res.status(400).json(fail('合集可见性无效'));
@@ -170,12 +179,14 @@ collectionRoutes.post('/collections/:id/projects', (req, res) => {
     if (!name?.trim() || !codePrefix?.trim()) return res.status(400).json(fail('项目名称与编号前缀必填'));
     if (!VISIBILITIES.has(visibility)) return res.status(400).json(fail('项目可见性无效'));
     const id = `p-${uid().slice(0, 8)}`; const ts = now();
-    const members = [...new Set([user.id, ...(Array.isArray(memberIds) ? memberIds : []).map(String)])];
+    const members = withOwner((Array.isArray(memberIds) ? memberIds : []).map(String), user.id);
     db.transaction(() => {
       db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, name.trim(), codePrefix.trim().toUpperCase(), 1, description || null, user.id, JSON.stringify(members), ts, visibility);
       db.prepare('INSERT INTO collection_projects (collection_id,project_id,sort_order,added_by,added_at) VALUES (?,?,?,?,?)')
         .run(c.id, id, 0, user.id, ts);
+      // 在合集内新建项目同样要回写成员页的所属项目列表
+      refreshUsersProjectIds(members);
     })();
     const created = db.prepare('SELECT * FROM project_collections WHERE id=?').get(c.id) as CollectionRow;
     res.json(ok({ projectId: id, collection: buildCollection(created, user) }));

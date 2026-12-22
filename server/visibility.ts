@@ -192,3 +192,82 @@ export function guardCollectionManage(req: Request, res: Response, id: string): 
   }
   return c;
 }
+
+// ---------- 权限关联同步 ----------
+// 成员↔项目的关联存了两处：projects.member_ids 是可见性判断的真相源，
+// users.project_ids 只是成员管理页的展示字段。所有写操作必须双向同步，否则
+// 会出现「成员页勾了项目却不生效」或「项目改了成员但成员页显示旧值」。
+
+function parseIds(raw: unknown): string[] {
+  try { return JSON.parse((raw as string) || '[]') as string[]; } catch { return []; }
+}
+
+/** 从 projects.member_ids 派生某成员所属项目（权限真相源） */
+export function projectIdsOfUser(userId: string): string[] {
+  const rows = db.prepare('SELECT id, member_ids FROM projects').all() as { id: string; member_ids: string }[];
+  return rows.filter((r) => parseIds(r.member_ids).includes(userId)).map((r) => r.id);
+}
+
+/** 刷新 users.project_ids 冗余字段，使其与 projects.member_ids 一致 */
+export function refreshUserProjectIds(userId: string): void {
+  db.prepare('UPDATE users SET project_ids=? WHERE id=?').run(JSON.stringify(projectIdsOfUser(userId)), userId);
+}
+
+/** 刷新一批用户的 project_ids 冗余字段 */
+export function refreshUsersProjectIds(userIds: Iterable<string>): void {
+  for (const id of new Set(userIds)) refreshUserProjectIds(id);
+}
+
+/**
+ * 按给定项目列表同步某成员的项目关联：直接改 projects.member_ids（权限真相源），并回写冗余字段。
+ * 项目 owner 始终保留在成员列表中，避免误移除造成 owner 权限视图异常。
+ */
+export function setUserProjectMemberships(userId: string, projectIds: string[]): void {
+  const wanted = new Set(projectIds);
+  const rows = db.prepare('SELECT id, owner_id, member_ids FROM projects').all() as { id: string; owner_id: string; member_ids: string }[];
+  const update = db.prepare('UPDATE projects SET member_ids=? WHERE id=?');
+  for (const r of rows) {
+    const members = parseIds(r.member_ids);
+    const has = members.includes(userId);
+    const should = wanted.has(r.id) || r.owner_id === userId;
+    if (has === should) continue;
+    const next = should ? [...members, userId] : members.filter((id) => id !== userId);
+    update.run(JSON.stringify([...new Set(next)]), r.id);
+  }
+  refreshUserProjectIds(userId);
+}
+
+/** 项目成员变更后，回写变更前后的所有相关用户的 project_ids 冗余字段 */
+export function syncProjectMembersToUsers(before: string[], after: string[]): void {
+  refreshUsersProjectIds([...before, ...after]);
+}
+
+/** 查询某成员作为负责人的项目与合集，用于删除前的关联校验 */
+export function ownerRelationsOf(userId: string): { projects: string[]; collections: string[] } {
+  const projects = (db.prepare('SELECT name FROM projects WHERE owner_id=?').all(userId) as { name: string }[]).map((r) => r.name);
+  const collections = (db.prepare('SELECT name FROM project_collections WHERE owner_id=?').all(userId) as { name: string }[]).map((r) => r.name);
+  return { projects, collections };
+}
+
+/** 删除成员时，从所有项目/合集的成员列表移除该 ID（须在事务内调用） */
+export function detachUserFromMemberLists(userId: string): void {
+  const projects = db.prepare('SELECT id, member_ids FROM projects').all() as { id: string; member_ids: string }[];
+  for (const p of projects) {
+    const members = parseIds(p.member_ids);
+    if (!members.includes(userId)) continue;
+    db.prepare('UPDATE projects SET member_ids=? WHERE id=?')
+      .run(JSON.stringify(members.filter((id) => id !== userId)), p.id);
+  }
+  const collections = db.prepare('SELECT id, member_ids FROM project_collections').all() as { id: string; member_ids: string }[];
+  for (const c of collections) {
+    const members = parseIds(c.member_ids);
+    if (!members.includes(userId)) continue;
+    db.prepare('UPDATE project_collections SET member_ids=? WHERE id=?')
+      .run(JSON.stringify(members.filter((id) => id !== userId)), c.id);
+  }
+}
+
+/** 项目成员列表补全 owner，保证 owner 永远在成员列表内 */
+export function withOwner(memberIds: string[], ownerId: string): string[] {
+  return [...new Set([ownerId, ...memberIds])];
+}
