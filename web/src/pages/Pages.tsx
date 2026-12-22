@@ -152,7 +152,13 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
   const [saved, setSaved] = useState(false);
   const [wecomInfo, setWecomInfo] = useState('');
   const [configInfo, setConfigInfo] = useState('');
+  const [aiKeyReady, setAiKeyReady] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    api.get<{ apiKeyConfigured: boolean }>('/ai/config')
+      .then((r) => setAiKeyReady(r.apiKeyConfigured)).catch(() => setAiKeyReady(false));
+  }, []);
 
   const exportConfig = async () => {
     try {
@@ -222,6 +228,21 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <label className="field"><span>群机器人 Webhook</span><input value={draft.notification.groupRobotWebhook ?? ''} onChange={(e) => set(['notification', 'groupRobotWebhook'], e.target.value)} /></label>
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
         <div className="field row"><span style={{ width: 140 }}>身份与通讯录</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
+      </Card>
+      <Card title="AI 能力（预留接口）">
+        <label className="field"><span>启用 AI</span><input type="checkbox" checked={draft.ai?.enabled ?? false} onChange={(e) => set(['ai', 'enabled'], e.target.checked)} /><small>默认关闭；所有 AI 输出仅作草稿建议，不会自动写入业务数据</small></label>
+        <label className="field"><span>协议</span>
+          <select value={draft.ai?.provider ?? 'openai-compatible'} onChange={(e) => set(['ai', 'provider'], e.target.value)}>
+            <option value="openai-compatible">OpenAI 兼容协议</option><option value="none">不启用</option>
+          </select>
+        </label>
+        <label className="field"><span>接口地址</span><input value={draft.ai?.endpoint ?? ''} onChange={(e) => set(['ai', 'endpoint'], e.target.value)} placeholder="https://api.openai.com/v1/chat/completions" /></label>
+        <label className="field"><span>模型</span><input value={draft.ai?.model ?? ''} onChange={(e) => set(['ai', 'model'], e.target.value)} placeholder="gpt-4o-mini" /></label>
+        <label className="field"><span>密钥环境变量名</span><input value={draft.ai?.apiKeyEnv ?? 'AI_API_KEY'} onChange={(e) => set(['ai', 'apiKeyEnv'], e.target.value)} />
+          <small>密钥只从服务端环境变量读取，不入库、不回显；当前状态：{aiKeyReady ? '已配置' : '未配置'}</small></label>
+        <label className="field"><span>超时（毫秒）</span><input type="number" min="1000" max="120000" value={draft.ai?.timeoutMs ?? 20000} onChange={(e) => set(['ai', 'timeoutMs'], Number(e.target.value))} /></label>
+        <label className="field"><span>最大 token</span><input type="number" min="100" max="8000" value={draft.ai?.maxTokens ?? 1200} onChange={(e) => set(['ai', 'maxTokens'], Number(e.target.value))} /></label>
+        <label className="field"><span>温度</span><input type="number" min="0" max="2" step="0.1" value={draft.ai?.temperature ?? 0.2} onChange={(e) => set(['ai', 'temperature'], Number(e.target.value))} /></label>
       </Card>
       <Card title="配置备份与迁移">
         <div className="field row"><span style={{ width: 140 }}>导入 / 导出</span>

@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, Project, Task, TaskStatus, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, Project, ProjectRecord, Tag, TagGroup, Task, TaskStatus, User } from '@shared/types';
 import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
@@ -10,6 +10,8 @@ import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
 import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog } from './components/Views';
+import { TagPicker } from './components/TagPicker';
+import { EventRecordDialog } from './components/EventRecordDialog';
 
 type NavKey = 'home' | 'tasks' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'inbox', 'messages', 'activities', 'stats', 'projects', 'users', 'config'];
@@ -98,20 +100,36 @@ export default function App() {
   const [mobileMore, setMobileMore] = useState(false);
   const [me, setMe] = useState<MeUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [tagFilterOpen, setTagFilterOpen] = useState(false);
+  const [detailTagOpen, setDetailTagOpen] = useState(false);
+  const [recordProject, setRecordProject] = useState<Project | null>(null);
+  const [recordList, setRecordList] = useState<ProjectRecord[]>([]);
+  const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
+  const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
+  const [aiBusy, setAiBusy] = useState(false);
+  const selectedTagIdsRef = useRef<string[]>([]);
+  selectedTagIdsRef.current = selectedTagIds;
 
   const loadTasks = async (id: string) => {
-    const list = await api.get<Task[]>(`/projects/${id}/tasks?sort=dueDate`);
+    const tf = selectedTagIdsRef.current;
+    const qs = `sort=dueDate${tf.length ? `&tagIds=${tf.join(',')}` : ''}`;
+    const list = await api.get<Task[]>(`/projects/${id}/tasks?${qs}`);
     setTasks(list);
     return list;
   };
 
   const reloadBase = async () => {
-    const [p, u, c] = await Promise.all([
+    const [p, u, c, tg, ts] = await Promise.all([
       api.get<Project[]>('/projects'),
       api.get<User[]>('/users'),
       api.get<AppConfig>('/config'),
+      api.get<TagGroup[]>('/tag-groups'),
+      api.get<Tag[]>('/tags'),
     ]);
-    setProjects(p); setUsers(u); setConfig(c);
+    setProjects(p); setUsers(u); setConfig(c); setTagGroups(tg); setTags(ts);
     return p;
   };
 
@@ -168,6 +186,7 @@ export default function App() {
       // 默认不打开任务详情，进入时只显示列表
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败');
+      if (key === 'tasks' && seg[1]) { setTaskRouteId(''); setNav('tasks'); go('/tasks', true); }
     } finally { setLoading(false); }
   };
 
@@ -212,7 +231,11 @@ export default function App() {
     setProjectId(id); setSelectedId(''); setPicker(null);
     localStorage.setItem('todo_project', id);
     if (syncUrl) { setNav('tasks'); setTaskRouteId(id); go(`/tasks/${id}`); }
-    await loadTasks(id);
+    try { await loadTasks(id); }
+    catch (e) {
+      setError(e instanceof Error ? e.message : '加载项目失败');
+      setTaskRouteId(''); setSelectedId(''); go('/tasks', true);
+    }
   };
   const openProjectTasks = (id: string) => switchProject(id);
 
@@ -229,6 +252,63 @@ export default function App() {
       setError(e instanceof Error && e.message ? `${e.message}（已回滚）` : '更新失败，已回滚');
     }
     setPicker(null);
+  };
+
+  const openRecordDialog = async (p: Project) => {
+    try {
+      const list = await api.get<ProjectRecord[]>(`/projects/${p.id}/records`);
+      setRecordList(list); setRecordProject(p);
+    } catch (e) { setError(e instanceof Error ? e.message : '读取记录单失败'); }
+  };
+
+  const splitWithAi = async () => {
+    if (!selected) return;
+    setAiBusy(true);
+    try {
+      const res = await api.post<{ subtasks: { title: string; hint?: string }[] }>('/ai/tasks/split', {
+        title: selected.title, description: selected.description, projectId: selected.projectId,
+      });
+      setAiSuggestions(res.subtasks);
+      setAiPicked(new Set(res.subtasks.map((_, i) => i)));
+    } catch (e) { setError(e instanceof Error ? e.message : 'AI 拆分失败'); }
+    finally { setAiBusy(false); }
+  };
+
+  const aiDraft = async (kind: 'summarize_project') => {
+    try {
+      return await api.post<{ summary?: string; conclusion?: string; lessons?: string }>('/ai/summarize', {
+        kind, projectId: recordProject?.id ?? projectId,
+      });
+    } catch (e) { setError(e instanceof Error ? e.message : 'AI 草稿生成失败'); return null; }
+  };
+
+  const quickCreateTag = async (groupId: string, name: string): Promise<Tag | null> => {
+    try {
+      const tag = await api.post<Tag>('/tags', { groupId, name });
+      setTags((prev) => [...prev, tag]);
+      return tag;
+    } catch (e) { setError(e instanceof Error ? e.message : '新建标签失败'); return null; }
+  };
+
+  const saveTaskTags = async (tagIds: string[]) => {
+    if (!selected) return;
+    const prev = selected;
+    const refs = tags.filter((t) => tagIds.includes(t.id));
+    setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, tagIds, tagRefs: refs } : t));
+    try {
+      const res = await api.put<{ tagIds: string[]; tags: Tag[] }>(`/tasks/${selected.id}/tags`, { tagIds });
+      setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, tagIds: res.tagIds, tagRefs: res.tags } : t));
+    } catch (e) {
+      setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
+      setError(e instanceof Error ? e.message : '标签保存失败');
+    }
+    setDetailTagOpen(false);
+  };
+
+  const changeFilterTags = (ids: string[]) => {
+    setSelectedTagIds(ids);
+    selectedTagIdsRef.current = ids;
+    if (projectId) loadTasks(projectId).catch((e) => setError(e instanceof Error ? e.message : '筛选失败'));
   };
 
   const sendComment = async () => {
@@ -365,15 +445,18 @@ export default function App() {
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
       />}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
-        projects={projects} users={users} meId={me.id}
+        projects={projects} users={users} meId={me.id} tagGroups={tagGroups} tags={tags}
         onOpen={(id) => { void openProjectTasks(id).catch(() => {}); }}
+        onOpenTask={(id) => { void openTaskById(id); }}
         onBack={() => navigate('home')}
       />}
       {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
       {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
       {nav === 'stats' && <StatsPage projects={projects} projectId={projectId} />}
-      {isAdmin && nav === 'projects' && <ProjectsPage projects={projects} users={users} meId={me.id} onChange={() => { reloadBase().catch(() => {}); track('project_changed'); }} />}
+      {isAdmin && nav === 'projects' && <ProjectsPage projects={projects} users={users} meId={me.id}
+        onChange={() => { reloadBase().catch(() => {}); track('project_changed'); }}
+        onRecord={(p) => { void openRecordDialog(p); }} />}
       {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} onChange={() => { reloadBase().catch(() => {}); track('user_changed'); }} />}
       {isAdmin && nav === 'config' && config && <ConfigPage config={config} onSave={saveConfig} />}
 
@@ -397,6 +480,15 @@ export default function App() {
                 <button className={viewMode === 'kanban' ? 'on' : ''} onClick={() => setViewMode('kanban')}>看板</button>
               </div>
               <input placeholder="本页筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <div className="popover-wrap">
+                <button className={selectedTagIds.length ? 'on' : ''} onClick={() => setTagFilterOpen(!tagFilterOpen)}>
+                  标签{selectedTagIds.length ? ` (${selectedTagIds.length})` : ''} ▾
+                </button>
+                {tagFilterOpen && <div className="tag-filter-popover">
+                  <TagPicker groups={tagGroups} tags={tags} selectedIds={selectedTagIds} onChange={changeFilterTags} />
+                  <div className="tag-picker-foot"><button className="primary" onClick={() => setTagFilterOpen(false)}>完成</button></div>
+                </div>}
+              </div>
               <button className="primary" onClick={() => setShowNewTask(true)}>+ 新任务</button>
               <div className="tools-menu">
                 <button onClick={() => setToolsOpen(!toolsOpen)}>工具 ▾</button>
@@ -405,6 +497,11 @@ export default function App() {
                   <button onClick={() => { setShowTemplates(true); setToolsOpen(false); }}>任务模板</button>
                   <button onClick={() => { setShowArchive(true); setToolsOpen(false); }}>归档任务</button>
                   <button onClick={() => { navigate('stats'); setToolsOpen(false); }}>统计看板</button>
+                  {isAdmin && <button onClick={() => {
+                    const p = projects.find((x) => x.id === projectId);
+                    setToolsOpen(false);
+                    if (p) void openRecordDialog(p);
+                  }}>{projects.find((x) => x.id === projectId)?.status === 'CLOSED' ? '查看记录单' : '结项 / 记录单'}</button>}
                 </div>}
               </div>
             </div>
@@ -508,6 +605,28 @@ export default function App() {
                 </div>
                 <div className="prop-row"><span className="prop-label">截止日期</span><span>{formatDate(selected.dueDate)}</span></div>
                 <div className="prop-row">
+                  <span className="prop-label">标签</span>
+                  <div className="popover-wrap tag-detail-wrap">
+                    <div className="tag-chips">
+                      {(selected.tagRefs ?? []).map((t) => (
+                        <span key={t.id} className="tag-chip" style={{ '--tag-color': t.color ?? '#2563EB' } as React.CSSProperties}
+                          title={`${t.groupName} / ${t.name}`}>{t.name}</span>
+                      ))}
+                      <button className="link-btn" onClick={() => setDetailTagOpen(!detailTagOpen)}>+ 设置标签</button>
+                    </div>
+                    {detailTagOpen && <div className="tag-detail-popover">
+                      <TagPicker groups={tagGroups} tags={tags} selectedIds={selected.tagIds ?? []}
+                        onChange={saveTaskTags} onQuickCreate={quickCreateTag} />
+                    </div>}
+                  </div>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-label">AI 辅助</span>
+                  <button className="link-btn" disabled={aiBusy} onClick={() => void splitWithAi()}>
+                    {aiBusy ? '生成中…' : '拆分任务建议'}
+                  </button>
+                </div>
+                <div className="prop-row">
                   <span className="prop-label">前置任务</span>
                   <div className="dep-inline">
                     {(selected.dependsOn ?? []).length === 0 ? <span className="muted">无</span> : (
@@ -597,6 +716,41 @@ export default function App() {
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
       {showNewTask && <NewTaskDialog users={users} onCreate={createTask} onClose={() => setShowNewTask(false)} />}
+      {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
+        <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-head"><h3>AI 任务拆分建议</h3><button onClick={() => setAiSuggestions(null)}>×</button></div>
+          <div className="modal-body">
+            <div className="rec-notice">以下为 AI 生成的草稿建议，不会自动写入任务；勾选后确认才会添加为子任务。</div>
+            {aiSuggestions.length === 0 ? <div className="empty">未获得有效建议</div> : aiSuggestions.map((s, i) => (
+              <label key={i} className="ai-suggest-row">
+                <input type="checkbox" checked={aiPicked.has(i)} onChange={(e) => setAiPicked((prev) => {
+                  const n = new Set(prev); e.target.checked ? n.add(i) : n.delete(i); return n;
+                })} />
+                <div><strong>{s.title}</strong>{s.hint && <small>{s.hint}</small>}</div>
+              </label>
+            ))}
+          </div>
+          <div className="modal-foot">
+            <button onClick={() => setAiSuggestions(null)}>取消</button>
+            <button className="primary" disabled={!aiPicked.size} onClick={() => {
+              const picked = aiSuggestions.filter((_, i) => aiPicked.has(i));
+              const extra = picked.map((s) => ({ id: `sub-${crypto.randomUUID().slice(0, 8)}`, title: s.title, done: false }));
+              void patchTask({ subtasks: [...(selected?.subtasks ?? []), ...extra] });
+              setAiSuggestions(null);
+            }}>添加 {aiPicked.size} 条子任务</button>
+          </div>
+        </div>
+      </div>}
+      {recordProject && <EventRecordDialog project={recordProject} existingRecords={recordList}
+        onClose={() => setRecordProject(null)}
+        onAiDraft={aiDraft}
+        onClosed={() => {
+          void reloadBase().then((ps) => {
+            const fresh = ps.find((x) => x.id === recordProject.id);
+            if (fresh) setRecordProject(fresh);
+            return api.get<ProjectRecord[]>(`/projects/${recordProject.id}/records`);
+          }).then(setRecordList).catch(() => {});
+        }} />}
       {error && <div onClick={() => setError('')} style={{ position: 'fixed', bottom: 20, right: 20, background: '#DC2626', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 99 }}>{error} · 点击关闭</div>}
     </div>
   );
@@ -618,6 +772,9 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
       <div className="task-name">
         <input type="checkbox" checked={checked} onClick={(e) => e.stopPropagation()} onChange={(e) => onCheck(e.target.checked)} />
         <StatusDot status={task.status} /><span>{task.title}</span>
+        {(task.tagRefs ?? []).slice(0, 3).map((t) => (
+          <span key={t.id} className="tag-chip mini" style={{ '--tag-color': t.color ?? '#2563EB' } as React.CSSProperties}>{t.name}</span>
+        ))}
       </div>
       {wide && <div className="cell-status">
         <span className={`state-mark ${task.status}`} />{statuses.find((s) => s.key === task.status)?.label ?? STATUS_LABEL[task.status]}
