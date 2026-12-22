@@ -8,7 +8,7 @@ import { depsOf, unfinishedDeps, wouldCycle } from '../taskRules.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
 import { getTaskTagIds, getTaskTags, setTaskTags, tagFilterSql } from '../tags.js';
 import {
-  canViewProject, guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite,
+  canViewProject, guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite,
   projectRow, visibleCollectionWhere, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
   detachUserFromMemberLists, ownerRelationsOf, refreshUsersProjectIds, setUserProjectMemberships,
   syncProjectMembersToUsers, withOwner,
@@ -380,7 +380,7 @@ api.post('/tasks', (req, res) => {
     taskSetId?: string; description?: string; priority?: Priority; dependsOn?: string[]; tagIds?: string[];
   };
   if (!input.projectId || !input.title?.trim()) return res.status(400).json(fail('项目与任务标题必填'));
-  const project = guardProjectWrite(req, res, input.projectId);
+  const project = guardProjectTaskWrite(req, res, input.projectId);
   if (!project) return;
   const dependsOn = Array.isArray(input.dependsOn) ? [...new Set(input.dependsOn)] : [];
   const config = getConfig();

@@ -51,25 +51,49 @@ export function memberIdsOf(p: ProjectRow): string[] {
   try { return JSON.parse(p.member_ids || '[]') as string[]; } catch { return []; }
 }
 
-/** 可见性：public 所有登录用户可见；private/member 仅所有者、项目成员与管理员可见 */
+/** 用户是否为某项目所属合集的负责人（只在其负责的合集范围内生效） */
+export function isCollectionOwnerOfProject(userId: string, projectId: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM collection_projects cp
+    JOIN project_collections c ON c.id=cp.collection_id
+    WHERE cp.project_id=? AND c.owner_id=? LIMIT 1`).get(projectId, userId);
+}
+
+/** 负责人可见的合集内项目 SQL 片段（projectAlias 为 projects 表别名） */
+const collectionOwnerSql = (projectAlias: string) =>
+  `EXISTS (SELECT 1 FROM collection_projects cp JOIN project_collections c ON c.id=cp.collection_id
+    WHERE cp.project_id=${projectAlias}.id AND c.owner_id=?)`;
+
+/** 可见性：public 所有登录用户可见；private/member 仅所有者、项目成员、所属合集负责人与管理员可见 */
 export function canViewProject(user: AuthUser, p: ProjectRow): boolean {
   if (user.role === 'admin') return true;
   if (p.visibility === 'public') return true;
-  return p.owner_id === user.id || memberIdsOf(p).includes(user.id);
+  if (p.owner_id === user.id || memberIdsOf(p).includes(user.id)) return true;
+  return isCollectionOwnerOfProject(user.id, p.id);
 }
 
-/** 写权限：管理员或项目所有者可写；结项后的项目只读，不能修改业务数据 */
+/** 项目级写权限：管理员或项目所有者可改项目设置/结项；结项后的项目只读 */
 export function canWriteProject(user: AuthUser, p: ProjectRow): boolean {
   if (p.status === 'CLOSED') return false;
   return user.role === 'admin' || p.owner_id === user.id;
+}
+
+/**
+ * 任务级写权限：管理员、项目负责人、项目成员，以及该项目所属任一合集的负责人。
+ * 合集负责人仅在其负责合集内的项目上获得查看与任务操作权，不改项目设置或可见性；结项项目只读。
+ */
+export function canWriteProjectTasks(user: AuthUser, p: ProjectRow): boolean {
+  if (p.status === 'CLOSED') return false;
+  if (!canViewProject(user, p)) return false;
+  return user.role === 'admin' || p.owner_id === user.id || memberIdsOf(p).includes(user.id)
+    || isCollectionOwnerOfProject(user.id, p.id);
 }
 
 /** 生成项目可见性 SQL 条件（用于 JOIN projects p 的查询） */
 export function visibleProjectWhere(user: AuthUser, alias = 'p'): { sql: string; params: string[] } {
   if (user.role === 'admin') return { sql: '', params: [] };
   return {
-    sql: ` AND (${alias}.visibility='public' OR ${alias}.owner_id=? OR EXISTS (SELECT 1 FROM json_each(${alias}.member_ids) je WHERE je.value=?))`,
-    params: [user.id, user.id],
+    sql: ` AND (${alias}.visibility='public' OR ${alias}.owner_id=? OR EXISTS (SELECT 1 FROM json_each(${alias}.member_ids) je WHERE je.value=?) OR ${collectionOwnerSql(alias)})`,
+    params: [user.id, user.id, user.id],
   };
 }
 
@@ -78,8 +102,8 @@ export function visibleTaskProjectWhere(user: AuthUser, taskAlias = 't'): { sql:
   if (user.role === 'admin') return { sql: '', params: [] };
   return {
     sql: ` AND EXISTS (SELECT 1 FROM projects vp WHERE vp.id=${taskAlias}.project_id
-      AND (vp.visibility='public' OR vp.owner_id=? OR EXISTS (SELECT 1 FROM json_each(vp.member_ids) je WHERE je.value=?)))`,
-    params: [user.id, user.id],
+      AND (vp.visibility='public' OR vp.owner_id=? OR EXISTS (SELECT 1 FROM json_each(vp.member_ids) je WHERE je.value=?) OR ${collectionOwnerSql('vp')}))`,
+    params: [user.id, user.id, user.id],
   };
 }
 
@@ -116,6 +140,22 @@ export function guardProjectWrite(req: Request, res: Response, projectId: string
   return p;
 }
 
+/** 统一的「任务级写入」守卫：建任务/改任务/留言/附件等，按 canWriteProjectTasks 判定 */
+export function guardProjectTaskWrite(req: Request, res: Response, projectId: string): ProjectRow | null {
+  const user = req.authUser;
+  if (!user) { res.status(401).json({ code: 401, data: null, message: '请先登录' }); return null; }
+  const p = projectRow(projectId);
+  if (!p || !canViewProject(user, p)) {
+    res.status(403).json({ code: 403, data: null, message: NO_PERMISSION });
+    return null;
+  }
+  if (!canWriteProjectTasks(user, p)) {
+    res.status(403).json({ code: 403, data: null, message: p.status === 'CLOSED' ? '项目已结项，仅可查看与导出记录单' : '你没有权限操作该项目内的任务' });
+    return null;
+  }
+  return p;
+}
+
 /** 由 taskId 反查项目并做可见性校验 */
 export function guardTaskView(req: Request, res: Response, taskId: string): { task: Record<string, unknown>; project: ProjectRow } | null {
   const user = req.authUser;
@@ -134,15 +174,16 @@ export function guardTaskWrite(req: Request, res: Response, taskId: string): { t
   const found = guardTaskView(req, res, taskId);
   if (!found) return null;
   const user = req.authUser!;
-  if (!canWriteProject(user, found.project)) {
-    res.status(403).json({ code: 403, data: null, message: found.project.status === 'CLOSED' ? '项目已结项，仅可查看与导出记录单' : '你没有权限修改该任务' });
+  if (!canWriteProjectTasks(user, found.project)) {
+    res.status(403).json({ code: 403, data: null, message: found.project.status === 'CLOSED' ? '项目已结项，仅可查看与导出记录单' : '你没有权限操作该任务' });
     return null;
   }
   return found;
 }
 
 // ---------- 项目合集 ----------
-// 合集只做部门归档分组，权限独立于项目；任何合集入口里的项目仍必须经过 canViewProject / visibleProjectWhere
+// 合集只做部门归档分组，不放大合集外项目的可见性：合集负责人仅对其负责合集内的项目
+// 具备查看与任务操作权（canViewProject / canWriteProjectTasks），仍不改项目设置或可见性。
 export function collectionRow(id: string): CollectionRow | undefined {
   return db.prepare('SELECT * FROM project_collections WHERE id=?').get(id) as CollectionRow | undefined;
 }

@@ -5,7 +5,7 @@ import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { unfinishedDeps, depsOf } from '../taskRules.js';
 import { getConfig } from '../config.js';
-import { guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite, visibleTaskProjectWhere } from '../visibility.js';
+import { guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite, visibleTaskProjectWhere } from '../visibility.js';
 import type { ApiResponse } from '@shared/types';
 
 const uid = () => globalThis.crypto.randomUUID();
@@ -92,7 +92,7 @@ extensions.delete('/templates/:id', (req, res) => {
 
 // 用模板批量创建任务（事务 + 编号自增）
 extensions.post('/projects/:id/tasks/from-template', (req, res) => {
-  const project = guardProjectWrite(req, res, req.params.id);
+  const project = guardProjectTaskWrite(req, res, req.params.id);
   if (!project) return;
   const { templateId } = req.body as { templateId: string };
   const tpl = db.prepare('SELECT * FROM task_templates WHERE id=?').get(templateId) as { items: string; name: string } | undefined;
