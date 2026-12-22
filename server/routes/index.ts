@@ -229,17 +229,21 @@ api.post('/projects', requireAdmin, (req, res) => {
   const { name, codePrefix, ownerId = currentActor(req), description, memberIds, visibility = 'private' } = req.body as {
     name: string; codePrefix: string; ownerId?: string; description?: string; memberIds?: string[]; visibility?: ProjectVisibility;
   };
-  if (!name || !codePrefix) return res.status(400).json(fail('项目名称与编号前缀必填'));
+  if (!name?.trim() || !codePrefix?.trim()) return res.status(400).json(fail('项目名称与编号前缀必填'));
+  const prefix = codePrefix.trim().toUpperCase();
+  if (db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=?').get(prefix)) {
+    return res.status(400).json(fail('编号前缀已存在'));
+  }
   if (!VISIBILITIES.has(visibility)) return res.status(400).json(fail('项目可见性无效'));
   const id = `p-${uid().slice(0, 8)}`;
   const members = withOwner(memberIds ?? [], ownerId);
   db.transaction(() => {
     db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(id, name, codePrefix.toUpperCase(), 1, description ?? null, ownerId, JSON.stringify(members), now(), visibility);
+      .run(id, name.trim(), prefix, 1, description ?? null, ownerId, JSON.stringify(members), now(), visibility);
     // 项目成员在项目管理页配置，回写用户冗余字段保持成员页一致
     refreshUsersProjectIds(members);
   })();
-  res.json(ok({ id, name, codePrefix: codePrefix.toUpperCase(), nextSeq: 1, description, ownerId, memberIds: members, createdAt: now(), visibility, status: 'ACTIVE' }));
+  res.json(ok({ id, name: name.trim(), codePrefix: prefix, nextSeq: 1, description, ownerId, memberIds: members, createdAt: now(), visibility, status: 'ACTIVE' }));
 });
 
 api.patch('/projects/:id', requireAdmin, (req, res) => {
@@ -253,6 +257,9 @@ api.patch('/projects/:id', requireAdmin, (req, res) => {
   if ('codePrefix' in patch) {
     const prefix = patch.codePrefix?.trim().toUpperCase();
     if (!prefix) return res.status(400).json(fail('编号前缀不能为空'));
+    if (db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=? AND id<>?').get(prefix, req.params.id)) {
+      return res.status(400).json(fail('编号前缀已存在'));
+    }
     sets.push('code_prefix=?'); values.push(prefix);
   }
   if ('description' in patch) { sets.push('description=?'); values.push(patch.description || null); }

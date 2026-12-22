@@ -31,6 +31,7 @@ export function CollectionDialog({
   const [busy, setBusy] = useState(false);
   const nameOf = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const canManage = isNew ? isAdmin : !!collection?.canManage;
+  const canCreateProject = !isNew && !!collection?.canCreateProject;
   const linkedIds = new Set((collection?.projects ?? []).map((p) => p.id));
   const available = projects.filter((p) => !linkedIds.has(p.id));
 
@@ -104,7 +105,7 @@ export function CollectionDialog({
         </div>
         <div className="modal-body">
           {error && <div className="inline-error">{error}</div>}
-          {isNew ? <p className="collection-hint">仅管理员可新建合集并指派部门负责人；负责人可在所负责的合集内新建或拉入项目。</p> : (
+          {isNew ? <p className="collection-hint">仅管理员可新建合集并指派部门负责人；合集成员可在所属合集内新建项目，负责人还可维护项目归属。</p> : (
             <div className="collection-summary">
               <span>负责人 <b>{nameOf(collection!.ownerId)}</b></span>
               <span>可见范围 <b>{collection!.visibility === 'public' ? '公开' : '私密'}</b></span>
@@ -158,7 +159,7 @@ export function CollectionDialog({
             </div>
           </div>
 
-          {!isNew && canManage && (
+          {!isNew && (canManage || canCreateProject) && (
             <div className="collection-manage">
               <h4>项目归属（多对多，一个项目可归入多个合集）</h4>
               <div className="collection-links">
@@ -167,19 +168,21 @@ export function CollectionDialog({
                     <button className="link" onClick={() => onOpenProject?.(p.id)}>{p.codePrefix} · {p.name}</button>
                     <span className={`vis-badge ${p.visibility === 'public' ? 'public' : 'private'}`}>{p.visibility === 'public' ? '公开' : '私密'}</span>
                     {p.status === 'CLOSED' && <span className="vis-badge closed">已结项</span>}
-                    <button className="danger small" disabled={busy} onClick={() => unlink(p.id)}>移出</button>
+                    {canManage && <button className="danger small" disabled={busy} onClick={() => unlink(p.id)}>移出</button>}
                   </div>
                 )) : <div className="empty small-empty">该合集暂无可见项目</div>}
               </div>
               <div className="collection-add-row">
-                <select value={linkId} onChange={(e) => setLinkId(e.target.value)}>
-                  <option value="">选择已有项目拉入…</option>
-                  {available.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                </select>
-                <button disabled={!linkId || busy} onClick={linkProject}>拉入项目</button>
-                <button onClick={() => setCreatingProject(!creatingProject)}>{creatingProject ? '收起' : '+ 在合集内新建项目'}</button>
+                {canManage && <>
+                  <select value={linkId} onChange={(e) => setLinkId(e.target.value)}>
+                    <option value="">选择已有项目拉入…</option>
+                    {available.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                  <button disabled={!linkId || busy} onClick={linkProject}>拉入项目</button>
+                </>}
+                {canCreateProject && <button onClick={() => setCreatingProject(!creatingProject)}>{creatingProject ? '收起' : '+ 在合集内新建项目'}</button>}
               </div>
-              {creatingProject && (
+              {creatingProject && canCreateProject && (
                 <div className="admin-form collection-create-project">
                   <div className="form-grid-2">
                     <label className="field"><span>项目名称</span>

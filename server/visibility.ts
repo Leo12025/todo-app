@@ -204,6 +204,12 @@ export function canManageCollection(user: AuthUser, c: CollectionRow): boolean {
   return user.role === 'admin' || c.owner_id === user.id;
 }
 
+/** 合集内新建项目权限：管理员、部门负责人或合集成员；归档合集只读 */
+export function canCreateProjectInCollection(user: AuthUser, c: CollectionRow): boolean {
+  if (c.archived_at) return false;
+  return user.role === 'admin' || c.owner_id === user.id || collectionMemberIds(c).includes(user.id);
+}
+
 export function visibleCollectionWhere(user: AuthUser, alias = 'c'): { sql: string; params: string[] } {
   if (user.role === 'admin') return { sql: '', params: [] };
   return {
@@ -228,6 +234,17 @@ export function guardCollectionManage(req: Request, res: Response, id: string): 
   if (!user) { res.status(401).json({ code: 401, data: null, message: '请先登录' }); return null; }
   const c = collectionRow(id);
   if (!c || !canManageCollection(user, c)) {
+    res.status(403).json({ code: 403, data: null, message: c?.archived_at ? '合集已归档，仅可查看' : NO_COLLECTION_PERMISSION });
+    return null;
+  }
+  return c;
+}
+
+export function guardCollectionCreateProject(req: Request, res: Response, id: string): CollectionRow | null {
+  const user = req.authUser;
+  if (!user) { res.status(401).json({ code: 401, data: null, message: '请先登录' }); return null; }
+  const c = collectionRow(id);
+  if (!c || !canCreateProjectInCollection(user, c)) {
     res.status(403).json({ code: 403, data: null, message: c?.archived_at ? '合集已归档，仅可查看' : NO_COLLECTION_PERMISSION });
     return null;
   }

@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor, requireAdmin, type AuthUser } from '../auth.js';
 import {
-  canManageCollection, canViewProject, guardCollectionManage, guardCollectionView,
+  canCreateProjectInCollection, canManageCollection, canViewProject, guardCollectionCreateProject,
+  guardCollectionManage, guardCollectionView,
   collectionMemberIds, projectRow, refreshUsersProjectIds, visibleCollectionWhere,
   visibleProjectWhere, VISIBILITIES, withOwner,
   type CollectionRow,
@@ -40,6 +41,7 @@ function buildCollection(c: CollectionRow, user: AuthUser) {
     createdBy: c.created_by, updatedBy: c.updated_by,
     createdAt: c.created_at, updatedAt: c.updated_at,
     canManage: canManageCollection(user, c),
+    canCreateProject: canCreateProjectInCollection(user, c),
     projects,
     summary: {
       projectCount: projects.length,
@@ -166,23 +168,30 @@ collectionRoutes.delete('/collections/:id', requireAdmin, (req, res) => {
 
 // ---------- 合集内归属维护：拉入已有项目，或在合集上下文内新建项目 ----------
 collectionRoutes.post('/collections/:id/projects', (req, res) => {
-  const c = guardCollectionManage(req, res, req.params.id);
-  if (!c) return;
-  const user = req.authUser!;
   const body = req.body as {
     projectId?: string; create?: boolean; name?: string; codePrefix?: string;
     description?: string; visibility?: ProjectVisibility; memberIds?: string[];
   };
+  // 新建项目放开到合集成员；拉入/移出已有项目仍由负责人或管理员维护
+  const c = body.create
+    ? guardCollectionCreateProject(req, res, req.params.id)
+    : guardCollectionManage(req, res, req.params.id);
+  if (!c) return;
+  const user = req.authUser!;
 
   if (body.create) {
     const { name, codePrefix, description, visibility = 'private', memberIds = [] } = body;
     if (!name?.trim() || !codePrefix?.trim()) return res.status(400).json(fail('项目名称与编号前缀必填'));
+    const prefix = codePrefix.trim().toUpperCase();
+    if (db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=?').get(prefix)) {
+      return res.status(400).json(fail('编号前缀已存在'));
+    }
     if (!VISIBILITIES.has(visibility)) return res.status(400).json(fail('项目可见性无效'));
     const id = `p-${uid().slice(0, 8)}`; const ts = now();
     const members = withOwner((Array.isArray(memberIds) ? memberIds : []).map(String), user.id);
     db.transaction(() => {
       db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(id, name.trim(), codePrefix.trim().toUpperCase(), 1, description || null, user.id, JSON.stringify(members), ts, visibility);
+        .run(id, name.trim(), prefix, 1, description || null, user.id, JSON.stringify(members), ts, visibility);
       db.prepare('INSERT INTO collection_projects (collection_id,project_id,sort_order,added_by,added_at) VALUES (?,?,?,?,?)')
         .run(c.id, id, 0, user.id, ts);
       // 在合集内新建项目同样要回写成员页的所属项目列表

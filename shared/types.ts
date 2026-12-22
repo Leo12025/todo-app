@@ -344,6 +344,7 @@ export interface ProjectCollection {
   createdAt: string;
   updatedAt: string;
   canManage?: boolean;
+  canCreateProject?: boolean;
   // 以下仅统计当前用户可见的项目，不泄露不可见项目
   projects?: Project[];
   summary?: {

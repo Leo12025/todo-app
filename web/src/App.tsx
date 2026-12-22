@@ -4,6 +4,7 @@ import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
 import { ProjectsPage, UsersPage } from './pages/Admin';
+import { PersonalPage } from './pages/Personal';
 import { LoginPage, BindPage, type MeUser } from './pages/Auth';
 import { BrandLogo } from './components/BrandLogo';
 import { HomePage } from './pages/Home';
@@ -13,8 +14,8 @@ import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDi
 import { TagPicker } from './components/TagPicker';
 import { EventRecordDialog } from './components/EventRecordDialog';
 
-type NavKey = 'home' | 'tasks' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
-const NAV_KEYS: NavKey[] = ['home', 'tasks', 'inbox', 'messages', 'activities', 'stats', 'projects', 'users', 'config'];
+type NavKey = 'home' | 'tasks' | 'personal' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
+const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'inbox', 'messages', 'activities', 'stats', 'projects', 'users', 'config'];
 
 // 轻量埋点：失败静默，不影响主流程
 function track(event: string, payload?: Record<string, unknown>) {
@@ -422,6 +423,7 @@ export default function App() {
         <nav className="nav">
           <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}>工作台</button>
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
+          <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}>个人空间</button>
           <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}>收件箱</button>
           <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}>私信</button>
           <button className={nav === 'stats' ? 'active' : ''} onClick={() => { navigate('stats'); track('nav_stats'); }}>统计</button>
@@ -454,6 +456,7 @@ export default function App() {
         onBack={() => navigate('home')}
         onChange={() => { reloadBase().catch(() => {}); track('collection_changed'); }}
       />}
+      {nav === 'personal' && <PersonalPage />}
       {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
       {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
@@ -705,6 +708,7 @@ export default function App() {
         <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}><span>✉</span>私信</button>
         <button className={mobileMore ? 'active' : ''} onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
         {mobileMore && <div className="mobile-more">
+          <button onClick={() => { navigate('personal'); setMobileMore(false); }}>个人空间</button>
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
           <button onClick={() => { navigate('activities'); setMobileMore(false); }}>操作记录</button>
           {isAdmin && <>
