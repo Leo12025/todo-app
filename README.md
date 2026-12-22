@@ -117,6 +117,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 项目可见性 | ✅ | 公开/私密（member 预留）；所有项目/任务/统计/搜索/附件接口统一服务端权限过滤，私密项目不泄露；切公开需二次确认 |
 | 结项与事件折叠记录单 | ✅ | 允许带未完成任务结项，未完成项自动写入「遗留问题跟踪」；按双面三折模板生成只读记录单快照，浏览器打印/另存为 PDF，可重开项目并保留历史版本 |
 | AI 能力（预留） | ✅ | OpenAI 兼容协议适配器，默认关闭；任务拆分建议与项目总结草稿，`ai_jobs` 调用审计；所有输出仅作草稿，不自动写入业务数据 |
+| 项目合集 | ✅ | 部门口径的项目归档分组，多对多归属、不做嵌套；仅管理员可建合集并指派负责人，负责人可在所负责合集内新建或拉入项目；合集内项目与统计均经过项目可见性过滤 |
 
 ### 标签、可见性、结项与 AI
 
@@ -124,6 +125,13 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 - **可见性**：「项目」管理页可设置公开/私密；公开项目其他登录用户可查看但不可写，私密项目仅所有者、成员与管理员可见。
 - **事件折叠记录单**：项目管理页或项目任务页「工具 → 结项 / 记录单」进入；结项后项目只读，记录单保留生成时快照，支持打印为 A4 双面三折纸质存档。
 - **AI**：在「设置 → AI 能力」开启并配置接口/模型/密钥环境变量名后，可在任务详情生成拆分建议、在结项表单生成概要与结论草稿；未配置时接口明确提示，不会伪造结果。
+
+### 项目合集（部门归档）
+
+- **入口**：项目中心「按合集分组」，按部门合集分层查看项目与统计（项目数/进行中/已结项/我的待办/逾期/记录单），并可切换「全部项目」。
+- **维护权限**：仅管理员可新建合集、指派部门负责人、调整可见范围与归档/删除；部门负责人可在自己负责的合集内修改基本信息与成员、拉入已有项目或新建项目并自动归属，不能调整负责人与可见范围。
+- **归属关系**：一个项目可归入多个合集（例如「技术服务部」+「年度归档」），删除或归档合集不会影响项目本身。
+- **权限边界**：合集只作为入口与归档分组，绝不放大权限——合集内项目列表、计数、统计和徽标全部先过项目可见性过滤，私密项目不会通过合集泄露名称或数量。
 
 ## 目录
 
@@ -136,16 +144,16 @@ server/auth.ts        会话、requireAuth/requireAdmin、限流、OAuth state�
 server/password.ts    异步 scrypt 密码哈希（+ 启动用同步版本）
 server/config.ts      配置缓存、深合并、字段校验
 server/taskRules.ts   任务依赖公共校验（单条与批量共用）
-server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai）
+server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai + collections）
 server/routes/home.ts 工作台聚合接口 GET /api/home
 server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖与筛选 SQL
-server/visibility.ts  项目可见性/读写权限统一判定与路由守卫
+server/visibility.ts  项目与合集可见性、读写权限统一判定与路由守卫
 server/ai/provider.ts OpenAI 兼容协议适配器（环境变量密钥、超时、JSON 输出校验）
 server/jobs.ts        node-cron 4 定时任务（提醒/日报/备份）
-server/migrations/    SQL 迁移（001–006：标签/可见性/结项/AI 任务表）
+server/migrations/    SQL 迁移（001–007：标签/可见性/结项/AI 任务表/项目合集）
 web/src/App.tsx       主界面（导航/路由/任务列表/详情）
 web/src/pages/        工作台/项目中心/登录/绑定/收件箱/操作记录/消息/设置/统计/前置任务/项目管理/成员管理
-web/src/components/   看板/批量/模板/归档/搜索/标注/新建任务/标签选择器/事件折叠记录单/错误边界
+web/src/components/   看板/批量/模板/归档/搜索/标注/新建任务/标签选择器/事件折叠记录单/项目合集维护弹窗/错误边界
 web/public/fonts/     MiSans WOFF2 子集
 docs/screenshots/     PC / 手机 / 平板界面截图（README 预览用）
 data/                 SQLite 与附件、备份（不进版本库）
