@@ -9,7 +9,7 @@ import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js
 import { getTaskTagIds, getTaskTags, setTaskTags, tagFilterSql } from '../tags.js';
 import {
   canViewProject, guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite,
-  projectRow, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
+  projectRow, visibleCollectionWhere, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
 } from '../visibility.js';
 import type { AppConfig, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
 
@@ -153,40 +153,54 @@ function mapUser(r: Record<string, unknown>) {
 }
 
 // ---------- 项目 ----------
-api.get('/projects', (req, res) => {
-  const me = currentActor(req);
+/** 统一项目 DTO；合集入口复用同一映射，保证项目卡片字段一致 */
+export function projectDto(r: Record<string, unknown>, me: string, badges: { id: string; name: string }[] = []) {
   const d = new Date();
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const vis = visibleProjectWhere(req.authUser!);
-  const rows = db.prepare(`SELECT * FROM projects p WHERE 1=1${vis.sql} ORDER BY p.rowid`).all(...vis.params) as Record<string, unknown>[];
-  const stats = db.prepare(`SELECT project_id, COUNT(*) AS total,
+  const s = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN assignee_id=? AND status<>'DONE' THEN 1 ELSE 0 END) AS my_open,
       SUM(CASE WHEN assignee_id=? AND status='DONE' THEN 1 ELSE 0 END) AS my_done,
       SUM(CASE WHEN assignee_id=? AND status<>'DONE' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) AS my_overdue
-    FROM tasks WHERE archived=0 GROUP BY project_id`).all(me, me, me, today) as {
-      project_id: string; total: number; my_open: number | null; my_done: number | null; my_overdue: number | null;
-    }[];
-  const statMap = Object.fromEntries(stats.map((s) => [s.project_id, s]));
-  res.json(ok(rows.map((r) => {
-    const s = statMap[r.id as string];
-    const memberIds = JSON.parse(r.member_ids as string) as string[];
-    return {
-      id: r.id, name: r.name, codePrefix: r.code_prefix, nextSeq: r.next_seq,
-      description: r.description as string | undefined, ownerId: r.owner_id,
-      memberIds, createdAt: r.created_at,
-      taskCount: s?.total ?? 0,
-      myOpen: s?.my_open ?? 0, myDone: s?.my_done ?? 0, myOverdue: s?.my_overdue ?? 0,
-      memberCount: memberIds.length,
-      visibility: (r.visibility as ProjectVisibility) ?? 'private',
-      visibilityUpdatedAt: (r.visibility_updated_at as string) ?? null,
-      visibilityUpdatedBy: (r.visibility_updated_by as string) ?? null,
-      status: (r.status as 'ACTIVE' | 'CLOSED') ?? 'ACTIVE',
-      closedAt: (r.closed_at as string) ?? null,
-      closedBy: (r.closed_by as string) ?? null,
-      closureSummary: (r.closure_summary as string) ?? null,
-      closureMeta: (() => { try { return JSON.parse((r.closure_meta as string) || '{}'); } catch { return {}; } })(),
+    FROM tasks WHERE archived=0 AND project_id=?`).get(me, me, me, today, r.id) as {
+      total: number; my_open: number | null; my_done: number | null; my_overdue: number | null;
     };
-  })));
+  const memberIds = JSON.parse(r.member_ids as string) as string[];
+  return {
+    id: r.id as string, name: r.name as string, codePrefix: r.code_prefix as string, nextSeq: r.next_seq as number,
+    description: (r.description as string) ?? undefined, ownerId: r.owner_id as string,
+    memberIds, createdAt: r.created_at as string,
+    taskCount: s?.total ?? 0,
+    myOpen: s?.my_open ?? 0, myDone: s?.my_done ?? 0, myOverdue: s?.my_overdue ?? 0,
+    memberCount: memberIds.length,
+    visibility: ((r.visibility as ProjectVisibility) ?? 'private'),
+    visibilityUpdatedAt: (r.visibility_updated_at as string) ?? null,
+    visibilityUpdatedBy: (r.visibility_updated_by as string) ?? null,
+    status: (r.status as 'ACTIVE' | 'CLOSED') ?? 'ACTIVE',
+    closedAt: (r.closed_at as string) ?? null,
+    closedBy: (r.closed_by as string) ?? null,
+    closureSummary: (r.closure_summary as string) ?? null,
+    closureMeta: (() => { try { return JSON.parse((r.closure_meta as string) || '{}'); } catch { return {}; } })(),
+    collections: badges,
+  };
+}
+
+api.get('/projects', (req, res) => {
+  const me = currentActor(req);
+  const vis = visibleProjectWhere(req.authUser!);
+  const vc = visibleCollectionWhere(req.authUser!, 'c');
+  const rows = db.prepare(`SELECT * FROM projects p WHERE 1=1${vis.sql} ORDER BY p.rowid`).all(...vis.params) as Record<string, unknown>[];
+  const badgeRows = db.prepare(`SELECT cp.project_id, c.id, c.name FROM collection_projects cp
+    JOIN project_collections c ON c.id=cp.collection_id
+    WHERE c.archived_at IS NULL${vc.sql} ORDER BY c.sort_order, c.created_at`).all(...vc.params) as {
+      project_id: string; id: string; name: string;
+    }[];
+  const badgeMap = new Map<string, { id: string; name: string }[]>();
+  for (const b of badgeRows) {
+    const arr = badgeMap.get(b.project_id) ?? [];
+    arr.push({ id: b.id, name: b.name });
+    badgeMap.set(b.project_id, arr);
+  }
+  res.json(ok(rows.map((r) => projectDto(r, me, badgeMap.get(r.id as string) ?? []))));
 });
 
 api.post('/projects', requireAdmin, (req, res) => {
@@ -240,6 +254,7 @@ api.delete('/projects/:id', requireAdmin, (req, res) => {
   if (taskCount > 0) return res.status(400).json(fail(`项目下还有 ${taskCount} 条任务，请先归档或转移后再删除`));
   db.transaction(() => {
     db.prepare('DELETE FROM project_records WHERE project_id=?').run(req.params.id);
+    db.prepare('DELETE FROM collection_projects WHERE project_id=?').run(req.params.id);
     db.prepare('DELETE FROM task_sets WHERE project_id=?').run(req.params.id);
     db.prepare("DELETE FROM activities WHERE project_id=?").run(req.params.id);
     db.prepare('DELETE FROM projects WHERE id=?').run(req.params.id);

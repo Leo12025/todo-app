@@ -13,6 +13,7 @@ import { authRoutes } from './routes/auth.js';
 import { tagRoutes } from './routes/tags.js';
 import { recordRoutes } from './routes/records.js';
 import { aiRoutes } from './routes/ai.js';
+import { collectionRoutes } from './routes/collections.js';
 import { requireAuth } from './auth.js';
 import { UPLOAD_DIR, db } from './db.js';
 import { projectRow, canViewProject, NO_PERMISSION } from './visibility.js';
@@ -38,6 +39,7 @@ app.use('/api', home);
 app.use('/api', tagRoutes);
 app.use('/api', recordRoutes);
 app.use('/api', aiRoutes);
+app.use('/api', collectionRoutes);
 
 // 附件属于内部数据：必须登录，且所属项目对当前用户可见
 app.use('/uploads', requireAuth, (req, res, next) => {
