@@ -22,8 +22,26 @@ export interface ProjectRow {
   closure_meta: string;
 }
 
+export interface CollectionRow {
+  id: string;
+  name: string;
+  code: string | null;
+  description: string | null;
+  owner_id: string;
+  member_ids: string;
+  visibility: ProjectVisibility;
+  color: string | null;
+  sort_order: number;
+  archived_at: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export const VISIBILITIES = new Set<ProjectVisibility>(['public', 'private', 'member']);
 export const NO_PERMISSION = '你没有权限查看该项目';
+export const NO_COLLECTION_PERMISSION = '你没有权限访问该项目合集';
 
 export function projectRow(id: string): ProjectRow | undefined {
   return db.prepare('SELECT * FROM projects WHERE id=?').get(id) as ProjectRow | undefined;
@@ -121,4 +139,56 @@ export function guardTaskWrite(req: Request, res: Response, taskId: string): { t
     return null;
   }
   return found;
+}
+
+// ---------- 项目合集 ----------
+// 合集只做部门归档分组，权限独立于项目；任何合集入口里的项目仍必须经过 canViewProject / visibleProjectWhere
+export function collectionRow(id: string): CollectionRow | undefined {
+  return db.prepare('SELECT * FROM project_collections WHERE id=?').get(id) as CollectionRow | undefined;
+}
+
+export function collectionMemberIds(c: CollectionRow): string[] {
+  try { return JSON.parse(c.member_ids || '[]') as string[]; } catch { return []; }
+}
+
+export function canViewCollection(user: AuthUser, c: CollectionRow): boolean {
+  if (user.role === 'admin') return true;
+  if (c.visibility === 'public') return true;
+  return c.owner_id === user.id || collectionMemberIds(c).includes(user.id);
+}
+
+/** 合集维护权限：管理员或管理员指派的部门负责人；归档合集只读 */
+export function canManageCollection(user: AuthUser, c: CollectionRow): boolean {
+  if (c.archived_at) return false;
+  return user.role === 'admin' || c.owner_id === user.id;
+}
+
+export function visibleCollectionWhere(user: AuthUser, alias = 'c'): { sql: string; params: string[] } {
+  if (user.role === 'admin') return { sql: '', params: [] };
+  return {
+    sql: ` AND (${alias}.visibility='public' OR ${alias}.owner_id=? OR EXISTS (SELECT 1 FROM json_each(${alias}.member_ids) je WHERE je.value=?))`,
+    params: [user.id, user.id],
+  };
+}
+
+export function guardCollectionView(req: Request, res: Response, id: string): CollectionRow | null {
+  const user = req.authUser;
+  if (!user) { res.status(401).json({ code: 401, data: null, message: '请先登录' }); return null; }
+  const c = collectionRow(id);
+  if (!c || !canViewCollection(user, c)) {
+    res.status(403).json({ code: 403, data: null, message: NO_COLLECTION_PERMISSION });
+    return null;
+  }
+  return c;
+}
+
+export function guardCollectionManage(req: Request, res: Response, id: string): CollectionRow | null {
+  const user = req.authUser;
+  if (!user) { res.status(401).json({ code: 401, data: null, message: '请先登录' }); return null; }
+  const c = collectionRow(id);
+  if (!c || !canManageCollection(user, c)) {
+    res.status(403).json({ code: 403, data: null, message: c?.archived_at ? '合集已归档，仅可查看' : NO_COLLECTION_PERMISSION });
+    return null;
+  }
+  return c;
 }

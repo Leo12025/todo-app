@@ -70,6 +70,7 @@ export interface Project {
   closureSummary?: string | null;
   closureMeta?: Record<string, unknown>;
   recordCount?: number;
+  collections?: { id: string; name: string }[];
 }
 
 export interface TaskSet {
@@ -324,4 +325,33 @@ export interface HomeData {
   notices: HomeNotice[];
   recent: HomeActivity[];
   projectLoad: { id: string; name: string; codePrefix: string; open: number; total: number }[];
+}
+
+// 项目合集：部门口径归档容器，仅对项目做多对多分组，不改变项目本身的权限与编号
+export interface ProjectCollection {
+  id: string;
+  name: string;
+  code: string | null;
+  description: string | null;
+  ownerId: string;
+  memberIds: string[];
+  visibility: ProjectVisibility;
+  color: string | null;
+  sortOrder: number;
+  archivedAt: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  canManage?: boolean;
+  // 以下仅统计当前用户可见的项目，不泄露不可见项目
+  projects?: Project[];
+  summary?: {
+    projectCount: number;
+    activeCount: number;
+    closedCount: number;
+    myOpen: number;
+    myOverdue: number;
+    recordCount: number;
+  };
 }
