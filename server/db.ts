@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { AppConfig } from '@shared/types';
+import type { AiConfig, AppConfig } from '@shared/types';
 import { hashPasswordSync } from './password.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -59,8 +59,20 @@ for (const file of fs.readdirSync(migrationDir).filter((f) => f.endsWith('.sql')
   console.log(`[db] applied migration ${file}`);
 }
 
+export const DEFAULT_AI_CONFIG: AiConfig = {
+  enabled: false,
+  provider: 'openai-compatible',
+  endpoint: 'https://api.openai.com/v1/chat/completions',
+  model: 'gpt-4o-mini',
+  apiKeyEnv: 'AI_API_KEY',
+  timeoutMs: 20000,
+  maxTokens: 1200,
+  temperature: 0.2,
+};
+
 export const DEFAULT_CONFIG: AppConfig = {
   id: 'default',
+  ai: { ...DEFAULT_AI_CONFIG },
   brand: { name: '序点', primaryColor: '#2563EB', fontFamily: 'MiSans' },
   task: {
     statuses: [

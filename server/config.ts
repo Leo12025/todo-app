@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { db, DEFAULT_AI_CONFIG } from './db.js';
 import type { AppConfig } from '@shared/types';
 
 let cache: AppConfig | null = null;
@@ -6,7 +6,9 @@ let cache: AppConfig | null = null;
 export function getConfig(): AppConfig {
   if (!cache) {
     const row = db.prepare('SELECT data FROM app_config WHERE id=?').get('default') as { data: string };
-    cache = JSON.parse(row.data) as AppConfig;
+    const parsed = JSON.parse(row.data) as AppConfig;
+    // 兼容升级前已存在的配置：补齐 AI 默认配置，不改动用户原有字段
+    cache = { ...parsed, ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) } };
   }
   return structuredClone(cache);
 }
@@ -17,7 +19,7 @@ export function saveConfig(next: AppConfig) {
   cache = structuredClone(next);
 }
 
-const TOP_KEYS = new Set(['brand', 'task', 'notification']);
+const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai']);
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -56,6 +58,14 @@ export function validateConfig(c: AppConfig): string | null {
   }
   const days = c.notification?.remindBeforeDays;
   if (typeof days !== 'number' || days < 0 || days > 30) return '提前提醒天数应为 0–30';
+  const ai = c.ai;
+  if (ai) {
+    if (ai.provider !== 'none' && ai.provider !== 'openai-compatible') return 'AI 提供方不受支持';
+    if (ai.endpoint && !/^https?:\/\//i.test(ai.endpoint)) return 'AI 接口地址需以 http(s):// 开头';
+    if (typeof ai.timeoutMs !== 'number' || ai.timeoutMs < 1000 || ai.timeoutMs > 120000) return 'AI 超时时间应为 1000–120000 毫秒';
+    if (typeof ai.maxTokens !== 'number' || ai.maxTokens < 100 || ai.maxTokens > 8000) return 'AI 最大 token 应为 100–8000';
+    if (typeof ai.temperature !== 'number' || ai.temperature < 0 || ai.temperature > 2) return 'AI 温度应为 0–2';
+  }
   if (c.notification?.wecomSecret === '******') return null; // 掩码：调用方保留原值
   return null;
 }

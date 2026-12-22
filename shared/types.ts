@@ -2,6 +2,37 @@
 
 export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
 export type Priority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+export type ProjectVisibility = 'public' | 'private' | 'member';
+export type ProjectStatus = 'ACTIVE' | 'CLOSED';
+
+export interface TagGroup {
+  id: string;
+  code: string;
+  name: string;
+  color: string | null;
+  sortOrder: number;
+  isSystem: boolean;
+  ownerId: string | null;
+  tagCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Tag {
+  id: string;
+  groupId: string;
+  groupName: string;
+  groupCode: string;
+  name: string;
+  code: string | null;
+  color: string | null;
+  sortOrder: number;
+  isSystem: boolean;
+  ownerId: string | null;
+  taskCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface User {
   id: string;
@@ -30,6 +61,15 @@ export interface Project {
   myDone?: number;
   myOverdue?: number;
   memberCount?: number;
+  visibility?: ProjectVisibility;
+  visibilityUpdatedAt?: string | null;
+  visibilityUpdatedBy?: string | null;
+  status?: ProjectStatus;
+  closedAt?: string | null;
+  closedBy?: string | null;
+  closureSummary?: string | null;
+  closureMeta?: Record<string, unknown>;
+  recordCount?: number;
 }
 
 export interface TaskSet {
@@ -58,7 +98,9 @@ export interface Task {
   order: number;
   priority?: Priority | null;
   prioritySource?: 'manual' | 'auto';
-  tags?: string[];
+  tags?: string[]; // 兼容旧字段：标签名称数组
+  tagIds?: string[];
+  tagRefs?: Tag[];
   subtasks?: Subtask[];
   dependsOn?: string[]; // 前置任务 id 列表
   createdBy: string;
@@ -93,7 +135,7 @@ export type ActivityType =
   | 'TASK_CREATED' | 'STATUS_CHANGED' | 'ASSIGNEE_CHANGED'
   | 'DUE_DATE_CHANGED' | 'PRIORITY_CHANGED' | 'COMMENT_ADDED'
   | 'ATTACHMENT_ADDED' | 'SUBTASK_CHANGED' | 'TASK_DELETED'
-  | 'CONFIG_CHANGED' | 'DEPENDENCY_CHANGED';
+  | 'CONFIG_CHANGED' | 'DEPENDENCY_CHANGED' | 'PROJECT_CLOSED' | 'PROJECT_REOPENED';
 
 export interface Activity {
   id: string;
@@ -121,8 +163,92 @@ export interface StatusConfig {
   icon: string;
 }
 
+/** AI 能力预留配置：密钥只从 apiKeyEnv 指定的环境变量读取，不入库、不下发 */
+export interface AiConfig {
+  enabled: boolean;
+  provider: 'none' | 'openai-compatible';
+  endpoint: string;
+  model: string;
+  apiKeyEnv: string;
+  timeoutMs: number;
+  maxTokens: number;
+  temperature: number;
+}
+
+export type AiJobKind = 'split_tasks' | 'summarize_project' | 'summarize_task' | 'suggest_tags';
+export type AiJobStatus = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'DISABLED';
+
+export interface AiJob {
+  id: string;
+  kind: AiJobKind;
+  status: AiJobStatus;
+  inputRef?: string | null;
+  output: unknown;
+  error?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 事件折叠记录单快照：字段与正面/背面三折版式一一对应 */
+export interface EventRecordPayload {
+  projectId: string;
+  version: number;
+  generatedAt: string;
+  generatedBy: string;
+  index: {
+    eventNo: string;
+    projectName: string;
+    occurredDate: string;
+    category: string;
+    location: string;
+    level: string;
+    source: string;
+    reporter: string;
+    closureStatus: string;
+    responseDuration: string;
+    closureDuration: string;
+    handlerSign: string;
+    archivist: string;
+    archiveDate: string;
+  };
+  summary: string;
+  conclusion: string;
+  process: { time: string; action: string; executor: string; result: string }[];
+  memo: {
+    relatedPeople: string;
+    relatedSource: string;
+    todos: string[];
+    risks: string[];
+    evidenceKinds: string[];
+    handoverOut: string;
+    handoverIn: string;
+  };
+  handovers: { time: string; from: string; to: string; note: string }[];
+  attachments: { name: string; kind: string; location: string }[];
+  checklist: string[];
+  confidentiality: string;
+  retention: string;
+  timeline: { time: string; text: string }[];
+  leftover: { problem: string; owner: string; nextStep: string; deadline: string }[];
+  communications: { time: string; target: string; summary: string; conclusion: string }[];
+  lessons: string;
+  seal: { sealedBy: string; sealedDate: string; openedBy: string; openedDate: string };
+  stats: { total: number; done: number; open: number; overdue: number; completionRate: number };
+}
+
+export interface ProjectRecord {
+  id: string;
+  projectId: string;
+  version: number;
+  payload: EventRecordPayload;
+  generatedBy: string;
+  generatedAt: string;
+}
+
 export interface AppConfig {
   id: 'default';
+  ai?: AiConfig;
   brand: {
     name: string;
     logoUrl?: string;
