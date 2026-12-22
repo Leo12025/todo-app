@@ -76,10 +76,14 @@ authRoutes.post('/logout', (req, res) => {
 // token 缓存必须绑定当前 corpId/secret：管理员在设置页更换凭据后，旧 token 会导致新 code 校验失败
 let tokenCache: { key: string; token: string; expiresAt: number } | null = null;
 
-async function getWeComToken(corpId: string, secret: string): Promise<string | null> {
+type WeComTokenResult =
+  | { ok: true; token: string }
+  | { ok: false; errcode?: number; errmsg?: string };
+
+async function getWeComToken(corpId: string, secret: string): Promise<WeComTokenResult> {
   const key = `${corpId}\0${secret}`;
   if (tokenCache && tokenCache.key === key && tokenCache.expiresAt > Date.now() + 60000) {
-    return tokenCache.token;
+    return { ok: true, token: tokenCache.token };
   }
   const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpId)}&corpsecret=${encodeURIComponent(secret)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
@@ -87,26 +91,29 @@ async function getWeComToken(corpId: string, secret: string): Promise<string | n
   if (data.errcode !== 0 || !data.access_token) {
     console.error('[wecom] gettoken failed:', data.errcode, data.errmsg);
     tokenCache = null;
-    return null;
+    return { ok: false, errcode: data.errcode, errmsg: data.errmsg };
   }
   tokenCache = { key, token: data.access_token, expiresAt: Date.now() + (data.expires_in ?? 7200) * 1000 };
-  return tokenCache.token;
+  return { ok: true, token: tokenCache.token };
 }
 
 type WeComIdentityResult =
   | { ok: true; wecomUserId: string; wecomName: string }
-  | { ok: false; reason: 'token' | 'code' | 'openid' | 'api'; errcode?: number; errmsg?: string };
+  | { ok: false; reason: 'token' | 'code' | 'openid' | 'api' | 'ip'; errcode?: number; errmsg?: string };
 
 async function resolveWeComUser(code: string, config: AppConfig): Promise<WeComIdentityResult> {
-  const token = await getWeComToken(config.notification.wecomCorpId, config.notification.wecomSecret);
-  if (!token) return { ok: false, reason: 'token' };
+  const tokenRes = await getWeComToken(config.notification.wecomCorpId, config.notification.wecomSecret);
+  if (!tokenRes.ok) {
+    return { ok: false, reason: tokenRes.errcode === 60020 ? 'ip' : 'token', errcode: tokenRes.errcode, errmsg: tokenRes.errmsg };
+  }
+  const token = tokenRes.token;
   const res = await fetch(`https://qyapi.weixin.qq.com/cgi-bin/user/getuserinfo?access_token=${encodeURIComponent(token)}&code=${encodeURIComponent(code)}`, {
     signal: AbortSignal.timeout(8000),
   });
   const data = await res.json() as { errcode: number; errmsg?: string; UserId?: string; userid?: string; OpenId?: string; openid?: string };
   if (data.errcode !== 0) {
     console.error('[wecom] getuserinfo failed:', data.errcode, data.errmsg);
-    return { ok: false, reason: 'api', errcode: data.errcode, errmsg: data.errmsg };
+    return { ok: false, reason: data.errcode === 60020 ? 'ip' : 'api', errcode: data.errcode, errmsg: data.errmsg };
   }
   const wecomUserId = data.UserId ?? data.userid;
   if (!wecomUserId) {
@@ -162,6 +169,19 @@ authRoutes.get('/wecom/url', (_req, res) => {
   res.json(ok({ url, real: true }));
 });
 
+function wecomErrorMessage(identity: Extract<WeComIdentityResult, { ok: false }>): string {
+  if (identity.reason === 'ip') {
+    // 60020 的 errmsg 形如 "not allow to access from your ip, ... from ip: 1.2.3.4, ..."
+    const ip = identity.errmsg?.match(/from ip:\s*([^,\s]+)/)?.[1];
+    return `企微拒绝当前服务器 IP 访问（errcode 60020）${ip ? `：${ip}` : ''}，请在企微应用「企业可信 IP」中加入该出口公网 IP，约 1 分钟后生效`;
+  }
+  if (identity.reason === 'token') return '企微应用凭据校验失败，请检查 CorpID 与 Secret';
+  if (identity.reason === 'openid') return '请使用企业微信成员身份扫码登录';
+  if (identity.reason === 'code') return '企微身份校验失败，请重新扫码';
+  if (identity.errcode === 40029) return '扫码凭证已失效，请重新扫码';
+  return `企微身份校验失败（errcode ${identity.errcode ?? '未知'}）`;
+}
+
 // 真实 OAuth 回调：校验 state → code → 企微成员 → 已绑定则首页，否则绑定页
 authRoutes.get('/wecom/callback', asyncRoute(async (req, res) => {
   const code = String(req.query.code ?? '');
@@ -173,12 +193,7 @@ authRoutes.get('/wecom/callback', asyncRoute(async (req, res) => {
   try {
     const identity = await resolveWeComUser(code, c);
     if (!identity.ok) {
-      const message = identity.reason === 'token' ? '企微应用凭据校验失败，请检查 CorpID 与 Secret'
-        : identity.reason === 'openid' ? '请使用企业微信成员身份扫码登录'
-        : identity.reason === 'code' ? '企微身份校验失败，请重新扫码'
-        : identity.errcode === 40029 ? '扫码凭证已失效，请重新扫码'
-        : `企微身份校验失败（errcode ${identity.errcode ?? '未知'}）`;
-      return res.redirect('/login?error=' + encodeURIComponent(message));
+      return res.redirect('/login?error=' + encodeURIComponent(wecomErrorMessage(identity)));
     }
     dispatchWeCom(req, res, identity.wecomUserId, identity.wecomName, 'redirect');
   } catch (e) {
