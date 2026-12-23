@@ -798,11 +798,12 @@ export default function App() {
       <nav className="mobile-nav">
         <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}><span>⌂</span>工作台</button>
         <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}><span>☰</span>任务</button>
+        <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}><span>☑</span>个人空间</button>
         <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}><span>▣</span>收件箱</button>
-        <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}><span>✉</span>私信</button>
-        <button className={mobileMore ? 'active' : ''} onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
+        <button className={mobileMore || ['messages', 'stats', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
+          onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
         {mobileMore && <div className="mobile-more">
-          <button onClick={() => { navigate('personal'); setMobileMore(false); }}>个人空间</button>
+          <button onClick={() => { navigate('messages'); setMobileMore(false); }}>私信</button>
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
           <button onClick={() => { navigate('activities'); setMobileMore(false); }}>操作记录</button>
           {isAdmin && <>
