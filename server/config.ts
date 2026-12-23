@@ -8,7 +8,16 @@ export function getConfig(): AppConfig {
     const row = db.prepare('SELECT data FROM app_config WHERE id=?').get('default') as { data: string };
     const parsed = JSON.parse(row.data) as AppConfig;
     // 兼容升级前已存在的配置：补齐 AI 默认配置，不改动用户原有字段
-    cache = { ...parsed, ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) }, home: normalizeHomeLayout(parsed.home) };
+    cache = {
+      ...parsed,
+      ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) },
+      home: normalizeHomeLayout(parsed.home),
+      notification: {
+        ...parsed.notification,
+        wecomWorkbenchEnabled: parsed.notification?.wecomWorkbenchEnabled ?? false,
+        wecomWorkbenchItems: parsed.notification?.wecomWorkbenchItems ?? DEFAULT_WORKBENCH_ITEMS.map((x) => ({ ...x })),
+      },
+    };
   }
   return structuredClone(cache);
 }
@@ -22,6 +31,12 @@ export function saveConfig(next: AppConfig) {
 const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai', 'home']);
 
 export const WORKBENCH_METRICS = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread'] as const;
+export const DEFAULT_WORKBENCH_ITEMS = [
+  { key: '我的待办', metric: 'mine' },
+  { key: '已逾期', metric: 'overdue' },
+  { key: '3 天内到期', metric: 'dueSoon' },
+  { key: '今日完成', metric: 'doneToday' },
+] as const;
 
 export const HOME_MODULES: readonly HomeModule[] = ['metrics', 'attention', 'notices', 'projectLoad', 'recent'];
 export const HOME_METRICS: readonly HomeMetric[] = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread', 'completionRate'];

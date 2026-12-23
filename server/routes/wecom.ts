@@ -147,7 +147,11 @@ wecomRoutes.post('/workbench/template', requireAuth, requireAdmin, async (req, r
   const replace = !!(req.body as { replace_user_data?: boolean })?.replace_user_data;
   const tpl = await applyWorkbenchTemplate(config, replace);
   if (!tpl.ok) return res.status(400).json(fail(`企微设置模板失败：${tpl.errmsg || `errcode ${tpl.errcode ?? '未知'}`}`, 400));
-  const sync = config.notification.wecomWorkbenchEnabled ? await syncWorkbenchAll(config, true) : { total: 0, ok: 0, failed: 0, skipped: 0 };
+  // 设置模板即视为启用同步，确保后续定时刷新与本次数据写入不被开关拦截
+  config.notification.wecomWorkbenchEnabled = true;
+  config.updatedAt = now(); config.updatedBy = currentActor(req);
+  saveConfig(config);
+  const sync = await syncWorkbenchAll(config, true);
   res.json(ok({ template: tpl, sync }, '工作台模板已设置'));
 });
 

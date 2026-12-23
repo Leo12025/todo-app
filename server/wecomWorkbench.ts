@@ -102,8 +102,9 @@ export async function handleWorkbenchModeSwitch(mode: 1 | 0) {
   saveConfig(config);
   logSync('switch_workbench_mode', 'SUCCESS');
   if (mode === 1) {
-    await applyWorkbenchTemplate(config);
-    if (config.notification.wecomEnabled) await syncWorkbenchAll(config);
+    // 覆盖旧的用户数据，确保模板键名与计数同步生效
+    await applyWorkbenchTemplate(config, true);
+    if (config.notification.wecomEnabled) await syncWorkbenchAll(config, true);
   }
 }
 

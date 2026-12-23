@@ -191,9 +191,12 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
   const [workbenchInfo, setWorkbenchInfo] = useState('');
   const workbenchOp = async (action: string) => {
     if (action === 'normal' && !window.confirm('恢复普通展示模式？企微工作台应用将不再显示关键数据卡片。')) return;
-    setWorkbenchInfo('处理中…');
+    setWorkbenchInfo('保存配置并处理中…');
     try {
-      const r = await api.post<Record<string, unknown>>(`/wecom/workbench${action}`, {});
+      // 先保存当前编辑的指标与开关，避免服务端仍使用旧配置
+      await onSave(draft);
+      const r = await api.post<Record<string, unknown>>(`/wecom/workbench${action}`,
+        action === '/template' ? { replace_user_data: true } : {});
       setWorkbenchInfo(action === '/sync' ? `已同步 ${(r as { ok: number }).ok} / ${(r as { total: number }).total} 位成员` : '操作成功');
       if (action === '/normal') set(['notification', 'wecomWorkbenchEnabled'], false);
     } catch (e) { setWorkbenchInfo(e instanceof Error ? e.message : '操作失败'); }
@@ -280,7 +283,7 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
           <button onClick={() => workbenchOp('/normal')}>恢复普通展示</button>
           {workbenchInfo && <small className="wecom-tip">{workbenchInfo}</small>}
         </div>
-        <small className="hint" style={{ marginLeft: 140 }}>先保存配置再设置模板；只有已绑定企微且任务数据可见的成员会收到个人数据，单用户限 10 次/分钟。</small>
+        <small className="hint" style={{ marginLeft: 140 }}>执行同步操作时会先自动保存当前编辑；「设置模板并同步」会覆盖旧用户数据使新键名与计数立即生效。只有已绑定企微的成员会收到个人数据，单用户限 10 次/分钟。</small>
       </Card>
       <Card title="工作台默认布局（全员初始）">
         <div className="rec-notice">仅影响尚未自定义工作台的成员；成员可在工作台「自定义显示」中覆盖为自己的布局。</div>
