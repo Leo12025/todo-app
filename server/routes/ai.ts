@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { db } from '../db.js';
-import { actor as currentActor, requireAdmin } from '../auth.js';
+import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
 import { getAiProvider, parseJsonObject } from '../ai/provider.js';
 import { guardProjectView, guardTaskView, projectRow } from '../visibility.js';
@@ -50,10 +50,25 @@ aiRoutes.patch('/ai/config', requireAdmin, (req, res) => {
   res.json(ok(publicConfig(next.ai!)));
 });
 
+/** 按用户限制 AI 调用频率，避免外部模型费用被无限放大 */
+function aiRateLimitError(userId: string): string | null {
+  const minuteAgo = new Date(Date.now() - 60000).toISOString();
+  const dayAgo = new Date(Date.now() - 86400000).toISOString();
+  const minute = (db.prepare('SELECT COUNT(*) AS n FROM ai_jobs WHERE created_by=? AND created_at>=?')
+    .get(userId, minuteAgo) as { n: number }).n;
+  const day = (db.prepare('SELECT COUNT(*) AS n FROM ai_jobs WHERE created_by=? AND created_at>=?')
+    .get(userId, dayAgo) as { n: number }).n;
+  if (minute >= 10) return 'AI 调用过于频繁，请 1 分钟后再试';
+  if (day >= 100) return '今日 AI 调用已达上限（100 次）';
+  return null;
+}
+
 // ---------- 任务自动拆分（仅返回建议，不写入任务表） ----------
-aiRoutes.post('/ai/tasks/split', async (req, res) => {
+aiRoutes.post('/ai/tasks/split', asyncRoute(async (req, res) => {
   const { title, description, projectId } = req.body as { title?: string; description?: string; projectId?: string };
   if (!title?.trim()) return res.status(400).json(fail('请输入要拆分的任务标题'));
+  const limited = aiRateLimitError(currentActor(req));
+  if (limited) return res.status(429).json(fail(limited, 429));
   if (projectId && !guardProjectView(req, res, projectId)) return;
   const provider = getAiProvider();
   const input = { title: title.trim(), description: clip(description), projectId: projectId ?? null };
@@ -79,14 +94,16 @@ aiRoutes.post('/ai/tasks/split', async (req, res) => {
     recordJob(kind, 'FAILED', projectId ?? null, input, null, msg, req);
     res.status(502).json(fail(msg, 502));
   }
-});
+}));
 
 // ---------- 项目 / 任务总结（仅返回草稿，可用于结项记录单） ----------
-aiRoutes.post('/ai/summarize', async (req, res) => {
+aiRoutes.post('/ai/summarize', asyncRoute(async (req, res) => {
   const { kind = 'summarize_project', projectId, taskId } = req.body as {
     kind?: 'summarize_project' | 'summarize_task'; projectId?: string; taskId?: string;
   };
   if (kind !== 'summarize_project' && kind !== 'summarize_task') return res.status(400).json(fail('总结类型无效'));
+  const limited = aiRateLimitError(currentActor(req));
+  if (limited) return res.status(429).json(fail(limited, 429));
   if (kind === 'summarize_task') {
     if (!taskId || !guardTaskView(req, res, taskId)) return;
   } else {
@@ -115,7 +132,7 @@ aiRoutes.post('/ai/summarize', async (req, res) => {
     recordJob(kind, 'FAILED', ref, input, null, msg, req);
     res.status(502).json(fail(msg, 502));
   }
-});
+}));
 
 /** 只采集业务必要字段，不传递密码、Secret、企微凭证等敏感信息 */
 function collectContext(kind: 'summarize_project' | 'summarize_task', projectId?: string, taskId?: string) {
@@ -128,7 +145,7 @@ function collectContext(kind: 'summarize_project' | 'summarize_task', projectId?
   const tasks = db.prepare('SELECT code,title,status,due_date FROM tasks WHERE project_id=? AND archived=0 ORDER BY created_at LIMIT 100')
     .all(projectId ?? '') as Record<string, unknown>[];
   const comments = db.prepare(`SELECT c.content FROM comments c JOIN tasks t ON t.id=c.task_id
-    WHERE t.project_id=? ORDER BY c.created_at DESC LIMIT 10`).all(projectId ?? '') as { content: string }[];
+    WHERE t.project_id=? AND t.archived=0 ORDER BY c.created_at DESC LIMIT 10`).all(projectId ?? '') as { content: string }[];
   return {
     project: { name: p?.name, description: p?.description, createdAt: p?.created_at },
     stats: {

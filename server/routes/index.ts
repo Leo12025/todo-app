@@ -4,16 +4,17 @@ import path from 'node:path';
 import { db, UPLOAD_DIR, DEFAULT_PASSWORD } from '../db.js';
 import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
 import { hashPassword } from '../password.js';
-import { depsOf, unfinishedDeps, wouldCycle } from '../taskRules.js';
-import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
-import { getTaskTagIds, getTaskTags, setTaskTags, tagFilterSql } from '../tags.js';
+import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
+import { validateTaskFields, type TaskPatch } from '../validation.js';
+import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
+import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
 import {
-  canViewProject, guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite,
-  projectRow, visibleCollectionWhere, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
+  canViewProject, guardProjectView, guardProjectWrite, guardProjectTaskWrite, guardTaskView, guardTaskWrite,
+  projectIdsOfUser, projectRow, visibleCollectionWhere, visibleProjectIds, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
   detachUserFromMemberLists, ownerRelationsOf, refreshUsersProjectIds, setUserProjectMemberships,
   syncProjectMembersToUsers, withOwner,
 } from '../visibility.js';
-import type { AppConfig, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
+import type { AppConfig, Tag, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
 
 export const api = Router();
 
@@ -48,33 +49,32 @@ function applyAutoRules(input: { title: string; description?: string; dueDate?: 
 }
 
 // ---------- 基础数据 ----------
-// 密钥永不下发到前端，掩码 '******' 表示保存时不修改
-api.get('/config', (_req, res) => {
-  const c = getConfig();
-  c.notification.wecomSecret = c.notification.wecomSecret ? '******' : '';
-  res.json(ok(c));
+// 凭据只对管理员脱敏展示，掩码 '******' 表示保存时不修改
+api.get('/config', (req, res) => {
+  res.json(ok(publicConfigFor(getConfig(), req.authUser?.role === 'admin')));
 });
 api.patch('/config', requireAdmin, (req, res) => {
   const current = getConfig();
   const next = mergeConfig(current, req.body);
-  // 掩码值表示不修改密钥
-  if ((req.body as Record<string, unknown>)?.notification &&
-      ((req.body as { notification?: { wecomSecret?: string } }).notification?.wecomSecret === '******')) {
-    next.notification.wecomSecret = current.notification.wecomSecret;
-  }
+  const body = (req.body as { notification?: { wecomSecret?: string; groupRobotWebhook?: string } })?.notification;
+  if (body?.wecomSecret === '******') next.notification.wecomSecret = current.notification.wecomSecret;
+  if (body?.groupRobotWebhook === '******') next.notification.groupRobotWebhook = current.notification.groupRobotWebhook;
   const invalid = validateConfig(next);
   if (invalid) return res.status(400).json(fail(invalid));
   next.id = 'default'; next.updatedAt = now(); next.updatedBy = currentActor(req);
   saveConfig(next);
   activity('', '', currentActor(req), 'CONFIG_CHANGED', {});
-  res.json(ok(next));
+  res.json(ok(maskSecrets(next)));
 });
 
-api.get('/users', (_req, res) => {
+api.get('/users', (req, res) => {
   const rows = db.prepare('SELECT * FROM users ORDER BY rowid').all() as Record<string, unknown>[];
+  const visible = visibleProjectIds(req.authUser!);
+  const scope = visible.length ? visible.map(() => '?').join(',') : 'NULL';
+  const countStmt = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE assignee_id=? AND archived=0 AND project_id IN (${scope})`);
   res.json(ok(rows.map((r) => ({
     ...mapUser(r),
-    taskCount: (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE assignee_id=?').get(r.id) as { n: number }).n,
+    taskCount: (countStmt.get(r.id, ...visible) as { n: number }).n,
   }))));
 });
 
@@ -99,10 +99,11 @@ api.post('/users', requireAdmin, asyncRoute(async (req, res) => {
   const passwordHash = await hashPassword(password || DEFAULT_PASSWORD);
   db.transaction(() => {
     db.prepare('INSERT INTO users (id,name,role,project_ids,wecom_user_id,username,password_hash,created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(id, name.trim(), role === 'admin' ? 'admin' : 'member', JSON.stringify(projectIds ?? []),
+      .run(id, name.trim(), role === 'admin' ? 'admin' : 'member', '[]',
         wecomUserId ?? null, loginName, passwordHash, ts);
     // 成员页勾选的所属项目必须落到权限真相源 projects.member_ids，否则勾选不生效
     setUserProjectMemberships(id, projectIds);
+    db.prepare('UPDATE users SET project_ids=? WHERE id=?').run(JSON.stringify(projectIdsOfUser(id)), id);
   })();
   const row = db.prepare('SELECT * FROM users WHERE id=?').get(id) as Record<string, unknown>;
   res.json(ok(mapUser(row)));
@@ -115,7 +116,7 @@ api.patch('/users/:id', requireAdmin, asyncRoute(async (req, res) => {
   const sets: string[] = []; const values: unknown[] = [];
   if ('name' in patch) { sets.push('name=?'); values.push(patch.name?.trim() || row.name); }
   if ('role' in patch) { sets.push('role=?'); values.push(patch.role === 'admin' ? 'admin' : 'member'); }
-  if ('projectIds' in patch) { sets.push('project_ids=?'); values.push(JSON.stringify(patch.projectIds ?? [])); }
+  if ('projectIds' in patch) { sets.push('project_ids=?'); values.push('[]'); }
   if ('wecomUserId' in patch) { sets.push('wecom_user_id=?'); values.push(patch.wecomUserId || null); }
   if ('username' in patch) {
     const name = patch.username?.trim();
@@ -132,7 +133,11 @@ api.patch('/users/:id', requireAdmin, asyncRoute(async (req, res) => {
   db.transaction(() => {
     db.prepare(`UPDATE users SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
     // 成员页改「所属项目」时，同步落到项目的成员列表，权限即时生效
-    if ('projectIds' in patch) setUserProjectMemberships(req.params.id, patch.projectIds ?? []);
+    if ('projectIds' in patch) {
+      setUserProjectMemberships(req.params.id, patch.projectIds ?? []);
+      db.prepare('UPDATE users SET project_ids=? WHERE id=?')
+        .run(JSON.stringify(projectIdsOfUser(req.params.id)), req.params.id);
+    }
   })();
   res.json(ok(mapUser(db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id) as Record<string, unknown>)));
 }));
@@ -156,8 +161,20 @@ api.delete('/users/:id', requireAdmin, (req, res) => {
     return res.status(400).json(fail(`该成员仍负责 ${parts.join('、')}，请先转交后再删除`));
   }
   db.transaction(() => {
-    // 清理项目/合集成员列表中的残留 ID，避免留下幽灵权限关联
+    // 清理项目/合集成员列表与会话成员中的残留 ID，避免留下幽灵权限关联
     detachUserFromMemberLists(req.params.id);
+    const convs = db.prepare('SELECT id, member_ids FROM conversations WHERE member_ids LIKE ?')
+      .all(`%${req.params.id}%`) as { id: string; member_ids: string }[];
+    for (const c of convs) {
+      try {
+        const members = JSON.parse(c.member_ids ?? '[]') as string[];
+        if (!members.includes(req.params.id)) continue;
+        db.prepare('UPDATE conversations SET member_ids=? WHERE id=?')
+          .run(JSON.stringify(members.filter((m) => m !== req.params.id)), c.id);
+      } catch { /* 脏数据忽略 */ }
+    }
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(req.params.id);
+    db.prepare('DELETE FROM wecom_bind_tickets WHERE bound_user_id=?').run(req.params.id);
     db.prepare('DELETE FROM wecom_contacts WHERE bound_user_id=?').run(req.params.id);
     db.prepare('DELETE FROM conversation_reads WHERE user_id=?').run(req.params.id);
     db.prepare('DELETE FROM inbox WHERE user_id=?').run(req.params.id);
@@ -246,9 +263,9 @@ api.post('/projects', requireAdmin, (req, res) => {
   res.json(ok({ id, name: name.trim(), codePrefix: prefix, nextSeq: 1, description, ownerId, memberIds: members, createdAt: now(), visibility, status: 'ACTIVE' }));
 });
 
-api.patch('/projects/:id', requireAdmin, (req, res) => {
-  const row = projectRow(req.params.id);
-  if (!row) return res.status(404).json(fail('项目不存在', 404));
+api.patch('/projects/:id', (req, res) => {
+  const row = guardProjectWrite(req, res, req.params.id);
+  if (!row) return;
   const patch = req.body as {
     name?: string; codePrefix?: string; description?: string; memberIds?: string[]; ownerId?: string; visibility?: ProjectVisibility;
   };
@@ -293,6 +310,9 @@ api.patch('/projects/:id', requireAdmin, (req, res) => {
 });
 
 api.delete('/projects/:id', requireAdmin, (req, res) => {
+  if (projectRow(req.params.id)?.status === 'CLOSED') {
+    return res.status(400).json(fail('项目已结项，仅可查看与导出记录单'));
+  }
   const taskCount = (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id=?').get(req.params.id) as { n: number }).n;
   if (taskCount > 0) return res.status(400).json(fail(`项目下还有 ${taskCount} 条任务，请先归档或转移后再删除`));
   const formerMembers = JSON.parse(projectRow(req.params.id)?.member_ids ?? '[]') as string[];
@@ -392,17 +412,19 @@ api.delete('/tasksets/:id', (req, res) => {
 });
 
 // ---------- 任务 ----------
-function mapTask(r: Record<string, unknown>): Task {
+function mapTask(r: Record<string, unknown>, tagMap?: Map<string, Tag[]>): Task {
+  const id = r.id as string;
+  const tagRefs = tagMap ? (tagMap.get(id) ?? []) : getTaskTags(id);
   return {
-    id: r.id as string, code: r.code as string, projectId: r.project_id as string,
+    id, code: r.code as string, projectId: r.project_id as string,
     taskSetId: (r.task_set_id as string) ?? undefined, title: r.title as string,
     description: r.description as string | undefined, status: r.status as TaskStatus,
     assigneeId: (r.assignee_id as string) ?? null, dueDate: (r.due_date as string) ?? null,
     order: r.sort_order as number,
     priority: (r.priority as Priority) ?? null,
     prioritySource: r.priority_source as 'manual' | 'auto',
-    tags: JSON.parse(r.tags as string), tagIds: getTaskTagIds(r.id as string),
-    tagRefs: getTaskTags(r.id as string), subtasks: JSON.parse(r.subtasks as string),
+    tags: JSON.parse(r.tags as string), tagIds: tagRefs.map((t) => t.id),
+    tagRefs, subtasks: JSON.parse(r.subtasks as string),
     dependsOn: JSON.parse((r.depends_on as string) ?? '[]') as string[],
     createdBy: r.created_by as string, createdAt: r.created_at as string,
     updatedAt: r.updated_at as string, completedAt: (r.completed_at as string) ?? null,
@@ -429,7 +451,8 @@ api.get('/projects/:id/tasks', (req, res) => {
   sql += tf.sql; params.push(...tf.params);
   sql += sort === 'dueDate' ? ' ORDER BY t.due_date IS NULL, t.due_date, t.sort_order' : ' ORDER BY t.sort_order, t.created_at';
   const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
-  res.json(ok(rows.map(mapTask)));
+  const tagMap = getTaskTagsMap(rows.map((r) => r.id as string));
+  res.json(ok(rows.map((r) => mapTask(r, tagMap))));
 });
 
 // 全局任务列表：按标签跨项目聚合，必须叠加项目可见性条件
@@ -447,8 +470,9 @@ api.get('/global-tasks', (req, res) => {
   sql += tf.sql; params.push(...tf.params);
   sql += ' ORDER BY t.due_date IS NULL, t.due_date, t.code LIMIT 200';
   const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+  const tagMap = getTaskTagsMap(rows.map((r) => r.id as string));
   res.json(ok(rows.map((r) => ({
-    ...mapTask(r), projectName: r.project_name as string, projectVisibility: r.project_visibility as ProjectVisibility,
+    ...mapTask(r, tagMap), projectName: r.project_name as string, projectVisibility: r.project_visibility as ProjectVisibility,
   }))));
 });
 
@@ -468,8 +492,12 @@ api.post('/tasks', (req, res) => {
   if (!project) return;
   const taskSet = parseTaskSetId(input.taskSetId, input.projectId);
   if (!taskSet.ok) return res.status(400).json(fail('任务分组不存在或不属于该项目'));
-  const dependsOn = Array.isArray(input.dependsOn) ? [...new Set(input.dependsOn)] : [];
   const config = getConfig();
+  const fieldErr = validateTaskFields(input as TaskPatch, config);
+  if (fieldErr) return res.status(400).json(fail(fieldErr));
+  const dependsOn = normalizeDeps(input.dependsOn);
+  const depErr = validateDependencies(null, input.projectId, dependsOn, req.authUser!);
+  if (depErr) return res.status(400).json(fail(depErr));
   const auto = applyAutoRules(input, config);
 
   const create = db.transaction(() => {
@@ -505,26 +533,28 @@ api.patch('/tasks/:id', (req, res) => {
   const current = found.task;
   const patch = req.body as Omit<Partial<Task>, 'taskSetId'> & { title?: string; tagIds?: string[]; taskSetId?: string | null };
   const config = getConfig();
+  const fieldErr = validateTaskFields(patch as TaskPatch, config, { partial: true });
+  if (fieldErr) return res.status(400).json(fail(fieldErr));
   if ('taskSetId' in patch) {
     const taskSet = parseTaskSetId(patch.taskSetId, current.project_id as string);
     if (!taskSet.ok) return res.status(400).json(fail('任务分组不存在或不属于该项目'));
     patch.taskSetId = taskSet.value;
   }
-  // 依赖校验：循环依赖 + 前置未完成禁止完成
-  if ('dependsOn' in patch) {
-    const deps = Array.isArray(patch.dependsOn) ? [...new Set(patch.dependsOn as string[])] : [];
-    const withoutSelf = deps.filter((d) => d !== req.params.id);
-    if (wouldCycle(req.params.id, withoutSelf)) return res.status(400).json(fail('依赖会形成循环，已阻止'));
-    patch.dependsOn = withoutSelf;
-  }
+  // 依赖校验以本次请求生效后的值为准（禁止同请求改依赖并标记完成绕过）
+  const effectiveDeps = 'dependsOn' in patch
+    ? normalizeDeps(patch.dependsOn).filter((d) => d !== req.params.id)
+    : depsOf(req.params.id);
+  const depErr = validateDependencies(req.params.id, current.project_id as string, effectiveDeps, req.authUser!);
+  if (depErr) return res.status(400).json(fail(depErr));
+  if ('dependsOn' in patch) patch.dependsOn = effectiveDeps;
   if (patch.status === 'DONE') {
-    const blockers = unfinishedDeps(depsOf(req.params.id));
-    if (blockers.length) return res.status(400).json(fail(`前置任务未完成：${blockers.join('、')}`));
+    const blockers = unfinishedDeps(effectiveDeps);
+    if (blockers) return res.status(400).json(fail(`有 ${blockers} 条前置任务未完成`));
   }
 
   const allowed: Record<string, string> = {
     title: 'title', description: 'description', status: 'status', assigneeId: 'assignee_id',
-    dueDate: 'due_date', order: 'sort_order', priority: 'priority', tags: 'tags', subtasks: 'subtasks',
+    dueDate: 'due_date', order: 'sort_order', priority: 'priority', subtasks: 'subtasks',
     dependsOn: 'depends_on', taskSetId: 'task_set_id',
   };
   const sets: string[] = [];
@@ -532,7 +562,7 @@ api.patch('/tasks/:id', (req, res) => {
   for (const [key, col] of Object.entries(allowed)) {
     if (!(key in patch)) continue;
     let value = (patch as Record<string, unknown>)[key];
-    if (key === 'tags' || key === 'subtasks' || key === 'dependsOn') value = JSON.stringify(value ?? []);
+    if (key === 'subtasks' || key === 'dependsOn') value = JSON.stringify(value ?? []);
     sets.push(`${col}=?`);
     values.push(value ?? null);
   }
@@ -668,7 +698,12 @@ api.get('/tasks/:id/activities', (req, res) => {
 
 // ---------- 收件箱 ----------
 api.get('/inbox', (req, res) => {
-  const rows = db.prepare('SELECT * FROM inbox WHERE user_id=? ORDER BY created_at DESC LIMIT 100').all(currentActor(req)) as Record<string, unknown>[];
+  // 项目转私密或成员被移出后，历史通知不得继续泄露任务标题与编号
+  const vis = visibleTaskProjectWhere(req.authUser!, 't');
+  const visCond = vis.sql.replace(/^\s*AND\s+/, '');
+  const rows = db.prepare(`SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id
+    WHERE i.user_id=? AND (i.task_id IS NULL OR i.task_id='' OR (${visCond}))
+    ORDER BY i.created_at DESC LIMIT 100`).all(currentActor(req), ...vis.params) as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({
     id: r.id, userId: r.user_id, type: r.type, taskId: r.task_id,
     payload: JSON.parse(r.payload as string), isRead: !!r.is_read, createdAt: r.created_at,

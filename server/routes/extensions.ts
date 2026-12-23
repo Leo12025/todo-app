@@ -2,10 +2,11 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, UPLOAD_DIR } from '../db.js';
-import { actor as currentActor } from '../auth.js';
+import { actor as currentActor, requireAdmin } from '../auth.js';
 import { unfinishedDeps, depsOf } from '../taskRules.js';
 import { getConfig } from '../config.js';
 import { guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite, visibleTaskProjectWhere } from '../visibility.js';
+import { validateTaskFields, type TaskPatch } from '../validation.js';
 import type { ApiResponse } from '@shared/types';
 
 const uid = () => globalThis.crypto.randomUUID();
@@ -30,11 +31,23 @@ extensions.get('/attachments/:id/versions', (req, res) => {
   }))));
 });
 
+// 主图切换后回收不再被任何记录引用的旧文件
+function cleanupUnreferencedUpload(url?: string) {
+  if (!url) return;
+  const usedByVersion = db.prepare('SELECT 1 FROM attachment_versions WHERE url=?').get(url);
+  const usedByAttachment = db.prepare('SELECT 1 FROM attachments WHERE url=?').get(url);
+  if (usedByVersion || usedByAttachment) return;
+  try {
+    const file = path.join(UPLOAD_DIR, path.basename(url));
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+  } catch { /* 文件清理失败不影响主流程 */ }
+}
+
 // 保存标注（接收 PNG dataURL），生成新版本
 extensions.post('/attachments/:id/annotate', (req, res) => {
   const taskId = taskIdOfAttachment(req.params.id);
   if (!taskId || !guardTaskWrite(req, res, taskId)) return;
-  const att = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { id: string; file_name: string } | undefined;
+  const att = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { id: string; file_name: string; url: string } | undefined;
   if (!att) return res.status(404).json(fail('附件不存在', 404));
   const { dataUrl, note } = req.body as { dataUrl: string; note?: string };
   if (!dataUrl?.startsWith('data:image/png;base64,')) return res.status(400).json(fail('标注图片格式错误'));
@@ -46,14 +59,22 @@ extensions.post('/attachments/:id/annotate', (req, res) => {
   }
   const fileName = `annotated-${uid()}.png`;
   const filePath = path.join(UPLOAD_DIR, fileName);
-  fs.writeFileSync(filePath, buffer);
-  const max = (db.prepare('SELECT MAX(version) AS v FROM attachment_versions WHERE attachment_id=?').get(req.params.id) as { v: number | null }).v ?? 0;
-  const id = uid(); const ts = now();
-  db.prepare(`INSERT INTO attachment_versions (id,attachment_id,version,url,annotated,note,created_by,created_at)
-    VALUES (?,?,?,?,?,?,?,?)`).run(id, req.params.id, max + 1, `/uploads/${fileName}`, 1, note ?? '标注版本', currentActor(req), ts);
-  // 主附件的 url 指向最新版本，便于列表直接展示
-  db.prepare('UPDATE attachments SET url=? WHERE id=?').run(`/uploads/${fileName}`, req.params.id);
-  res.json(ok({ id, attachmentId: req.params.id, version: max + 1, url: `/uploads/${fileName}`, annotated: true, note: note ?? '标注版本', createdBy: currentActor(req), createdAt: ts }));
+  try {
+    fs.writeFileSync(filePath, buffer);
+    const max = (db.prepare('SELECT MAX(version) AS v FROM attachment_versions WHERE attachment_id=?').get(req.params.id) as { v: number | null }).v ?? 0;
+    const id = uid(); const ts = now();
+    db.transaction(() => {
+      db.prepare(`INSERT INTO attachment_versions (id,attachment_id,version,url,annotated,note,created_by,created_at)
+        VALUES (?,?,?,?,?,?,?,?)`).run(id, req.params.id, max + 1, `/uploads/${fileName}`, 1, note ?? '标注版本', currentActor(req), ts);
+      // 主附件的 url 指向最新版本，便于列表直接展示
+      db.prepare('UPDATE attachments SET url=? WHERE id=?').run(`/uploads/${fileName}`, req.params.id);
+    })();
+    cleanupUnreferencedUpload(att.url);
+    res.json(ok({ id, attachmentId: req.params.id, version: max + 1, url: `/uploads/${fileName}`, annotated: true, note: note ?? '标注版本', createdBy: currentActor(req), createdAt: ts }));
+  } catch (e) {
+    try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* ignore */ }
+    throw e;
+  }
 });
 
 // 恢复某个历史版本为主图
@@ -63,7 +84,9 @@ extensions.post('/attachments/:id/versions/:version/restore', (req, res) => {
   const row = db.prepare('SELECT url FROM attachment_versions WHERE attachment_id=? AND version=?')
     .get(req.params.id, Number(req.params.version)) as { url: string } | undefined;
   if (!row) return res.status(404).json(fail('版本不存在', 404));
+  const prev = db.prepare('SELECT url FROM attachments WHERE id=?').get(req.params.id) as { url: string } | undefined;
   db.prepare('UPDATE attachments SET url=? WHERE id=?').run(row.url, req.params.id);
+  cleanupUnreferencedUpload(prev?.url);
   res.json(ok({ url: row.url }));
 });
 
@@ -77,16 +100,25 @@ extensions.get('/templates', (_req, res) => {
 });
 
 extensions.post('/templates', (req, res) => {
-  const { name, description, items } = req.body as { name: string; description?: string; items: unknown[] };
+  const { name, description, items } = req.body as { name?: string; description?: string; items?: unknown[] };
   if (!name?.trim()) return res.status(400).json(fail('模板名称必填'));
+  if (!Array.isArray(items) || items.length > 100) return res.status(400).json(fail('模板条目应为数组且不超过 100 条'));
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || typeof (item as { title?: unknown }).title !== 'string'
+      || !(item as { title: string }).title.trim()) return res.status(400).json(fail('模板条目缺少任务标题'));
+  }
   const id = uid(); const ts = now();
   db.prepare('INSERT INTO task_templates (id,name,description,items,created_by,created_at) VALUES (?,?,?,?,?,?)')
-    .run(id, name.trim(), description ?? null, JSON.stringify(items ?? []), currentActor(req), ts);
-  res.json(ok({ id, name: name.trim(), description, items: items ?? [], createdBy: currentActor(req), createdAt: ts }));
+    .run(id, name.trim(), description ?? null, JSON.stringify(items), currentActor(req), ts);
+  res.json(ok({ id, name: name.trim(), description, items, createdBy: currentActor(req), createdAt: ts }));
 });
 
 extensions.delete('/templates/:id', (req, res) => {
-  db.prepare('DELETE FROM task_templates WHERE id=?').run(req.params.id);
+  const me = currentActor(req);
+  const isAdmin = req.authUser?.role === 'admin';
+  const result = db.prepare('DELETE FROM task_templates WHERE id=? AND (created_by=? OR ?=1)')
+    .run(req.params.id, me, isAdmin ? 1 : 0);
+  if (!result.changes) return res.status(404).json(fail('模板不存在或无权删除', 404));
   res.json(ok({ id: req.params.id }));
 });
 
@@ -100,7 +132,15 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
   if (taskSetId && (typeof taskSetId !== 'string' || !db.prepare('SELECT 1 FROM task_sets WHERE id=? AND project_id=?').get(taskSetId, req.params.id))) {
     return res.status(400).json(fail('任务分组不存在或不属于该项目'));
   }
-  const items = JSON.parse(tpl.items) as { title: string; assigneeId?: string; dueOffsetDays?: number; priority?: string }[];
+  let items: { title: string; assigneeId?: string; dueOffsetDays?: number; priority?: string }[];
+  try { items = JSON.parse(tpl.items) as typeof items; }
+  catch { return res.status(400).json(fail('模板内容损坏')); }
+  if (!Array.isArray(items) || items.length > 100) return res.status(400).json(fail('模板任务数量不能超过 100 条'));
+  const config = getConfig();
+  for (const item of items) {
+    const err = validateTaskFields({ title: item.title, assigneeId: item.assigneeId, priority: item.priority }, config);
+    if (err) return res.status(400).json(fail(err));
+  }
   const created = db.transaction(() => {
     const codes: string[] = [];
     for (const item of items) {
@@ -166,6 +206,10 @@ extensions.post('/tasks/batch', (req, res) => {
   const { ids, patch } = req.body as { ids: string[]; patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean; taskSetId?: string | null } };
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json(fail('未选择任务'));
   if (ids.length > 100) return res.status(400).json(fail('单次最多批量操作 100 条任务'));
+  if (ids.some((id) => typeof id !== 'string' || !id.trim())) return res.status(400).json(fail('任务 ID 无效'));
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return res.status(400).json(fail('更新内容无效'));
+  const fieldErr = validateTaskFields(patch as TaskPatch, getConfig(), { partial: true });
+  if (fieldErr) return res.status(400).json(fail(fieldErr));
   const uniqueIds = [...new Set(ids)];
   const rows = db.prepare(`SELECT id, code, title, status, assignee_id, project_id FROM tasks WHERE id IN (${uniqueIds.map(() => '?').join(',')})`)
     .all(...uniqueIds) as { id: string; code: string; title: string; status: string; assignee_id: string | null; project_id: string }[];
@@ -181,8 +225,7 @@ extensions.post('/tasks/batch', (req, res) => {
   // 与单条更新一致：前置任务未完成时禁止标记完成
   if (patch.status === 'DONE') {
     for (const r of rows) {
-      const blockers = unfinishedDeps(depsOf(r.id));
-      if (blockers.length) return res.status(400).json(fail(`${r.code} 的前置任务未完成：${blockers.join('、')}`));
+      if (unfinishedDeps(depsOf(r.id))) return res.status(400).json(fail(`${r.code} 的前置任务未完成`));
     }
   }
   const allowed: Record<string, string> = { status: 'status', assigneeId: 'assignee_id', dueDate: 'due_date', taskSetId: 'task_set_id' };
@@ -192,7 +235,10 @@ extensions.post('/tasks/batch', (req, res) => {
   }
   if (patch.archive) sets.push('archived=1');
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
-  if ('status' in patch) { sets.push('completed_at=?'); values.push(patch.status === 'DONE' ? now() : null); }
+  if ('status' in patch) {
+    sets.push(`completed_at=CASE WHEN ?='DONE' THEN COALESCE(completed_at, ?) ELSE NULL END`);
+    values.push(patch.status, now());
+  }
   sets.push('updated_at=?'); values.push(now());
   const me = currentActor(req);
   const placeholders = uniqueIds.map(() => '?').join(',');
@@ -215,7 +261,7 @@ extensions.post('/tasks/batch', (req, res) => {
 
 // ---------- 企微通讯录同步（框架） ----------
 // 扫码登录统一由 /api/auth/wecom/* 处理，此处只保留通讯录同步
-extensions.post('/wecom/sync-contacts', (_req, res) => {
+extensions.post('/wecom/sync-contacts', requireAdmin, (_req, res) => {
   const config = getConfig();
   if (!config.notification.wecomEnabled || !config.notification.wecomSecret) {
     return res.status(400).json(fail('请先在设置中启用企业微信并填写 Secret'));
@@ -233,7 +279,7 @@ extensions.post('/wecom/sync-contacts', (_req, res) => {
   res.json(ok({ synced: users.length, note: '演示模式：使用本地用户模拟企微通讯录' }));
 });
 
-extensions.get('/wecom/contacts', (_req, res) => {
+extensions.get('/wecom/contacts', requireAdmin, (_req, res) => {
   const rows = db.prepare('SELECT * FROM wecom_contacts ORDER BY synced_at DESC').all() as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({
     wecomUserId: r.wecom_user_id, name: r.name, department: r.department,

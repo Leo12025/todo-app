@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db.js';
-import { actor as currentActor, requireAdmin } from '../auth.js';
+import { actor as currentActor } from '../auth.js';
 import { guardProjectView, guardProjectWrite, memberIdsOf, type ProjectRow } from '../visibility.js';
 import type { ApiResponse, EventRecordPayload, ProjectRecord } from '@shared/types';
 
@@ -43,7 +43,7 @@ interface CloseBody {
 
 function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string): EventRecordPayload {
   const pid = project.id;
-  const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? ORDER BY created_at, sort_order').all(pid) as Record<string, unknown>[];
+  const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? AND archived=0 ORDER BY created_at, sort_order').all(pid) as Record<string, unknown>[];
   const activities = db.prepare('SELECT * FROM activities WHERE project_id=? ORDER BY created_at, rowid').all(pid) as Record<string, unknown>[];
   const attachments = db.prepare(`SELECT a.* FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE t.project_id=? ORDER BY a.created_at`).all(pid) as Record<string, unknown>[];
   const comments = db.prepare(`SELECT c.* FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.project_id=? ORDER BY c.created_at, c.rowid`).all(pid) as Record<string, unknown>[];
@@ -213,9 +213,12 @@ recordRoutes.post('/projects/:id/close', (req, res) => {
 });
 
 // ---------- 重新开放项目（保留已生成记录单） ----------
-recordRoutes.post('/projects/:id/reopen', requireAdmin, (req, res) => {
+recordRoutes.post('/projects/:id/reopen', (req, res) => {
   const project = db.prepare('SELECT * FROM projects WHERE id=?').get(req.params.id) as ProjectRow | undefined;
   if (!project) return res.status(404).json(fail('项目不存在', 404));
+  if (req.authUser?.role !== 'admin' && project.owner_id !== req.authUser?.id) {
+    return res.status(403).json(fail('仅管理员或项目负责人可重开项目', 403));
+  }
   if (project.status !== 'CLOSED') return res.status(400).json(fail('项目未结项'));
   const actorId = currentActor(req); const ts = now();
   db.transaction(() => {

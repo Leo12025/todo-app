@@ -129,6 +129,27 @@ export function getTaskTags(taskId: string): Tag[] {
     WHERE tt.task_id=? ORDER BY g.sort_order, tg.sort_order, tg.name`).all(taskId) as Record<string, unknown>[]).map(mapTag);
 }
 
+/** 批量预取任务标签，消除列表接口每条任务 2 次查询的 N+1 */
+export function getTaskTagsMap(taskIds: string[]): Map<string, Tag[]> {
+  const map = new Map<string, Tag[]>();
+  const unique = [...new Set(taskIds.filter(Boolean))];
+  for (let i = 0; i < unique.length; i += 400) {
+    const chunk = unique.slice(i, i + 400);
+    const ph = chunk.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT tt.task_id, tg.id, tg.group_id, g.name AS group_name, g.code AS group_code,
+        tg.name, tg.code, tg.color, tg.sort_order, tg.is_system, tg.owner_id, tg.created_at, tg.updated_at
+      FROM task_tags tt JOIN tags tg ON tg.id=tt.tag_id
+      JOIN tag_groups g ON g.id=tg.group_id
+      WHERE tt.task_id IN (${ph}) ORDER BY g.sort_order, tg.sort_order, tg.name`).all(...chunk) as (Record<string, unknown> & { task_id: string })[];
+    for (const r of rows) {
+      const list = map.get(r.task_id) ?? [];
+      list.push(mapTag(r));
+      map.set(r.task_id, list);
+    }
+  }
+  return map;
+}
+
 /** 全量覆盖任务标签，并同步 tasks.tags 旧字段（兼容旧客户端） */
 export function setTaskTags(taskId: string, tagIds: string[], actorId: string): Tag[] {
   const unique = [...new Set(tagIds.filter(Boolean))];
