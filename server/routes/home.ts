@@ -66,23 +66,34 @@ home.get('/home', (req, res) => {
       id: string; code: string; title: string; status: string; due_date: string | null; project_id: string; project_name: string;
     }[];
 
+  // 个人空间任务：仅当前用户可见，与项目任务一起纳入「需要关注」与概览计数
+  const personal = db.prepare(`SELECT id, title, status, due_date, completed_at FROM personal_tasks WHERE user_id=?`)
+    .all(me) as { id: string; title: string; status: string; due_date: string | null; completed_at: string | null }[];
+  const personalOpen = personal.filter((t) => t.status !== 'DONE');
+
   const toTask = (r: typeof mine[number]): HomeTask => ({
     id: r.id, code: r.code, title: r.title, status: r.status as TaskStatus,
-    dueDate: r.due_date, projectId: r.project_id, projectName: r.project_name,
+    dueDate: r.due_date, projectId: r.project_id, projectName: r.project_name, source: 'project',
   });
   const overdue = (d: string | null) => !!d && d < today;
   const dueSoon = (d: string | null) => !!d && d >= today && d <= inSoon;
   const rank = (t: HomeTask) => overdue(t.dueDate) ? 0 : dueSoon(t.dueDate) ? 1 : t.status === 'IN_PROGRESS' ? 2 : 3;
-  const attention = mine.map(toTask).sort((a, b) =>
+  const personalAsHome: HomeTask[] = personalOpen.map((t) => ({
+    id: t.id, code: '个人', title: t.title, status: t.status as TaskStatus,
+    dueDate: t.due_date, projectId: '', projectName: '个人空间', source: 'personal',
+  }));
+  const attention = [...mine.map(toTask), ...personalAsHome].sort((a, b) =>
     rank(a) - rank(b) || (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999') || a.code.localeCompare(b.code)
   ).slice(0, layout.attentionLimit);
 
   const totals = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
     FROM tasks t WHERE t.archived = 0 AND t.assignee_id = ?${visT.sql}`).get(me, ...visT.params) as { total: number; done: number | null };
-  const doneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
+  const projectDoneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
     WHERE t.archived = 0 AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}`)
     .get(me, today, ...visT.params) as { n: number }).n;
+  const personalDoneToday = personal.filter((t) => t.status === 'DONE' && t.completed_at?.slice(0, 10) === today).length;
+  const doneToday = projectDoneToday + personalDoneToday;
 
   const noticeRows = db.prepare(`SELECT * FROM inbox WHERE user_id = ? AND is_read = 0
     ORDER BY created_at DESC LIMIT ?`).all(me, layout.noticeLimit) as Record<string, unknown>[];
@@ -117,9 +128,9 @@ home.get('/home', (req, res) => {
     today,
     layout: layoutInfo,
     summary: {
-      mine: mine.length,
-      overdue: mine.filter((t) => overdue(t.due_date)).length,
-      dueSoon: mine.filter((t) => dueSoon(t.due_date)).length,
+      mine: mine.length + personalOpen.length,
+      overdue: mine.filter((t) => overdue(t.due_date)).length + personalOpen.filter((t) => overdue(t.due_date)).length,
+      dueSoon: mine.filter((t) => dueSoon(t.due_date)).length + personalOpen.filter((t) => dueSoon(t.due_date)).length,
       doneToday, unread,
       completionRate: totals.total ? Math.round(((totals.done ?? 0) / totals.total) * 100) : 0,
     },

@@ -16,10 +16,11 @@ const greeting = () => {
 };
 
 export function HomePage({
-  name, onOpenTask, onNavigate, onNewTask, onOpenProject,
+  name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject,
 }: {
   name: string;
   onOpenTask: (id: string) => void;
+  onOpenPersonal: () => void;
   onNavigate: (key: 'tasks' | 'inbox' | 'stats' | 'messages') => void;
   onNewTask: () => void;
   onOpenProject: (id: string) => void;
@@ -100,7 +101,8 @@ export function HomePage({
             const overdue = !!t.dueDate && t.dueDate < data.today;
             const soon = !!t.dueDate && t.dueDate >= data.today && t.dueDate <= inSoon;
             return (
-              <div key={t.id} className="home-task" onClick={() => onOpenTask(t.id)}>
+              <div key={`${t.source ?? 'project'}:${t.id}`} className="home-task"
+                onClick={() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id)}>
                 <span className={`state-mark ${t.status}`} />
                 <div className="home-task-main">
                   <strong>{t.title}</strong>

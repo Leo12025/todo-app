@@ -1001,6 +1001,10 @@ button.danger:hover { background: #FEE2E2; }
 }
 
 /* ===== 个人空间（独立于正式项目与编号体系） ===== */
+@media (min-width: 601px) and (max-width: 1024px) {
+  .personal-row .admin-actions { width: auto; }
+  .personal-row .admin-actions button { flex: none; }
+}
 .personal-hint { font-size: 12px; color: var(--muted); }
 .personal-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .personal-form input { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font: inherit; font-size: 13px; }
@@ -1010,7 +1014,8 @@ button.danger:hover { background: #FEE2E2; }
 .personal-list { display: flex; flex-direction: column; gap: 6px; }
 .personal-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
 .personal-row.done .personal-main strong { text-decoration: line-through; color: var(--muted); }
-.personal-check { border: 0; background: none; padding: 4px; display: inline-flex; cursor: pointer; }
+.personal-check { border: 0; background: none; padding: 2px; display: inline-flex; align-items: center; cursor: pointer; border-radius: 50%; }
+.personal-check:hover { background: var(--primary-soft); box-shadow: 0 0 0 2px var(--primary-soft); }
 .personal-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .personal-main strong { font-size: 13px; font-weight: 500; }
 .personal-main small { font-size: 12px; color: var(--muted); }
@@ -1020,9 +1025,14 @@ button.danger:hover { background: #FEE2E2; }
 .personal-edit input { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 13px; }
 .personal-edit input:first-child { flex: 1 1 180px; }
 @media (max-width: 600px) {
-  .personal-row { flex-wrap: wrap; }
-  .personal-main { flex: 1 1 100%; }
-  .personal-due { margin-left: 26px; }
+  .personal-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto auto; gap: 6px 10px; align-items: center; padding: 12px 14px; }
+  .personal-check { grid-column: 1; grid-row: 1; }
+  .personal-main { grid-column: 2; grid-row: 1; flex: none; }
+  .personal-status { grid-column: 3; grid-row: 1; }
+  .personal-due { grid-column: 2 / 4; grid-row: 2; margin-left: 0; }
+  .personal-row .admin-actions { grid-column: 1 / 4; grid-row: 3; width: auto; justify-content: flex-end; }
+  .personal-row .admin-actions button { flex: none; padding: 4px 10px; font-size: 12px; }
+  .personal-row .status-dot { width: 16px; height: 16px; }
 }
 
 /* 键盘焦点与长文本保护 */

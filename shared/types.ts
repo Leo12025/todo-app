@@ -307,6 +307,7 @@ export interface HomeTask {
   dueDate: string | null;
   projectId: string;
   projectName: string;
+  source?: 'project' | 'personal';
 }
 export interface HomeNotice {
   id: string;

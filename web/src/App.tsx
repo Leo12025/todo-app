@@ -512,6 +512,7 @@ export default function App() {
       {nav === 'home' && <HomePage
         name={me.name}
         onOpenTask={openTaskById}
+        onOpenPersonal={() => navigate('personal')}
         onNavigate={navigate}
         onNewTask={() => setShowNewTask(true)}
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
