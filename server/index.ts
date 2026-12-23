@@ -116,6 +116,10 @@ if (isProd) {
     console.error('[server] 未找到 dist/web/index.html，请先执行 npm run build');
     process.exit(1);
   }
+  // 开发专用路径在生产模式一律 404，避免 SPA 回退返回 200 造成误解
+  for (const prefix of ['/@fs', '/@vite', '/@id']) {
+    app.use(prefix, (_req, res) => res.status(404).end());
+  }
   app.use(express.static(webDir));
   app.get('*', (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
 } else if (SEPARATE_DEV) {
@@ -123,10 +127,29 @@ if (isProd) {
   console.log(`[server] API-only mode, web dev server expected at http://localhost:${WEB_PORT}`);
 } else {
   const { createServer } = await import('vite');
+  // 开发服务只允许本机回环访问：防止经反代暴露 /@fs/ 本地路径、源码与 HMR 端口
+  const isLoopbackHost = (raw?: string) => {
+    if (!raw) return true;
+    const host = raw.trim().toLowerCase();
+    const hostname = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.split(':')[0];
+    return ['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1'].includes(hostname);
+  };
+  app.use((req, res, next) => {
+    if (isLoopbackHost(req.headers.host)) return next();
+    res.status(403).type('text/plain; charset=utf-8')
+      .send('开发服务仅允许本机访问（防止暴露本地路径与源码）。公网部署请使用 npm run build && npm start 启动生产模式。');
+  });
+  if (ALLOWED_HOSTS !== true && ALLOWED_HOSTS.length) {
+    console.warn('[server] 开发模式仅允许本机访问，ALLOWED_HOSTS 不会放行公网开发请求；公网部署请用生产模式');
+  }
   const vite = await createServer({
     root: path.join(ROOT, 'web'),
-    // middlewareMode 同样会经过 Vite 的 Host 校验，白名单必须与 vite.config.ts 一致
-    server: { middlewareMode: true, hmr: { port: HMR_PORT }, allowedHosts: ALLOWED_HOSTS },
+    server: {
+      middlewareMode: true,
+      hmr: { port: HMR_PORT, host: '127.0.0.1' },
+      allowedHosts: ALLOWED_HOSTS,
+      fs: { strict: true, allow: [ROOT] },
+    },
     appType: 'spa',
   });
   app.use(vite.middlewares);
