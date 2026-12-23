@@ -432,12 +432,22 @@ export default function App() {
     setConfig(saved);
   };
 
-  const createTask = async (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => {
-    const pid = projectIdRef.current || projectId;
+  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => {
+    const { projectId: pid, ...rest } = input;
     try {
-      const task = await api.post<Task>('/tasks', { projectId: pid, ...input });
-      await loadTasks(pid);
-      setSelectedId(task.id);
+      const task = await api.post<Task>('/tasks', { projectId: pid, ...rest });
+      if (pid === projectIdRef.current) await loadTasks(pid);
+      if (nav === 'tasks') setSelectedId(task.id);
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '创建失败');
+      return false;
+    }
+  };
+
+  const createPersonalTask = async (input: { title: string; description?: string; dueDate?: string | null }) => {
+    try {
+      await api.post('/personal/tasks', input);
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : '创建失败');
@@ -494,7 +504,7 @@ export default function App() {
         name={me.name}
         onOpenTask={openTaskById}
         onNavigate={navigate}
-        onNewTask={() => { if (projectId) void openProjectTasks(projectId).then(() => setShowNewTask(true)); else navigate('tasks'); }}
+        onNewTask={() => setShowNewTask(true)}
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
       />}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
@@ -799,7 +809,10 @@ export default function App() {
       {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
-      {showNewTask && <NewTaskDialog users={users} sets={taskSets} onCreate={createTask} onClose={() => setShowNewTask(false)} />}
+      {showNewTask && <NewTaskDialog users={users} projects={projects} sets={taskSets}
+        defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
+        onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
+        onClose={() => setShowNewTask(false)} />}
       {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
         <div className="modal" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head"><h3>AI 任务拆分建议</h3><button onClick={() => setAiSuggestions(null)}>×</button></div>

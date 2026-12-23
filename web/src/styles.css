@@ -328,6 +328,19 @@ button { cursor: pointer; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border); position: sticky; bottom: 0; background: #fff; z-index: 2; }
 .modal-foot button { border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 8px 18px; }
 .modal-foot button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+/* 弹窗内表单字段（仅作用于 .modal-body 直接子元素，不影响 .admin-form 内的字段） */
+.modal-body > .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 13px; color: var(--text); }
+.modal-body > .field > span:first-child { color: var(--muted); font-weight: 500; }
+.modal-body > .field input:not([type=checkbox]):not([type=color]),
+.modal-body > .field select, .modal-body > .field textarea {
+  width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
+  font: inherit; font-size: 14px; background: #fff; color: var(--text);
+}
+.modal-body > .field input:disabled, .modal-body > .field select:disabled { background: #F1F5F9; color: var(--muted); }
+.modal-body > .field textarea { min-height: 76px; resize: vertical; }
+.modal-body > .field small { color: var(--muted); font-size: 12px; }
+.modal-target { margin-bottom: 16px; }
+.modal-target button { padding: 7px 16px; font-size: 13px; }
 .tool-group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
 .tool-group strong { font-size: 13px; }
 .tool-group button, .tool-group input, .tool-group textarea { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: #fff; }
@@ -748,6 +761,7 @@ button.danger:hover { background: #FEE2E2; }
 
   .modal-backdrop { padding: 0; }
   .modal { width: 100%; max-height: 100%; height: 100%; border-radius: 0; }
+  .modal-body > .field input, .modal-body > .field select, .modal-body > .field textarea { font-size: 16px; }
   .search-backdrop { padding: 0; }
   .search-modal { width: 100%; height: auto; max-height: 88vh; margin-top: 8vh; border-radius: 12px; }
   .annotator-body { min-height: 0; }

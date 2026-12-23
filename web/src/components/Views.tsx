@@ -181,44 +181,86 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
   );
 }
 
-// 新建任务弹窗：替代 window.prompt，可同时指定负责人、分组与截止日期
-export function NewTaskDialog({ users, sets, onCreate, onClose }: {
-  users: User[]; sets: TaskSet[];
-  onCreate: (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => Promise<boolean | void>;
+// 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
+export function NewTaskDialog({ users, projects, sets, defaultProjectId, defaultTarget = 'project',
+  onCreatePersonal, onCreateProject, onClose }: {
+  users: User[]; projects: Project[]; sets: TaskSet[];
+  defaultProjectId?: string; defaultTarget?: 'personal' | 'project';
+  onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
+  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => Promise<boolean | void>;
   onClose: () => void;
 }) {
+  const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
   const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
   const [assigneeId, setAssigneeId] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
   const [taskSetId, setTaskSetId] = useState('');
+  const [projectSets, setProjectSets] = useState<TaskSet[]>(sets);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (target !== 'project' || !projectId || projectId === defaultProjectId) {
+      if (projectId === defaultProjectId) setProjectSets(sets);
+      return;
+    }
+    let alive = true;
+    setTaskSetId('');
+    api.get<TaskSet[]>(`/projects/${projectId}/tasksets`)
+      .then((list) => { if (alive) setProjectSets(list); })
+      .catch(() => { if (alive) setProjectSets([]); });
+    return () => { alive = false; };
+  }, [target, projectId, defaultProjectId, sets]);
+
   const submit = async () => {
     if (!title.trim() || busy) return;
-    setBusy(true);
+    setBusy(true); setError('');
     try {
-      const ok = await onCreate({
-        title: title.trim(), assigneeId: assigneeId || undefined,
-        dueDate: dueDate || undefined, taskSetId: taskSetId || null,
-      });
+      const ok = target === 'personal'
+        ? await onCreatePersonal?.({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null })
+        : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null });
       if (ok !== false) onClose();
-    } finally { setBusy(false); }
+    } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
+    finally { setBusy(false); }
   };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="新建任务" style={{ width: 'min(420px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="新建任务" style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3>新建任务</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
+          <div className="segmented modal-target">
+            <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => setTarget('personal')}>个人空间</button>
+            <button type="button" className={target === 'project' ? 'on' : ''} onClick={() => setTarget('project')}>项目任务</button>
+          </div>
           <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：评审首页视觉稿"
             onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
-          <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>
-            <option value="">未分组</option>{sets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select></label>
-          <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
-            <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-          </select></label>
-          <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
+          {target === 'personal' ? (
+            <>
+              <label className="field"><span>备注（选填）</span><textarea value={description} placeholder="补充想法或背景"
+                onChange={(e) => setDescription(e.target.value)} /></label>
+              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
+              <div className="rec-notice">个人空间任务仅自己可见，不占用项目编号，也不进入项目统计与合集。</div>
+            </>
+          ) : (
+            <>
+              <label className="field"><span>所属项目</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select></label>
+              <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>
+                <option value="">未分组</option>{projectSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select></label>
+              <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
+                <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select></label>
+              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
+            </>
+          )}
+          {error && <div className="inline-error">{error}</div>}
         </div>
-        <div className="modal-foot"><button onClick={onClose}>取消</button><button className="primary" disabled={!title.trim() || busy} onClick={submit}>{busy ? '创建中…' : '创建任务'}</button></div>
+        <div className="modal-foot"><button onClick={onClose}>取消</button><button className="primary" disabled={!title.trim() || busy || (target === 'project' && !projectId)} onClick={submit}>{busy ? '创建中…' : '创建任务'}</button></div>
       </div>
     </div>
   );
