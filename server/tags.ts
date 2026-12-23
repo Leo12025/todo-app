@@ -1,4 +1,5 @@
 import { db } from './db.js';
+import { getConfig } from './config.js';
 import type { Tag } from '@shared/types';
 
 const now = () => new Date().toISOString();
@@ -191,4 +192,61 @@ export function tagFilterSql(tagIds: string[], alias = 't'): { sql: string; para
     clauses.push(`EXISTS (SELECT 1 FROM task_tags ${tt} WHERE ${tt}.task_id=${alias}.id AND ${tt}.tag_id IN (${ids.map(() => '?').join(',')}))`);
   }
   return { sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '', params: rows.map((r) => r.id) };
+}
+
+/** 标题关键词 → 标签名的同义词映射（补充标签名之外的常见表述） */
+const TAG_SYNONYMS: Record<string, string[]> = {
+  'Bug修复': ['修复', 'bug', '报错', '故障', '缺陷', '异常', '定位问题'],
+  '前端': ['页面', '界面', '样式', 'ui', '组件', '弹窗', '按钮', 'css', 'react', '布局'],
+  '后端': ['接口', 'api', '服务', '数据库', 'sql', '服务端', '缓存', '逻辑'],
+  '测试': ['测试', '验收', '回归', '用例', '冒烟', '联调'],
+  '设计': ['设计', '视觉稿', '原型', '交互', '效果图'],
+  '需求': ['需求', '方案', '立项', '规格'],
+  '文档': ['文档', '说明', '手册', '记录', '纪要'],
+  '运维': ['部署', '发布', '上线', '监控', '备份', '服务器', '域名', '迁移'],
+  '代码评审': ['评审', 'cr', 'code review', 'review'],
+  '采购': ['采购', '购买', '报价', '供应商', '询价'],
+  '宣传': ['宣传', '推广', '海报', '推文', '文案'],
+  '沟通': ['沟通', '对齐', '会议', '对接', '协调'],
+  '复盘': ['复盘', '总结', '回顾'],
+  '紧急': ['紧急', '加急', '马上', '立刻', 'asap', '急'],
+  '阻塞': ['阻塞', '卡住', '卡点', '无法推进'],
+  '等待外部': ['等待', '外部', '甲方', '客户确认'],
+  '延期风险': ['延期', '风险', '来不及'],
+  '技术难点': ['难点', '攻关', '调研'],
+  '产品开发': ['产品', '开发', '功能'],
+  '活动组织': ['活动', '组织', '报名', '签到'],
+  '赛事备战': ['比赛', '赛事', '备战', '训练'],
+  '客户交付': ['客户', '交付', '验收'],
+  '个人事务': ['个人', '自己', '私人'],
+};
+
+/** 根据标题/描述与系统自动规则推荐合适标签；按相关度排序，最多 limit 个 */
+export function recommendTags(title: string, description = '', limit = 6): Tag[] {
+  const titleLower = title.toLowerCase();
+  const text = `${title} ${description}`.toLowerCase();
+  const config = getConfig();
+  const rules = config.task.tags.enabled ? config.task.tags.rules.filter((r) => r.enabled) : [];
+  const rows = db.prepare(`SELECT tg.id, tg.group_id, g.name AS group_name, g.code AS group_code,
+      tg.name, tg.code, tg.color, tg.sort_order, tg.is_system, tg.owner_id, tg.created_at, tg.updated_at,
+      g.sort_order AS group_sort
+    FROM tags tg JOIN tag_groups g ON g.id=tg.group_id
+    ORDER BY g.sort_order, tg.sort_order, tg.name`).all() as (Record<string, unknown> & { group_sort: number })[];
+  const scored = rows.map((r) => {
+    const tag = mapTag(r);
+    const name = tag.name.toLowerCase();
+    let score = 0;
+    if (name.length >= 2 && titleLower.includes(name)) score += 12;
+    else if (name.length >= 2 && text.includes(name)) score += 4;
+    for (const kw of TAG_SYNONYMS[tag.name] ?? []) {
+      if (titleLower.includes(kw)) score += 8;
+      else if (text.includes(kw)) score += 3;
+    }
+    if (rules.some((rule) => (rule.value === tag.name || rule.value === tag.id)
+      && rule.keyword.some((k) => text.includes(k.toLowerCase())))) score += 10;
+    return { tag, score, groupSort: r.group_sort };
+  });
+  return scored.filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.groupSort - b.groupSort || a.tag.sortOrder - b.tag.sortOrder)
+    .slice(0, limit).map((x) => x.tag);
 }

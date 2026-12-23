@@ -439,7 +439,7 @@ export default function App() {
     setConfig(saved);
   };
 
-  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => {
+  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => {
     const { projectId: pid, ...rest } = input;
     try {
       const task = await api.post<Task>('/tasks', { projectId: pid, ...rest });
@@ -825,6 +825,7 @@ export default function App() {
           await reloadBase().catch(() => {});
         }} />}
       {showNewTask && <NewTaskDialog users={users} projects={projects} sets={taskSets}
+        tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
         defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
         onClose={() => setShowNewTask(false)} />}

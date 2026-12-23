@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { Project, Task, TaskSet, TaskStatus, User, AppConfig } from '@shared/types';
+import type { Project, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig } from '@shared/types';
 import { api } from '../api';
+import { TagPicker } from './TagPicker';
 
 export function Avatar({ name, small }: { name?: string; small?: boolean }) {
   return <div className={`avatar${small ? ' sm' : ''}`}>{name?.slice(0, 1) ?? '?'}</div>;
@@ -182,12 +183,13 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 }
 
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
-export function NewTaskDialog({ users, projects, sets, defaultProjectId, defaultTarget = 'project',
-  onCreatePersonal, onCreateProject, onClose }: {
-  users: User[]; projects: Project[]; sets: TaskSet[];
+export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
+  defaultProjectId, defaultTarget = 'project', onCreatePersonal, onCreateProject, onClose }: {
+  users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
+  onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
   defaultProjectId?: string; defaultTarget?: 'personal' | 'project';
   onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
-  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => Promise<boolean | void>;
+  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
   onClose: () => void;
 }) {
   const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
@@ -197,6 +199,9 @@ export function NewTaskDialog({ users, projects, sets, defaultProjectId, default
   const [dueDate, setDueDate] = useState('');
   const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
   const [taskSetId, setTaskSetId] = useState('');
+  const [tagIds, setTagIds] = useState<string[]>([]);
+  const [showTagPicker, setShowTagPicker] = useState(false);
+  const [recommendations, setRecommendations] = useState<Tag[]>([]);
   const [projectSets, setProjectSets] = useState<TaskSet[]>(sets);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -214,6 +219,18 @@ export function NewTaskDialog({ users, projects, sets, defaultProjectId, default
     return () => { alive = false; };
   }, [target, projectId, defaultProjectId, sets]);
 
+  // 根据标题实时推荐标签（防抖 250ms），已选标签不再重复推荐
+  useEffect(() => {
+    if (target !== 'project' || title.trim().length < 2) { setRecommendations([]); return; }
+    let alive = true;
+    const timer = setTimeout(() => {
+      api.get<Tag[]>(`/tags/recommend?title=${encodeURIComponent(title.trim())}`)
+        .then((list) => { if (alive) setRecommendations(list.filter((t) => !tagIds.includes(t.id))); })
+        .catch(() => { if (alive) setRecommendations([]); });
+    }, 250);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [title, target, tagIds]);
+
   const submit = async () => {
     if (!title.trim() || busy) return;
     setBusy(true); setError('');
@@ -221,7 +238,7 @@ export function NewTaskDialog({ users, projects, sets, defaultProjectId, default
       const ok = target === 'personal'
         ? await onCreatePersonal?.({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null })
         : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
-          dueDate: dueDate || undefined, taskSetId: taskSetId || null });
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds });
       if (ok !== false) onClose();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
     finally { setBusy(false); }
@@ -256,6 +273,30 @@ export function NewTaskDialog({ users, projects, sets, defaultProjectId, default
                 <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
               </select></label>
               <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
+              <div className="tool-group">
+                <strong>标签</strong>
+                {tagIds.length > 0 && <div className="tag-options" style={{ margin: '6px 0' }}>
+                  {tagIds.map((id) => {
+                    const t = tags.find((x) => x.id === id);
+                    return t ? <button key={id} type="button" className="tag-option on" onClick={() => setTagIds((xs) => xs.filter((x) => x !== id))}>
+                      <i className="tag-dot" style={{ background: t.color ?? tagGroups.find((g) => g.id === t.groupId)?.color ?? '#2563EB' }} />
+                      {t.name} ×</button> : null;
+                  })}
+                </div>}
+                {recommendations.length > 0 && <div className="recommended-tags">
+                  <small>根据标题自动推荐，点击添加：</small>
+                  <div className="tag-options">
+                    {recommendations.map((t) => <button key={t.id} type="button" className="tag-option"
+                      title={`${t.groupName} / ${t.name}`} onClick={() => {
+                        setTagIds((xs) => [...xs, t.id]);
+                        setRecommendations((rs) => rs.filter((r) => r.id !== t.id));
+                      }}>+ {t.name}</button>)}
+                  </div>
+                </div>}
+                <button type="button" onClick={() => setShowTagPicker((v) => !v)}>{showTagPicker ? '收起标签选择' : '选择标签'}</button>
+                {showTagPicker && <TagPicker groups={tagGroups} tags={tags} selectedIds={tagIds}
+                  onChange={setTagIds} onQuickCreate={onQuickCreateTag} />}
+              </div>
             </>
           )}
           {error && <div className="inline-error">{error}</div>}

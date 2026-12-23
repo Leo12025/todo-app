@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
-import { getTaskTags, setTaskTags } from '../tags.js';
+import { getTaskTags, setTaskTags, recommendTags } from '../tags.js';
 import { guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite, projectRow, VISIBILITIES } from '../visibility.js';
 import type { ApiResponse, ProjectVisibility } from '@shared/types';
 
@@ -85,6 +85,14 @@ function mapTag(r: Record<string, unknown>) {
 const TAG_SELECT = `SELECT tg.*, g.name AS group_name, g.code AS group_code,
   (SELECT COUNT(*) FROM task_tags tt WHERE tt.tag_id=tg.id) AS task_count
   FROM tags tg JOIN tag_groups g ON g.id=tg.group_id`;
+
+// 根据标题/描述自动推荐标签，供新建任务弹窗点击选用
+tagRoutes.get('/tags/recommend', (req, res) => {
+  const title = String(req.query.title ?? '').slice(0, 200);
+  const description = String(req.query.description ?? '').slice(0, 1000);
+  const limit = Math.max(1, Math.min(10, Number(req.query.limit) || 6));
+  res.json(ok(recommendTags(title, description, limit)));
+});
 
 tagRoutes.get('/tags', (req, res) => {
   const groupId = req.query.groupId as string | undefined;

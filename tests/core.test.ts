@@ -7,6 +7,7 @@ import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, i
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
 import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '../server/passwordCode.ts';
+import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { db } from '../server/db.ts';
 
 test('业务时区自然日与去重起点一致', () => {
@@ -183,4 +184,16 @@ test('企微验证码改密：哈希存储、一次性校验与限流', async ()
 
   db.prepare('DELETE FROM password_reset_codes WHERE user_id=?').run('u-code');
   db.prepare('DELETE FROM users WHERE id=?').run('u-code');
+});
+
+test('创建任务按标题自动推荐标签', () => {
+  seedTagSystem();
+  assert.equal(recommendTags('').length, 0);
+  const bug = recommendTags('修复首页弹窗样式 Bug').map((t) => t.name);
+  assert.ok(bug.includes('Bug修复'));
+  assert.ok(bug.includes('前端'));
+  const ops = recommendTags('部署上线并备份数据库', '', 6).map((t) => t.name);
+  assert.ok(ops.includes('运维'));
+  assert.ok(recommendTags('完成季度复盘总结').map((t) => t.name).includes('复盘'));
+  assert.ok(recommendTags('某不相关标题xyz123').length <= 6);
 });
