@@ -105,7 +105,8 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 任务模板 | ✅ | 创建模板，一键批量生成任务（编号事务自增） |
 | 归档与恢复 | ✅ | 批量归档，归档区查看与恢复 |
 | 企业微信通知 | ✅ | 企微应用消息推送（发给所有已绑定成员）+ 群机器人 Webhook；到期提醒、每日 09:00 摘要、02:00 备份、同步日志；设置页提供「测试应用推送」 |
-| 企微 API 接收回调 | ✅ | 企微应用「接收消息 → API 接收」：回调 URL `${PUBLIC_BASE_URL}/api/wecom/callback`（挂载在 `/api` 鉴权之前），GET 验签解密返回 `echostr`，POST 验签 + 5 分钟时间戳校验 + AES-256-CBC 解密，处理订阅/退订与文本消息（加密回复），同步通讯录并写 `wecom_sync_logs`；Token/EncodingAESKey 在设置页配置并脱敏 |
+| 企微工作台自定义展示 | ✅ | 按企微「工作台自定义展示 → 关键数据型（keydata）」规范，为已绑定成员同步个人待办统计（最多 4 项，按可见性隔离，点击跳回本系统对应页面）；设置页配置指标项与模板，每 10 分钟同步一次，遵守单用户 10 次/分钟限额；支持管理接口设置/查询/恢复普通展示 |
+| 企微 API 接收回调 | ✅ | 企微应用「接收消息 → API 接收」：回调 URL `${PUBLIC_BASE_URL}/api/wecom/callback`（挂载在 `/api` 鉴权之前），GET 验签解密返回 `echostr`，POST 验签 + 5 分钟时间戳校验 + AES-256-CBC 解密，处理订阅/退订、文本消息（加密回复）与 `switch_workbench_mode` 开关事件（自动启停工作台同步），同步通讯录并写 `wecom_sync_logs`；Token/EncodingAESKey 在设置页配置并脱敏 |
 | 企业微信扫码登录 | ✅ | 已绑定身份扫码直达首页；未绑定跳 `/bind` 用内部账号密码绑定后登录；已登录用户可在顶栏「个人设置」发起绑定（state 关联当前用户，回调免密直接绑定）或解绑；真实凭据可选，缺省为演示扫码 |
 | 企微通讯录同步 | ✅ 框架 | 设置页提供入口；演示模式用本地用户模拟通讯录；订阅/退订事件亦会同步联系人 |
 | 统计看板 | ✅ | 任务总数/完成率/逾期率、状态环形图、近 7 天趋势、成员工作量；支持按项目过滤 |
@@ -175,7 +176,8 @@ server/config.ts      配置缓存、深合并、字段校验
 server/taskRules.ts   任务依赖公共校验（生效值、同项目可见性与循环检测）
 server/validation.ts  任务字段统一校验（枚举/日期/长度/负责人/数组）
 server/wecomCrypto.ts 企微 API 接收消息签名与 AES 加解密
-server/wecomApi.ts    企微 access_token 缓存、应用消息推送与通讯录查询
+server/wecomApi.ts    企微 access_token 缓存、应用消息推送、工作台模板/数据与通讯录查询
+server/wecomWorkbench.ts 企微工作台关键数据计算、模板设置与按用户同步
 server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai + collections + personal）
 server/routes/home.ts 工作台聚合接口 GET /api/home
 server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖与筛选 SQL
@@ -283,6 +285,7 @@ npm run dev
 剩余项均需外部条件或属于长期增强，不阻塞日常使用：
 
 - 企微真实凭据上线核对：在设置页填入 CorpID/AgentID/Secret（以及「接收消息 → API 接收」的 Token/EncodingAESKey），配置 `PUBLIC_BASE_URL` 为公网域名并与企微后台可信域名一致，将服务器出口公网 IP 加入「企业可信 IP」（errcode 60020）；若 OAuth 仍失败按 `[wecom] getuserinfo failed` 日志排查
+- 企微工作台自定义展示：企微后台「应用管理 → 应用 → 工作台自定义展示」启用，系统设置页配置关键数据项并点「设置模板并同步」（`set_workbench_template` + `set_workbench_data`）；应用主页设为 `https://todo.matu-niuniu.com` 并配置可信域名，点击关键数据即可跳回本系统。企微服务端无「创建待办」接口（仅 JS-SDK `ww.createTodo` 前端调起），因此本系统以关键数据型展示待办数量为主
 - 移动端拍照上传（手机/平板两套 UI 与底部导航已可用，拍照需真机调试）
 - 字段级权限（敏感任务可见范围，当前项目成员可见即可）
 - CI / 部署编排与备份恢复演练（当前提供 `npm run typecheck && npm test && npm run build` 与 `/api/health` 探针；异地备份与自动化流水线需按部署环境补齐）

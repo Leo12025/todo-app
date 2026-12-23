@@ -21,6 +21,8 @@ export function saveConfig(next: AppConfig) {
 
 const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai', 'home']);
 
+export const WORKBENCH_METRICS = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread'] as const;
+
 export const HOME_MODULES: readonly HomeModule[] = ['metrics', 'attention', 'notices', 'projectLoad', 'recent'];
 export const HOME_METRICS: readonly HomeMetric[] = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread', 'completionRate'];
 export const DEFAULT_HOME_LAYOUT: HomeLayout = {
@@ -160,6 +162,17 @@ export function validateConfig(c: AppConfig): string | null {
   const aesKey = c.notification?.wecomCallbackAesKey;
   if (aesKey && aesKey !== '******' && !isValidAesKey(aesKey)) {
     return '企微回调 EncodingAESKey 应为 43 位 Base64 字符（解码后 32 字节）';
+  }
+  const wbItems = c.notification?.wecomWorkbenchItems;
+  if (wbItems !== undefined) {
+    if (!Array.isArray(wbItems) || wbItems.length > 4) return '企微工作台关键数据最多配置 4 项';
+    const metrics = new Set<string>();
+    for (const item of wbItems) {
+      if (!item || typeof item.key !== 'string' || !item.key.trim() || item.key.length > 64) return '企微工作台指标名称须为 1–64 个字符';
+      if (!WORKBENCH_METRICS.includes(item.metric as never)) return '企微工作台指标类型无效';
+      if (metrics.has(item.metric)) return '企微工作台指标类型不能重复';
+      metrics.add(item.metric);
+    }
   }
   const webhook = c.notification?.groupRobotWebhook;
   if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {

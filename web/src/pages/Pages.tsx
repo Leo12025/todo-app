@@ -188,6 +188,16 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
       setWecomInfo(`已同步 ${r.synced} 位成员 · ${r.note}`);
     } catch (e) { setWecomInfo(e instanceof Error ? e.message : '同步失败'); }
   };
+  const [workbenchInfo, setWorkbenchInfo] = useState('');
+  const workbenchOp = async (action: string) => {
+    if (action === 'normal' && !window.confirm('恢复普通展示模式？企微工作台应用将不再显示关键数据卡片。')) return;
+    setWorkbenchInfo('处理中…');
+    try {
+      const r = await api.post<Record<string, unknown>>(`/wecom/workbench${action}`, {});
+      setWorkbenchInfo(action === '/sync' ? `已同步 ${(r as { ok: number }).ok} / ${(r as { total: number }).total} 位成员` : '操作成功');
+      if (action === '/normal') set(['notification', 'wecomWorkbenchEnabled'], false);
+    } catch (e) { setWorkbenchInfo(e instanceof Error ? e.message : '操作失败'); }
+  };
   const testPush = async () => {
     try {
       const r = await api.post<{ toUser: string }>('/wecom/test-push', {});
@@ -239,6 +249,38 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <div className="field row"><span style={{ width: 140 }}>回调 URL</span><code>{window.location.origin}/api/wecom/callback</code><button onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/wecom/callback`)}>复制</button></div>
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
         <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button><button onClick={testPush}>测试应用推送</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
+      </Card>
+      <Card title="企微工作台自定义展示（关键数据型）">
+        <div className="rec-notice">需先在企微管理后台「应用管理 → 该应用 → 工作台自定义展示」启用，并点击「设置模板」；之后每 10 分钟自动同步每个已绑定成员的关键数据。回调地址 <code>{window.location.origin}/api/wecom/callback</code> 会接收开关事件自动启停同步。</div>
+        <label className="field"><span>启用同步</span><input type="checkbox" checked={!!draft.notification.wecomWorkbenchEnabled} onChange={(e) => set(['notification', 'wecomWorkbenchEnabled'], e.target.checked)} /></label>
+        <label className="field"><span>关键数据项（最多 4 项）</span><span className="admin-members">
+          {(['mine', 'overdue', 'dueSoon', 'doneToday', 'unread'] as const).map((metric) => {
+            const items = draft.notification.wecomWorkbenchItems ?? [];
+            const idx = items.findIndex((x) => x.metric === metric);
+            const defaultKey = ({ mine: '我的待办', overdue: '已逾期', dueSoon: '3 天内到期', doneToday: '今日完成', unread: '未读提醒' } as const)[metric];
+            return <span key={metric} className="layout-option">
+              <input type="checkbox" checked={idx >= 0} onChange={(e) => {
+                const next = e.target.checked
+                  ? [...items.slice(0, 3), { key: defaultKey, metric }]
+                  : items.filter((x) => x.metric !== metric);
+                set(['notification', 'wecomWorkbenchItems'], next);
+              }} />
+              <input style={{ width: 96 }} value={idx >= 0 ? items[idx].key : defaultKey} disabled={idx < 0}
+                onChange={(e) => {
+                  const next = items.map((x, i) => i === idx ? { ...x, key: e.target.value } : x);
+                  set(['notification', 'wecomWorkbenchItems'], next);
+                }} />
+              <small>{defaultKey}</small>
+            </span>;
+          })}
+        </span></label>
+        <div className="field row"><span style={{ width: 140 }}>同步操作</span>
+          <button onClick={() => workbenchOp('/template')}>设置模板并同步</button>
+          <button onClick={() => workbenchOp('/sync')}>立即同步数据</button>
+          <button onClick={() => workbenchOp('/normal')}>恢复普通展示</button>
+          {workbenchInfo && <small className="wecom-tip">{workbenchInfo}</small>}
+        </div>
+        <small className="hint" style={{ marginLeft: 140 }}>先保存配置再设置模板；只有已绑定企微且任务数据可见的成员会收到个人数据，单用户限 10 次/分钟。</small>
       </Card>
       <Card title="工作台默认布局（全员初始）">
         <div className="rec-notice">仅影响尚未自定义工作台的成员；成员可在工作台「自定义显示」中覆盖为自己的布局。</div>

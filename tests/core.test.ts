@@ -5,6 +5,8 @@ import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey,
   DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
+import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
+import { db } from '../server/db.ts';
 
 test('业务时区自然日与去重起点一致', () => {
   const today = businessToday();
@@ -117,4 +119,37 @@ test('企微 API 接收消息加解密与签名校验', () => {
   assert.equal(verifyWecomSignature('token', '1700000000', 'nonce', encrypted, sig), true);
   assert.equal(verifyWecomSignature('token', '1700000000', 'nonce', encrypted, '0'.repeat(40)), false);
   assert.equal(verifyWecomSignature('token', '9999999999', 'nonce', encrypted, sig), false);
+});
+
+test('企微工作台关键数据配置校验与按用户可见性统计', () => {
+  const cfg = getConfig();
+  assert.equal(validateConfig(cfg), null);
+  assert.equal(computeWorkbenchKeydata({ id: 'u-admin', name: '管理员', role: 'admin' }).items.length, 4);
+
+  const bad = structuredClone(cfg);
+  bad.notification.wecomWorkbenchItems = [
+    { key: 'A', metric: 'mine' }, { key: 'B', metric: 'mine' },
+  ];
+  assert.ok(validateConfig(bad));
+  bad.notification.wecomWorkbenchItems = Array.from({ length: 5 }, (_, i) => ({ key: `K${i}`, metric: 'mine' as const }));
+  assert.ok(validateConfig(bad));
+
+  // 插入一条属于管理员的未完成任务，验证关键数据型计数与可见性隔离
+  const ts = new Date().toISOString();
+  db.prepare('DELETE FROM tasks WHERE id=?').run('t-wb');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-wb');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-wb');
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run('u-wb', '工作台成员', 'wb', 'member', null, '[]', ts);
+  db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('p-wb', '私密项目', 'WB', 1, 'u-admin', '["u-admin"]', 'private', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-wb', 'WB-1', 'p-wb', '管理员的任务', 'TODO', 'u-admin', 0, 'u-admin', ts, ts);
+  const asAdmin = computeWorkbenchKeydata({ id: 'u-admin', name: '管理员', role: 'admin' });
+  const asMember = computeWorkbenchKeydata({ id: 'u-wb', name: '工作台成员', role: 'member' });
+  assert.equal(asAdmin.items[0].data, '1');
+  assert.equal(asMember.items[0].data, '0');
+  db.prepare('DELETE FROM tasks WHERE id=?').run('t-wb');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-wb');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-wb');
 });

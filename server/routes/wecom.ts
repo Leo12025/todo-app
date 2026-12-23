@@ -1,10 +1,11 @@
 import express, { Router, type Request, type Response } from 'express';
 import { db } from '../db.js';
-import { getConfig } from '../config.js';
+import { getConfig, saveConfig } from '../config.js';
 import { PUBLIC_BASE_URL } from '../env.js';
-import { requireAuth, requireAdmin } from '../auth.js';
+import { requireAuth, requireAdmin, actor as currentActor } from '../auth.js';
 import { decryptWecomMessage, encryptWecomMessage, verifyWecomSignature, wecomSignature } from '../wecomCrypto.js';
-import { getWeComUserName, sendWeComAppMessage } from '../wecomApi.js';
+import { getWeComUserName, sendWeComAppMessage, getWorkbenchTemplate, setWorkbenchTemplate } from '../wecomApi.js';
+import { applyWorkbenchTemplate, handleWorkbenchModeSwitch, syncWorkbenchAll } from '../wecomWorkbench.js';
 import type { ApiResponse } from '@shared/types';
 
 // 企微「设置 API 接收」回调：必须挂载在 /api requireAuth 之前，供企微服务器无 Cookie 访问
@@ -86,6 +87,12 @@ wecomRoutes.post('/callback', express.text({ type: ['text/xml', 'application/xml
   const targetId = from || msgType || event || 'callback';
 
   try {
+    if (event === 'switch_workbench_mode') {
+      const mode = Number(xmlField(plain, 'Mode')) === 1 ? 1 : 0;
+      logCallback('SUCCESS', undefined, `switch_workbench_mode:${mode}`);
+      await handleWorkbenchModeSwitch(mode);
+      return res.type('text/plain').send('success');
+    }
     if (event === 'subscribe' || event === 'unsubscribe') {
       // 仅同步通讯录状态，不改动已有绑定关系
       if (from) {
@@ -119,6 +126,46 @@ wecomRoutes.post('/callback', express.text({ type: ['text/xml', 'application/xml
     logCallback('FAILED', e instanceof Error ? e.message : 'handle failed', targetId);
     res.status(500).type('text/plain').send('error');
   }
+});
+
+// ---------- 企微工作台自定义展示（关键数据型） ----------
+wecomRoutes.get('/workbench', requireAuth, requireAdmin, async (_req, res) => {
+  const config = getConfig();
+  const template = await getWorkbenchTemplate(config);
+  const bound = (db.prepare(`SELECT COUNT(*) AS n FROM users WHERE wecom_user_id IS NOT NULL AND wecom_user_id<>''`).get() as { n: number }).n;
+  res.json(ok({
+    enabled: !!config.notification.wecomWorkbenchEnabled,
+    items: config.notification.wecomWorkbenchItems ?? [],
+    boundUsers: bound,
+    callbackUrl: `${PUBLIC_BASE_URL}/api/wecom/callback`,
+    template: template.ok ? template : null,
+  }));
+});
+
+wecomRoutes.post('/workbench/template', requireAuth, requireAdmin, async (req, res) => {
+  const config = getConfig();
+  const replace = !!(req.body as { replace_user_data?: boolean })?.replace_user_data;
+  const tpl = await applyWorkbenchTemplate(config, replace);
+  if (!tpl.ok) return res.status(400).json(fail(`企微设置模板失败：${tpl.errmsg || `errcode ${tpl.errcode ?? '未知'}`}`, 400));
+  const sync = config.notification.wecomWorkbenchEnabled ? await syncWorkbenchAll(config, true) : { total: 0, ok: 0, failed: 0, skipped: 0 };
+  res.json(ok({ template: tpl, sync }, '工作台模板已设置'));
+});
+
+wecomRoutes.post('/workbench/normal', requireAuth, requireAdmin, async (_req, res) => {
+  const config = getConfig();
+  const result = await setWorkbenchTemplate(config, { type: 'normal' });
+  if (!result.ok) return res.status(400).json(fail(`企微切换普通展示失败：${result.errmsg || `errcode ${result.errcode ?? '未知'}`}`, 400));
+  config.notification.wecomWorkbenchEnabled = false;
+  config.updatedAt = now(); config.updatedBy = currentActor(_req);
+  saveConfig(config);
+  res.json(ok({ ok: true }, '已恢复普通展示模式'));
+});
+
+wecomRoutes.post('/workbench/sync', requireAuth, requireAdmin, async (_req, res) => {
+  const config = getConfig();
+  if (!config.notification.wecomWorkbenchEnabled) return res.status(400).json(fail('企微工作台自定义展示未启用', 400));
+  const result = await syncWorkbenchAll(config, true);
+  res.json(ok(result, '工作台数据已同步'));
 });
 
 // 管理员主动测试企微应用推送，便于验证 CorpID/Secret/AgentID 与成员绑定

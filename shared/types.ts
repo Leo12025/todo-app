@@ -249,6 +249,9 @@ export interface ProjectRecord {
   generatedAt: string;
 }
 
+export type WecomWorkbenchMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread';
+export interface WecomWorkbenchItem { key: string; metric: WecomWorkbenchMetric; }
+
 export interface AppConfig {
   id: 'default';
   ai?: AiConfig;
@@ -271,6 +274,8 @@ export interface AppConfig {
     wecomSecret: string;
     wecomCallbackToken?: string;
     wecomCallbackAesKey?: string;
+    wecomWorkbenchEnabled?: boolean;
+    wecomWorkbenchItems?: WecomWorkbenchItem[];
     groupRobotWebhook?: string;
     events: Record<string, boolean>;
     remindBeforeDays: number;

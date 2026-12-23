@@ -131,6 +131,13 @@ export const DEFAULT_CONFIG: AppConfig = {
     wecomSecret: '',
     wecomCallbackToken: '',
     wecomCallbackAesKey: '',
+    wecomWorkbenchEnabled: false,
+    wecomWorkbenchItems: [
+      { key: '我的待办', metric: 'mine' },
+      { key: '已逾期', metric: 'overdue' },
+      { key: '3 天内到期', metric: 'dueSoon' },
+      { key: '今日完成', metric: 'doneToday' },
+    ],
     events: { ASSIGNED: true, STATUS_CHANGED: true, COMMENT_ADDED: true, DUE_SOON: true, OVERDUE: true },
     remindBeforeDays: 1,
   },

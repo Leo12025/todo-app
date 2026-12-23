@@ -6,6 +6,7 @@ import { db, DATA_DIR } from './db.js';
 import { getConfig } from './config.js';
 import { BUSINESS_TZ, businessDayStartIso, businessToday } from './env.js';
 import { sendWeComAppMessage } from './wecomApi.js';
+import { syncWorkbenchAll } from './wecomWorkbench.js';
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backup');
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
@@ -106,6 +107,13 @@ schedule('remind', '*/10 * * * *', () => {
       insertStmt.run(uid(), task.assignee_id, type, task.id, JSON.stringify({ title: task.title, dueDate: task.due_date, diff }), now());
     }
   })();
+});
+
+// 每 10 分钟同步企微工作台自定义展示的关键数据（每用户每应用限 10 次/分钟，此处远低于限额）
+schedule('workbench', '*/10 * * * *', async () => {
+  const config = getConfig();
+  if (!config.notification.wecomWorkbenchEnabled || !config.notification.wecomEnabled) return;
+  await syncWorkbenchAll(config);
 });
 
 // 每天 09:00 企微群机器人进度摘要（日期口径与业务时区一致）
