@@ -26,13 +26,32 @@ function Card({ title, actions, children }: { title: string; actions?: React.Rea
 export function InboxPage({ users, onOpenTask }: { users: UserLite[]; onOpenTask: (id: string) => void }) {
   const [items, setItems] = useState<InboxItem[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('ALL');
+  const [markAllBusy, setMarkAllBusy] = useState(false);
+  const [error, setError] = useState('');
   useEffect(() => { api.get<InboxItem[]>('/inbox').then(setItems).catch(() => setItems([])); }, []);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const label: Record<string, string> = { ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言', MENTIONED: '消息提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期' };
+  const unreadCount = items.filter((i) => !i.isRead).length;
   const shown = items.filter((i) => filter === 'ALL' || !i.isRead);
+  const markAllRead = async () => {
+    if (markAllBusy || !unreadCount) return;
+    setMarkAllBusy(true); setError('');
+    try {
+      await api.post('/inbox/read-all', {});
+      setItems((xs) => xs.map((x) => ({ ...x, isRead: true })));
+    } catch (e) { setError(e instanceof Error ? e.message : '操作失败'); }
+    finally { setMarkAllBusy(false); }
+  };
   return (
     <div className="page">
-      <Card title="收件箱" actions={<div className="toolbar"><button className={filter === 'ALL' ? 'on' : ''} onClick={() => setFilter('ALL')}>全部</button><button className={filter === 'UNREAD' ? 'on' : ''} onClick={() => setFilter('UNREAD')}>未读 {items.filter((i) => !i.isRead).length}</button></div>}>
+      <Card title="收件箱" actions={<div className="toolbar"><button className={filter === 'ALL' ? 'on' : ''} onClick={() => setFilter('ALL')}>全部</button><button className={filter === 'UNREAD' ? 'on' : ''} onClick={() => setFilter('UNREAD')}>未读 {unreadCount}</button></div>}>
+        {filter === 'UNREAD' && unreadCount > 0 && (
+          <div className="toolbar" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+            <span className="home-head-hint">共 {unreadCount} 条未读消息</span>
+            <button className="primary small" disabled={markAllBusy} onClick={markAllRead}>{markAllBusy ? '处理中…' : '一键全部已读'}</button>
+          </div>
+        )}
+        {error && <div className="inline-error">{error}</div>}
         {shown.length === 0 ? <div className="empty">暂无消息</div> : shown.map((i) => (
           <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`} onClick={() => { if (i.taskId) onOpenTask(i.taskId); api.patch(`/inbox/${i.id}/read`, {}).then(() => setItems((xs) => xs.map((x) => x.id === i.id ? { ...x, isRead: true } : x))); }}>
             <span className={`badge badge-${i.type.toLowerCase()}`}>{label[i.type] ?? i.type}</span>

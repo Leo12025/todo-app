@@ -715,6 +715,11 @@ api.get('/inbox', (req, res) => {
   }))));
 });
 
+api.post('/inbox/read-all', (req, res) => {
+  const result = db.prepare('UPDATE inbox SET is_read=1 WHERE user_id=? AND is_read=0').run(currentActor(req));
+  res.json(ok({ updated: result.changes }));
+});
+
 api.patch('/inbox/:id/read', (req, res) => {
   db.prepare('UPDATE inbox SET is_read=1 WHERE id=? AND user_id=?').run(req.params.id, currentActor(req));
   res.json(ok({ id: req.params.id }));
