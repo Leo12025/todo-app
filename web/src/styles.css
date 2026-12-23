@@ -52,6 +52,9 @@ button { cursor: pointer; }
 .nav-admin { gap: 0; }
 .nav-admin button { padding: 6px 10px; font-size: 13px; }
 .me-name { font-size: 13px; color: var(--muted); }
+.me-profile-btn { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 4px 6px; border-radius: 8px; }
+.me-profile-btn:hover { background: var(--bg); }
+.me-profile-btn:hover .me-name { color: var(--primary); }
 .avatar { width: 28px; height: 28px; border-radius: 50%; background: #E2E8F0; display: grid; place-items: center; font-size: 12px; font-weight: 500; color: var(--text); }
 .avatar.sm { width: 24px; height: 24px; font-size: 11px; }
 

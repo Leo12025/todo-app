@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { db } from '../db.js';
 import { getConfig } from '../config.js';
 import { PUBLIC_BASE_URL } from '../env.js';
+import { getWeComToken, getWeComUserName } from '../wecomApi.js';
 import {
   verifyPassword, createSession, destroySession,
   createBindTicket, readBindTicket, currentUserPayload,
@@ -72,31 +73,19 @@ authRoutes.post('/logout', (req, res) => {
   res.json(ok({ ok: true }, '已退出'));
 });
 
+// 已登录用户自助修改姓名（不改变角色、项目权限与企微绑定）
+authRoutes.patch('/profile', requireAuth, (req, res) => {
+  const user = currentUserPayload(req);
+  if (!user) return res.status(401).json(fail('请先登录', 401));
+  const name = typeof (req.body as { name?: unknown })?.name === 'string'
+    ? (req.body as { name: string }).name.trim() : '';
+  if (!name || name.length > 60) return res.status(400).json(fail('姓名须为 1–60 个字符', 400));
+  db.prepare('UPDATE users SET name=? WHERE id=?').run(name, user.id);
+  const updated = db.prepare('SELECT * FROM users WHERE id=?').get(user.id) as Record<string, unknown>;
+  res.json(ok(publicUser(updated), '姓名已更新'));
+});
+
 // ---------- 企业微信扫码登录 ----------
-// token 缓存必须绑定当前 corpId/secret：管理员在设置页更换凭据后，旧 token 会导致新 code 校验失败
-let tokenCache: { key: string; token: string; expiresAt: number } | null = null;
-
-type WeComTokenResult =
-  | { ok: true; token: string }
-  | { ok: false; errcode?: number; errmsg?: string };
-
-async function getWeComToken(corpId: string, secret: string): Promise<WeComTokenResult> {
-  const key = `${corpId}\0${secret}`;
-  if (tokenCache && tokenCache.key === key && tokenCache.expiresAt > Date.now() + 60000) {
-    return { ok: true, token: tokenCache.token };
-  }
-  const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpId)}&corpsecret=${encodeURIComponent(secret)}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  const data = await res.json() as { errcode: number; errmsg?: string; access_token?: string; expires_in?: number };
-  if (data.errcode !== 0 || !data.access_token) {
-    console.error('[wecom] gettoken failed:', data.errcode, data.errmsg);
-    tokenCache = null;
-    return { ok: false, errcode: data.errcode, errmsg: data.errmsg };
-  }
-  tokenCache = { key, token: data.access_token, expiresAt: Date.now() + (data.expires_in ?? 7200) * 1000 };
-  return { ok: true, token: tokenCache.token };
-}
-
 type WeComIdentityResult =
   | { ok: true; wecomUserId: string; wecomName: string }
   | { ok: false; reason: 'token' | 'code' | 'openid' | 'api' | 'ip'; errcode?: number; errmsg?: string };
@@ -121,13 +110,7 @@ async function resolveWeComUser(code: string, config: AppConfig): Promise<WeComI
     console.warn('[wecom] getuserinfo returned no UserId:', data.OpenId || data.openid ? 'OpenId only' : 'empty');
     return { ok: false, reason: data.OpenId || data.openid ? 'openid' : 'code' };
   }
-  let wecomName = wecomUserId;
-  try {
-    const detail = await fetch(`https://qyapi.weixin.qq.com/cgi-bin/user/get?access_token=${encodeURIComponent(token)}&userid=${encodeURIComponent(wecomUserId)}`, {
-      signal: AbortSignal.timeout(8000),
-    }).then((r) => r.json()) as { errcode: number; name?: string };
-    if (detail.errcode === 0 && detail.name) wecomName = detail.name;
-  } catch { /* 名称获取失败不影响登录 */ }
+  const wecomName = await getWeComUserName(config, wecomUserId);
   return { ok: true, wecomUserId, wecomName };
 }
 
@@ -159,14 +142,24 @@ authRoutes.get('/wecom/config', (_req, res) => {
   }));
 });
 
+function wecomQrUrl(c: AppConfig, state: string) {
+  const redirect = encodeURIComponent(`${PUBLIC_BASE_URL}/api/auth/wecom/callback`);
+  return `https://open.work.weixin.qq.com/wwopen/sso/qrConnect?appid=${encodeURIComponent(c.notification.wecomCorpId)}&agentid=${encodeURIComponent(c.notification.wecomAgentId)}&redirect_uri=${redirect}&state=${state}`;
+}
+
 authRoutes.get('/wecom/url', (_req, res) => {
   const c = getConfig();
   if (!weComRealReady(c)) return res.json(ok({ url: '', real: false }));
-  const base = PUBLIC_BASE_URL;
-  const redirect = encodeURIComponent(`${base}/api/auth/wecom/callback`);
-  const state = createOAuthState();
-  const url = `https://open.work.weixin.qq.com/wwopen/sso/qrConnect?appid=${encodeURIComponent(c.notification.wecomCorpId)}&agentid=${encodeURIComponent(c.notification.wecomAgentId)}&redirect_uri=${redirect}&state=${state}`;
-  res.json(ok({ url, real: true }));
+  res.json(ok({ url: wecomQrUrl(c, createOAuthState()), real: true }));
+});
+
+// 已登录状态下主动发起企微绑定：state 绑定当前用户 ID，回调无需再输账号密码
+authRoutes.post('/wecom/bind/start', requireAuth, (req, res) => {
+  const user = currentUserPayload(req);
+  if (!user) return res.status(401).json(fail('请先登录', 401));
+  const c = getConfig();
+  if (!weComRealReady(c)) return res.status(400).json(fail('企业微信凭据未配置，无法绑定', 400));
+  res.json(ok({ url: wecomQrUrl(c, createOAuthState(user.id)), real: true }));
 });
 
 function wecomErrorMessage(identity: Extract<WeComIdentityResult, { ok: false }>): string {
@@ -187,13 +180,35 @@ authRoutes.get('/wecom/callback', asyncRoute(async (req, res) => {
   const code = String(req.query.code ?? '');
   const state = String(req.query.state ?? '');
   if (!code) return res.redirect('/login?error=' + encodeURIComponent('企微回调缺少 code'));
-  if (!state || !consumeOAuthState(state)) return res.redirect('/login?error=' + encodeURIComponent('登录状态无效或已过期，请重新扫码'));
+  const consumed = state ? consumeOAuthState(state) : null;
+  if (!consumed) return res.redirect('/login?error=' + encodeURIComponent('登录状态无效或已过期，请重新扫码'));
   const c = getConfig();
   if (!weComRealReady(c)) return res.redirect('/login?error=' + encodeURIComponent('企微凭据未配置'));
   try {
     const identity = await resolveWeComUser(code, c);
     if (!identity.ok) {
       return res.redirect('/login?error=' + encodeURIComponent(wecomErrorMessage(identity)));
+    }
+    // 已登录用户发起的绑定：直接把企微身份关联到该用户，不走登录分流
+    if (consumed.bindUserId) {
+      const userId = consumed.bindUserId;
+      const target = db.prepare('SELECT * FROM users WHERE id=?').get(userId) as Record<string, unknown> | undefined;
+      if (!target) return res.redirect('/login?error=' + encodeURIComponent('绑定用户不存在'));
+      if (DEMO_IDENTITIES.has(identity.wecomUserId) && target.role === 'admin') {
+        return res.redirect('/?error=' + encodeURIComponent('演示身份不能绑定管理员账号'));
+      }
+      const occupied = userByWeCom(identity.wecomUserId);
+      if (occupied && occupied.id !== userId) {
+        return res.redirect('/?error=' + encodeURIComponent('该企微账号已绑定其他成员'));
+      }
+      db.transaction(() => {
+        db.prepare('UPDATE users SET wecom_user_id=? WHERE id=?').run(identity.wecomUserId, userId);
+        db.prepare(`INSERT INTO wecom_contacts (wecom_user_id,name,synced_at,bound_user_id) VALUES (?,?,?,?)
+          ON CONFLICT(wecom_user_id) DO UPDATE SET bound_user_id=excluded.bound_user_id, name=excluded.name`)
+          .run(identity.wecomUserId, identity.wecomName, now(), userId);
+      })();
+      createSession(req, res, userId);
+      return res.redirect('/?ok=' + encodeURIComponent('企业微信绑定成功'));
     }
     dispatchWeCom(req, res, identity.wecomUserId, identity.wecomName, 'redirect');
   } catch (e) {

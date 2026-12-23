@@ -12,6 +12,7 @@ import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
 import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel } from './components/Views';
 import { TagPicker } from './components/TagPicker';
+import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 
 type NavKey = 'home' | 'tasks' | 'personal' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
@@ -95,6 +96,7 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [nav, setNav] = useState<NavKey>('tasks');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
@@ -108,6 +110,7 @@ export default function App() {
   const [showDeps, setShowDeps] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [showNewTask, setShowNewTask] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   const [mobileMore, setMobileMore] = useState(false);
   const [me, setMe] = useState<MeUser | null>(null);
   const meRef = useRef<MeUser | null>(null);
@@ -194,7 +197,11 @@ export default function App() {
     const key = (seg[0] || 'home') as NavKey;
     const adminOnly = ADMIN_NAV_KEYS.includes(key);
     const valid = NAV_KEYS.includes(key) && !(adminOnly && u.role !== 'admin');
-    setMe(u); setError('');
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('error')) setError(qs.get('error')!);
+    if (qs.get('ok')) setNotice(qs.get('ok')!);
+    if (qs.has('error') || qs.has('ok')) history.replaceState({}, '', location.pathname);
+    setMe(u);
     setNav(valid ? key : 'home');
     setTaskRouteId(key === 'tasks' ? (seg[1] ?? '') : '');
     if (adminOnly && u.role !== 'admin') setError('需要管理员权限');
@@ -369,7 +376,7 @@ export default function App() {
       }
       if (e.key === 'Escape') {
         setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowTaskSets(false);
-        setShowArchive(false); setShowNewTask(false); setShowDeps(false); setAiSuggestions(null);
+        setShowArchive(false); setShowNewTask(false); setShowProfile(false); setShowDeps(false); setAiSuggestions(null);
         setRecordProject(null); setDetailTagOpen(false); setTagFilterOpen(false); setToolsOpen(false);
         setMobileMore(false); setPicker(null); setSelectedId('');
       }
@@ -495,7 +502,9 @@ export default function App() {
             <button className={nav === 'config' ? 'active' : ''} onClick={() => { navigate('config'); track('nav_config'); }}>设置</button>
           </div>}
           <span className="topbar-divider" />
-          <Avatar name={me.name} /><span className="me-name">{me.name}</span>
+          <button className="me-profile-btn" onClick={() => setShowProfile(true)} title="个人设置：修改姓名、绑定/解绑企业微信">
+            <Avatar name={me.name} /><span className="me-name">{me.name}</span>
+          </button>
           <button className="logout-btn" onClick={logout} title="退出登录">退出</button>
         </div>
       </header>
@@ -809,6 +818,12 @@ export default function App() {
       {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
+      {showProfile && <ProfileDialog me={me} onClose={() => setShowProfile(false)}
+        onUpdated={async (u) => {
+          if (u) setMe(u);
+          else setMe(await api.get<MeUser>('/auth/me'));
+          await reloadBase().catch(() => {});
+        }} />}
       {showNewTask && <NewTaskDialog users={users} projects={projects} sets={taskSets}
         defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
@@ -848,6 +863,7 @@ export default function App() {
             return api.get<ProjectRecord[]>(`/projects/${recordProject.id}/records`);
           }).then(setRecordList).catch(() => {});
         }} />}
+      {notice && <div role="status" onClick={() => setNotice('')} style={{ position: 'fixed', bottom: 62, right: 20, background: '#15803D', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 200 }}>{notice} · 点击关闭</div>}
       {error && <div role="alert" aria-live="assertive" onClick={() => setError('')} style={{ position: 'fixed', bottom: 20, right: 20, background: '#DC2626', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 200 }}>{error} · 点击关闭</div>}
     </div>
   );

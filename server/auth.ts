@@ -145,19 +145,20 @@ export function loginFailed(key: string) {
 export function loginSucceeded(key: string) { attempts.delete(key); }
 
 // ---------- OAuth state ----------
-export function createOAuthState(): string {
+export function createOAuthState(bindUserId?: string): string {
   const state = crypto.randomBytes(16).toString('hex');
   const created = now();
   const expires = new Date(Date.now() + STATE_MINUTES * 60000).toISOString();
   db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').run(created);
-  db.prepare('INSERT INTO oauth_states (state,created_at,expires_at) VALUES (?,?,?)').run(state, created, expires);
+  db.prepare('INSERT INTO oauth_states (state,created_at,expires_at,bind_user_id) VALUES (?,?,?,?)')
+    .run(state, created, expires, bindUserId ?? null);
   return state;
 }
-export function consumeOAuthState(state: string): boolean {
-  const row = db.prepare('SELECT state FROM oauth_states WHERE state=? AND expires_at > ?').get(state, now());
-  if (!row) return false;
+export function consumeOAuthState(state: string): { bindUserId: string | null } | null {
+  const row = db.prepare('SELECT bind_user_id FROM oauth_states WHERE state=? AND expires_at > ?').get(state, now()) as { bind_user_id: string | null } | undefined;
+  if (!row) return null;
   db.prepare('DELETE FROM oauth_states WHERE state=?').run(state);
-  return true;
+  return { bindUserId: row.bind_user_id ?? null };
 }
 
 // ---------- 企微绑定票据 ----------
