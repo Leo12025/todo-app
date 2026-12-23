@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { HomeData } from '@shared/types';
+import type { HomeData, HomeLayout, HomeMetric } from '@shared/types';
 import { api } from '../api';
+import { HomeLayoutDialog } from '../components/HomeLayoutDialog';
 
 const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
 const NOTICE_LABEL: Record<string, string> = {
@@ -9,12 +10,6 @@ const NOTICE_LABEL: Record<string, string> = {
 };
 const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const dayText = (d: string | null) => d ? `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日` : '无截止日';
-// 本地日历日加减，避免 toISOString() 转 UTC 导致日期回退一天
-const addDays = (day: string, n: number) => {
-  const d = new Date(`${day}T00:00:00`);
-  d.setDate(d.getDate() + n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
 const greeting = () => {
   const h = new Date().getHours();
   return h < 6 ? '凌晨好' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
@@ -31,12 +26,19 @@ export function HomePage({
 }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [noticeRead, setNoticeRead] = useState<Set<string>>(new Set());
+  const [showLayout, setShowLayout] = useState(false);
+  const [layoutError, setLayoutError] = useState('');
   useEffect(() => { api.get<HomeData>('/home').then(setData).catch(() => setData(null)); }, []);
 
   if (!data) return <div className="page home-page"><div className="empty">工作台加载中…</div></div>;
   const s = data.summary;
+  const { layout, source } = data.layout;
   const dateLabel = new Date(`${data.today}T00:00:00`).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
-  const in3days = addDays(data.today, 3);
+  const inSoon = (() => {
+    const d = new Date(`${data.today}T00:00:00`);
+    d.setDate(d.getDate() + layout.dueSoonDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
   const headline = s.overdue > 0
     ? `有 ${s.overdue} 项任务已逾期，建议先处理`
     : s.dueSoon > 0 ? `今天有 ${s.mine} 项待办，其中 ${s.dueSoon} 项即将到期`
@@ -48,109 +50,145 @@ export function HomePage({
     if (taskId) onOpenTask(taskId);
   };
 
+  const metricDefs: Record<HomeMetric, { label: string; value: string; hint: string; cls: string; go: () => void }> = {
+    mine: { label: '我的待办', value: String(s.mine), hint: '跨项目未完成', cls: s.mine ? ' blue' : '', go: () => onNavigate('tasks') },
+    overdue: { label: '已逾期', value: String(s.overdue), hint: s.overdue ? '建议优先处理' : '没有逾期任务', cls: s.overdue ? ' red' : '', go: () => onNavigate('tasks') },
+    dueSoon: { label: `${layout.dueSoonDays} 天内到期`, value: String(s.dueSoon), hint: '临期提醒', cls: s.dueSoon ? ' yellow' : '', go: () => onNavigate('tasks') },
+    doneToday: { label: '今日完成', value: String(s.doneToday), hint: `我的完成率 ${s.completionRate}%`, cls: ' green', go: () => onNavigate('stats') },
+    unread: { label: '未读提醒', value: String(s.unread), hint: '收件箱', cls: '', go: () => onNavigate('inbox') },
+    completionRate: { label: '完成率', value: `${s.completionRate}%`, hint: '我的任务完成率', cls: ' green', go: () => onNavigate('stats') },
+  };
+
+  const has = (m: string) => layout.modules.includes(m as never);
+  const rank = (m: string) => layout.modules.indexOf(m as never);
+  const leftModules = (['metrics', 'attention'] as const).filter(has).sort((a, b) => rank(a) - rank(b));
+  const rightModules = (['notices', 'projectLoad', 'recent'] as const).filter(has).sort((a, b) => rank(a) - rank(b));
+
+  const saveLayout = async (next: HomeLayout) => {
+    await api.patch('/home/layout', next);
+    setData(await api.get<HomeData>('/home'));
+    setLayoutError('');
+    setShowLayout(false);
+  };
+  const resetLayout = async () => {
+    await api.post('/home/layout/reset', {});
+    setData(await api.get<HomeData>('/home'));
+    setLayoutError('');
+    setShowLayout(false);
+  };
+
+  const renderModule = (mod: string) => {
+    if (mod === 'metrics') return (
+      <div key="metrics" className="home-metrics">
+        {layout.metrics.map((m) => {
+          const d = metricDefs[m];
+          return d ? <button key={m} className={`home-metric${d.cls}`} onClick={d.go}>
+            <span className="metric-label">{d.label}</span><strong>{d.value}</strong><small>{d.hint}</small>
+          </button> : null;
+        })}
+      </div>
+    );
+    if (mod === 'attention') return (
+      <section key="attention" className="page-card home-attention">
+        <div className="page-card-head">
+          <h2>需要关注</h2>
+          <span className="home-head-hint">按紧急度排序 · 最多 {layout.attentionLimit} 条</span>
+          <button className="link-btn" onClick={() => onNavigate('tasks')}>查看全部 ›</button>
+        </div>
+        <div className="page-card-body">
+          {data.attention.length === 0 ? <div className="empty">暂无待办任务</div> : data.attention.map((t) => {
+            const overdue = !!t.dueDate && t.dueDate < data.today;
+            const soon = !!t.dueDate && t.dueDate >= data.today && t.dueDate <= inSoon;
+            return (
+              <div key={t.id} className="home-task" onClick={() => onOpenTask(t.id)}>
+                <span className={`state-mark ${t.status}`} />
+                <div className="home-task-main">
+                  <strong>{t.title}</strong>
+                  <small>{t.code} · {t.projectName} · {STATUS_LABEL[t.status] ?? t.status}</small>
+                </div>
+                {(overdue || soon) && <span className={`badge ${overdue ? 'badge-overdue' : 'badge-due_soon'}`}>{overdue ? '已逾期' : '临期'}</span>}
+                <time className={overdue ? 'overdue' : ''}>{dayText(t.dueDate)}</time>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    );
+    if (mod === 'notices') return (
+      <section key="notices" className="page-card">
+        <div className="page-card-head">
+          <h2>提醒与消息</h2>
+          <span className="home-head-hint">{s.unread} 条未读</span>
+          <button className="link-btn" onClick={() => onNavigate('inbox')}>收件箱 ›</button>
+        </div>
+        <div className="page-card-body">
+          {data.notices.filter((n) => !noticeRead.has(n.id)).length === 0
+            ? <div className="empty">暂无未读提醒</div>
+            : data.notices.filter((n) => !noticeRead.has(n.id)).map((n) => (
+              <div key={n.id} className="home-notice" onClick={() => openNotice(n.id, n.taskId)}>
+                <span className={`badge badge-${n.type.toLowerCase()}`}>{NOTICE_LABEL[n.type] ?? n.type}</span>
+                <div className="home-task-main"><strong>{n.title}</strong><small>{n.code ? `${n.code} · ` : ''}{time(n.createdAt)}</small></div>
+              </div>
+            ))}
+        </div>
+      </section>
+    );
+    if (mod === 'projectLoad') return (
+      <section key="projectLoad" className="page-card">
+        <div className="page-card-head">
+          <h2>项目负载</h2>
+          <span className="home-head-hint">我的任务</span>
+        </div>
+        <div className="page-card-body">
+          {data.projectLoad.length === 0 ? <div className="empty">暂无项目</div> : data.projectLoad.map((p) => (
+            <div key={p.id} className="home-load" onClick={() => onOpenProject(p.id)}>
+              <div className="home-load-top"><strong>{p.name}</strong><span>{p.open} / {p.total} 未完成</span></div>
+              <div className="ov-progress"><i style={{ width: `${p.total ? Math.round((p.total - p.open) / p.total * 100) : 0}%` }} /></div>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+    if (mod === 'recent') return (
+      <section key="recent" className="page-card">
+        <div className="page-card-head"><h2>最近动态</h2><button className="link-btn" onClick={() => onNavigate('messages')}>私信 ›</button></div>
+        <div className="page-card-body">
+          {data.recent.length === 0 ? <div className="empty">暂无动态</div> : data.recent.map((a) => (
+            <div key={a.id} className={`home-activity${a.taskId ? ' clickable-row' : ''}`} onClick={() => a.taskId && onOpenTask(a.taskId)}>
+              <div className="avatar sm">{a.actorName.slice(0, 1)}</div>
+              <div className="home-task-main"><strong>{a.actorName}</strong> {a.description}<small>{a.projectName} · {time(a.createdAt)}</small></div>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+    return null;
+  };
+
   return (
     <div className="page home-page">
       <div className="home-hero">
         <div>
           <div className="home-greeting">{greeting()}，{name}</div>
           <h1>{headline}</h1>
-          <div className="home-date">{dateLabel} · 数据更新于 {time(data.generatedAt)}</div>
+          <div className="home-date">{dateLabel} · 数据更新于 {time(data.generatedAt)}{source === 'custom' ? ' · 个人布局' : ''}</div>
         </div>
         <div className="home-actions">
-          <button className="primary" onClick={onNewTask}>+ 新建任务</button>
-          <button onClick={() => onNavigate('stats')}>统计看板</button>
-          <button onClick={() => onNavigate('tasks')}>项目任务</button>
+          {layout.showActions && <>
+            <button className="primary" onClick={onNewTask}>+ 新建任务</button>
+            <button onClick={() => onNavigate('stats')}>统计看板</button>
+            <button onClick={() => onNavigate('tasks')}>项目任务</button>
+          </>}
+          <button className="link-btn" onClick={() => setShowLayout(true)}>自定义显示</button>
         </div>
       </div>
-
-      <div className="home-metrics">
-        <button className={`home-metric${s.mine ? ' blue' : ''}`} onClick={() => onNavigate('tasks')}>
-          <span className="metric-label">我的待办</span><strong>{s.mine}</strong><small>跨项目未完成</small>
-        </button>
-        <button className={`home-metric${s.overdue ? ' red' : ''}`} onClick={() => onNavigate('tasks')}>
-          <span className="metric-label">已逾期</span><strong>{s.overdue}</strong><small>{s.overdue ? '建议优先处理' : '没有逾期任务'}</small>
-        </button>
-        <button className={`home-metric${s.dueSoon ? ' yellow' : ''}`} onClick={() => onNavigate('tasks')}>
-          <span className="metric-label">3 天内到期</span><strong>{s.dueSoon}</strong><small>临期提醒</small>
-        </button>
-        <button className="home-metric green" onClick={() => onNavigate('stats')}>
-          <span className="metric-label">今日完成</span><strong>{s.doneToday}</strong><small>我的完成率 {s.completionRate}%</small>
-        </button>
-      </div>
+      {layoutError && <div className="inline-error">{layoutError}</div>}
 
       <div className="home-grid">
-        <section className="page-card home-attention">
-          <div className="page-card-head">
-            <h2>需要关注</h2>
-            <span className="home-head-hint">按紧急度排序 · 最多 8 条</span>
-            <button className="link-btn" onClick={() => onNavigate('tasks')}>查看全部 ›</button>
-          </div>
-          <div className="page-card-body">
-            {data.attention.length === 0 ? <div className="empty">暂无待办任务</div> : data.attention.map((t) => {
-              const overdue = !!t.dueDate && t.dueDate < data.today;
-              const soon = !!t.dueDate && t.dueDate >= data.today && t.dueDate <= in3days;
-              return (
-                <div key={t.id} className="home-task" onClick={() => onOpenTask(t.id)}>
-                  <span className={`state-mark ${t.status}`} />
-                  <div className="home-task-main">
-                    <strong>{t.title}</strong>
-                    <small>{t.code} · {t.projectName} · {STATUS_LABEL[t.status] ?? t.status}</small>
-                  </div>
-                  {(overdue || soon) && <span className={`badge ${overdue ? 'badge-overdue' : 'badge-due_soon'}`}>{overdue ? '已逾期' : '临期'}</span>}
-                  <time className={overdue ? 'overdue' : ''}>{dayText(t.dueDate)}</time>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <div className="home-side">
-          <section className="page-card">
-            <div className="page-card-head">
-              <h2>提醒与消息</h2>
-              <span className="home-head-hint">{s.unread} 条未读</span>
-              <button className="link-btn" onClick={() => onNavigate('inbox')}>收件箱 ›</button>
-            </div>
-            <div className="page-card-body">
-              {data.notices.filter((n) => !noticeRead.has(n.id)).length === 0
-                ? <div className="empty">暂无未读提醒</div>
-                : data.notices.filter((n) => !noticeRead.has(n.id)).map((n) => (
-                  <div key={n.id} className="home-notice" onClick={() => openNotice(n.id, n.taskId)}>
-                    <span className={`badge badge-${n.type.toLowerCase()}`}>{NOTICE_LABEL[n.type] ?? n.type}</span>
-                    <div className="home-task-main"><strong>{n.title}</strong><small>{n.code ? `${n.code} · ` : ''}{time(n.createdAt)}</small></div>
-                  </div>
-                ))}
-            </div>
-          </section>
-
-          <section className="page-card">
-            <div className="page-card-head">
-              <h2>项目负载</h2>
-              <span className="home-head-hint">我的任务</span>
-            </div>
-            <div className="page-card-body">
-              {data.projectLoad.length === 0 ? <div className="empty">暂无项目</div> : data.projectLoad.map((p) => (
-                <div key={p.id} className="home-load" onClick={() => onOpenProject(p.id)}>
-                  <div className="home-load-top"><strong>{p.name}</strong><span>{p.open} / {p.total} 未完成</span></div>
-                  <div className="ov-progress"><i style={{ width: `${p.total ? Math.round((p.total - p.open) / p.total * 100) : 0}%` }} /></div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="page-card">
-            <div className="page-card-head"><h2>最近动态</h2><button className="link-btn" onClick={() => onNavigate('messages')}>私信 ›</button></div>
-            <div className="page-card-body">
-              {data.recent.length === 0 ? <div className="empty">暂无动态</div> : data.recent.map((a) => (
-                <div key={a.id} className={`home-activity${a.taskId ? ' clickable-row' : ''}`} onClick={() => a.taskId && onOpenTask(a.taskId)}>
-                  <div className="avatar sm">{a.actorName.slice(0, 1)}</div>
-                  <div className="home-task-main"><strong>{a.actorName}</strong> {a.description}<small>{a.projectName} · {time(a.createdAt)}</small></div>
-                </div>
-              ))}
-            </div>
-          </section>
-        </div>
+        <div className="home-main-col">{leftModules.map(renderModule)}</div>
+        <div className="home-side">{rightModules.map(renderModule)}</div>
       </div>
+      {showLayout && <HomeLayoutDialog layout={layout} source={source} onSave={saveLayout} onReset={resetLayout} onClose={() => setShowLayout(false)} />}
     </div>
   );
 }

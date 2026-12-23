@@ -275,6 +275,7 @@ export interface AppConfig {
     events: Record<string, boolean>;
     remindBeforeDays: number;
   };
+  home?: HomeLayout;
   updatedAt: string;
   updatedBy: string;
 }
@@ -318,9 +319,25 @@ export interface HomeActivity {
   description: string;
   createdAt: string;
 }
+export type HomeModule = 'metrics' | 'attention' | 'notices' | 'projectLoad' | 'recent';
+export type HomeMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread' | 'completionRate';
+export interface HomeLayout {
+  modules: HomeModule[];
+  metrics: HomeMetric[];
+  attentionLimit: number;
+  noticeLimit: number;
+  recentLimit: number;
+  dueSoonDays: number;
+  showActions: boolean;
+}
+export interface HomeLayoutInfo {
+  layout: HomeLayout;
+  source: 'default' | 'custom';
+}
 export interface HomeData {
   generatedAt: string;
   today: string;
+  layout: HomeLayoutInfo;
   summary: {
     mine: number; overdue: number; dueSoon: number;
     doneToday: number; unread: number; completionRate: number;

@@ -1,15 +1,16 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
+import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js';
+import { businessToday } from '../env.js';
 import { visibleProjectWhere, visibleTaskProjectWhere } from '../visibility.js';
-import type { ApiResponse, HomeActivity, HomeData, HomeNotice, HomeTask, TaskStatus } from '@shared/types';
+import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, TaskStatus } from '@shared/types';
 
 export const home = Router();
-const ok = <T>(data: T): ApiResponse<T> => ({ code: 0, data, message: 'ok' });
+const ok = <T>(data: T, message = 'ok'): ApiResponse<T> => ({ code: 0, data, message });
 
-// 用本地日历日，避免 SQLite date('now') 的 UTC 偏差
-const localDay = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// 统一业务时区自然日，避免 SQLite date('now') 的 UTC 偏差
+const localDay = (d: Date) => businessToday(d);
 
 const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
 function describe(type: string, payload: Record<string, unknown>) {
@@ -32,12 +33,28 @@ function describe(type: string, payload: Record<string, unknown>) {
   }
 }
 
-// 工作台首页聚合：一次请求拿到「与我相关 + 跨项目 + 今天」的全部信息
+const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: null, message });
+
+/** 有效布局 = 内置默认 ← app_config.home（管理员全局默认）← 当前用户偏好 */
+export function resolveHomeLayout(userId: string): HomeLayoutInfo {
+  const global = normalizeHomeLayout(getConfig().home);
+  const row = db.prepare('SELECT layout_json FROM user_home_preferences WHERE user_id=?').get(userId) as { layout_json: string } | undefined;
+  if (!row) return { layout: global, source: 'default' };
+  try {
+    const parsed = JSON.parse(row.layout_json) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { layout: global, source: 'default' };
+    return { layout: normalizeHomeLayout({ ...global, ...parsed }), source: 'custom' };
+  } catch { return { layout: global, source: 'default' }; }
+}
+
+// 工作台首页聚合：一次请求拿到「与我相关 + 跨项目 + 今天」的全部信息及当前有效布局
 home.get('/home', (req, res) => {
   const me = currentActor(req);
+  const layoutInfo = resolveHomeLayout(me);
+  const layout = layoutInfo.layout;
   const now = new Date();
   const today = localDay(now);
-  const in3days = localDay(new Date(now.getTime() + 3 * 86400000));
+  const inSoon = localDay(new Date(now.getTime() + layout.dueSoonDays * 86400000));
 
   const visP = visibleProjectWhere(req.authUser!, 'p');
   const visT = visibleTaskProjectWhere(req.authUser!, 't');
@@ -54,11 +71,11 @@ home.get('/home', (req, res) => {
     dueDate: r.due_date, projectId: r.project_id, projectName: r.project_name,
   });
   const overdue = (d: string | null) => !!d && d < today;
-  const dueSoon = (d: string | null) => !!d && d >= today && d <= in3days;
+  const dueSoon = (d: string | null) => !!d && d >= today && d <= inSoon;
   const rank = (t: HomeTask) => overdue(t.dueDate) ? 0 : dueSoon(t.dueDate) ? 1 : t.status === 'IN_PROGRESS' ? 2 : 3;
   const attention = mine.map(toTask).sort((a, b) =>
     rank(a) - rank(b) || (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999') || a.code.localeCompare(b.code)
-  ).slice(0, 8);
+  ).slice(0, layout.attentionLimit);
 
   const totals = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
@@ -68,7 +85,7 @@ home.get('/home', (req, res) => {
     .get(me, today, ...visT.params) as { n: number }).n;
 
   const noticeRows = db.prepare(`SELECT * FROM inbox WHERE user_id = ? AND is_read = 0
-    ORDER BY created_at DESC LIMIT 5`).all(me) as Record<string, unknown>[];
+    ORDER BY created_at DESC LIMIT ?`).all(me, layout.noticeLimit) as Record<string, unknown>[];
   const notices: HomeNotice[] = noticeRows.map((r) => {
     const p = JSON.parse(r.payload as string) as Record<string, string>;
     return {
@@ -80,7 +97,7 @@ home.get('/home', (req, res) => {
 
   const activityRows = db.prepare(`SELECT a.*, u.name AS actor_name, p.name AS project_name
     FROM activities a LEFT JOIN users u ON u.id = a.actor_id JOIN projects p ON p.id = a.project_id
-    WHERE 1=1${visP.sql} ORDER BY a.created_at DESC LIMIT 6`).all(...visP.params) as Record<string, unknown>[];
+    WHERE 1=1${visP.sql} ORDER BY a.created_at DESC LIMIT ?`).all(...visP.params, layout.recentLimit) as Record<string, unknown>[];
   const recent: HomeActivity[] = activityRows.map((r) => ({
     id: r.id as string,
     actorName: (r.actor_name as string) ?? '未知用户',
@@ -98,6 +115,7 @@ home.get('/home', (req, res) => {
   const data: HomeData = {
     generatedAt: now.toISOString(),
     today,
+    layout: layoutInfo,
     summary: {
       mine: mine.length,
       overdue: mine.filter((t) => overdue(t.due_date)).length,
@@ -113,4 +131,27 @@ home.get('/home', (req, res) => {
     })),
   };
   res.json(ok(data));
+});
+
+// 读取当前用户的有效工作台布局（全局默认 + 个人覆盖）
+home.get('/home/layout', (req, res) => {
+  res.json(ok(resolveHomeLayout(req.authUser!.id)));
+});
+
+// 保存当前用户的工作台布局；user_id 始终取登录态，避免越权修改他人偏好
+home.patch('/home/layout', (req, res) => {
+  const err = validateHomeLayout(req.body);
+  if (err) return res.status(400).json(fail(err, 400));
+  const current = resolveHomeLayout(req.authUser!.id).layout;
+  const next = normalizeHomeLayout({ ...current, ...(req.body as Record<string, unknown>) });
+  db.prepare(`INSERT INTO user_home_preferences (user_id,layout_json,updated_at) VALUES (?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET layout_json=excluded.layout_json, updated_at=excluded.updated_at`)
+    .run(req.authUser!.id, JSON.stringify(next), new Date().toISOString());
+  res.json(ok({ layout: next, source: 'custom' } as HomeLayoutInfo, '工作台布局已保存'));
+});
+
+// 恢复为全局默认布局
+home.post('/home/layout/reset', (req, res) => {
+  db.prepare('DELETE FROM user_home_preferences WHERE user_id=?').run(req.authUser!.id);
+  res.json(ok(resolveHomeLayout(req.authUser!.id), '已恢复默认布局'));
 });

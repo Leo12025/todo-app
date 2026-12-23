@@ -568,7 +568,7 @@ button.danger:hover { background: #FEE2E2; }
 .home-actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .home-actions button.primary:hover { opacity: .9; }
 
-.home-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
+.home-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 14px; margin-bottom: 22px; }
 .home-metric { text-align: left; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 2px; }
 .home-metric:hover { border-color: var(--primary); }
 .home-metric .metric-label { color: var(--muted); font-size: 12px; }
@@ -580,7 +580,15 @@ button.danger:hover { background: #FEE2E2; }
 .home-metric.green strong { color: #16A34A; }
 
 .home-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-.home-side { display: flex; flex-direction: column; gap: 18px; }
+.home-main-col, .home-side { display: flex; flex-direction: column; gap: 18px; }
+.layout-options { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.layout-option { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.layout-option.on { background: var(--primary-soft); border-color: #BFDBFE; }
+.layout-option label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
+.layout-option input[type=checkbox] { accent-color: var(--primary); }
+.layout-option-actions { display: inline-flex; gap: 4px; }
+.layout-option-actions button { border: 1px solid var(--border); background: #fff; border-radius: 5px; padding: 2px 8px; font-size: 12px; }
+.layout-option-actions button:disabled { opacity: .4; cursor: not-allowed; }
 .home-page .page-card { margin-bottom: 0; }
 .home-head-hint { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
 .link-btn { border: 0; background: none; color: var(--primary); font-size: 12px; padding: 0 0 0 12px; }

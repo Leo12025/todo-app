@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { businessToday, businessDayStartIso, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
-import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey } from '../server/config.ts';
+import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey,
+  DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 
 test('业务时区自然日与去重起点一致', () => {
@@ -73,6 +74,34 @@ test('配置校验、脱敏与深合并防护', () => {
   assert.equal(publicConfigFor(withCallback, false).notification.wecomCallbackToken, '');
   withCallback.notification.wecomCallbackAesKey = 'too-short';
   assert.ok(validateConfig(withCallback));
+});
+
+test('工作台布局白名单归一化与严格校验', () => {
+  assert.equal(validateHomeLayout({ modules: ['metrics', 'attention'], metrics: ['mine'], dueSoonDays: 5 }), null);
+  assert.ok(validateHomeLayout({ modules: ['metrics', 'evil'] }));
+  assert.ok(validateHomeLayout({ metrics: [] }));
+  assert.ok(validateHomeLayout({ attentionLimit: 99 }));
+  assert.ok(validateHomeLayout({ showActions: 'yes' }));
+
+  const normalized = normalizeHomeLayout({
+    modules: ['recent', 'metrics', 'recent', '<script>'],
+    metrics: ['unread', 'mine', 'bad'],
+    attentionLimit: 999,
+    dueSoonDays: 6,
+    showActions: false,
+  });
+  assert.deepEqual(normalized.modules, ['recent', 'metrics']);
+  assert.deepEqual(normalized.metrics, ['unread', 'mine']);
+  assert.equal(normalized.attentionLimit, DEFAULT_HOME_LAYOUT.attentionLimit);
+  assert.equal(normalized.dueSoonDays, 6);
+  assert.equal(normalized.showActions, false);
+  assert.deepEqual(normalizeHomeLayout(null), DEFAULT_HOME_LAYOUT);
+
+  const withHome = structuredClone(getConfig());
+  withHome.home = { ...DEFAULT_HOME_LAYOUT, modules: ['attention'] };
+  assert.equal(validateConfig(withHome), null);
+  withHome.home = { ...DEFAULT_HOME_LAYOUT, modules: ['evil'] as never };
+  assert.ok(validateConfig(withHome));
 });
 
 test('企微 API 接收消息加解密与签名校验', () => {

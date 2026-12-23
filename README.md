@@ -82,7 +82,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
-| 工作台主页 | ✅ | 登录后落地 `/`，以「我 + 今天」为中心：概览指标、跨项目需关注任务、未读提醒、项目负载、最近动态；`GET /api/home` 一次聚合，按登录用户隔离；「+ 新建任务」弹窗可直接选择个人空间或项目，不跳转页面 |
+| 工作台主页 | ✅ | 登录后落地 `/`，以「我 + 今天」为中心：概览指标、跨项目需关注任务、未读提醒、项目负载、最近动态；`GET /api/home` 一次聚合，按登录用户隔离；「+ 新建任务」弹窗可直接选择个人空间或项目，不跳转页面；支持「自定义显示」：模块显隐/排序、指标卡选择、条数与临期天数，两级配置（管理员设置页配全员默认 `app_config.home`，成员经 `GET/PATCH /api/home/layout`、`POST /api/home/layout/reset` 保存个人覆盖，存于 `user_home_preferences`） |
 | 项目中心 | ✅ | `/tasks` 先列出我参与的项目卡片，点击进入 `/tasks/:id`，支持「按合集分组」视图；`/projects` 按登录用户聚合我的待办/逾期/完成率 |
 | 覆盖式详情抽屉 | ✅ | 详情从右侧滑出覆盖，列表宽度不变不重排，关闭按钮/Esc 收起；窄屏退化为上下单栏 |
 | 多项目切换 | ✅ | 项目任务页顶部项目下拉切换 |
@@ -182,10 +182,10 @@ server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖�
 server/visibility.ts  项目与合集可见性、读写权限统一判定与路由守卫
 server/ai/provider.ts OpenAI 兼容协议适配器（环境变量密钥、超时、JSON 输出校验）
 server/jobs.ts        node-cron 4 定时任务（提醒/日报/备份）
-server/migrations/    SQL 迁移（001–012：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum/企微绑定 state）
+server/migrations/    SQL 迁移（001–013：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum/企微绑定 state/工作台个人布局偏好）
 web/src/App.tsx       主界面（导航/路由/任务列表/详情/按分组看板）
 web/src/pages/        工作台/项目中心/个人空间/登录/绑定/收件箱/操作记录/消息/设置/统计/前置任务/项目管理/成员管理
-web/src/components/   看板/批量/模板/任务分组/归档/搜索/标注/新建任务/标签选择器/事件折叠记录单/项目合集维护弹窗/错误边界
+web/src/components/   看板/批量/模板/任务分组/归档/搜索/标注/新建任务/个人设置/工作台自定义显示/标签选择器/事件折叠记录单/项目合集维护弹窗/错误边界
 web/public/fonts/     MiSans WOFF2 子集
 tests/core.test.ts    核心纯函数回归测试（时区日期/端口/字段校验/配置脱敏）
 docs/screenshots/     PC / 手机 / 平板界面截图（README 预览用）
@@ -275,7 +275,7 @@ npm run dev
 - **关联一致性**：成员↔项目关联以 `projects.member_ids` 为真相源，所有写入路径同步 `users.project_ids`；正式项目编号前缀大小写不敏感唯一；个人空间按 `user_id` 严格隔离。
 - **会话**：httpOnly + SameSite=Lax Cookie，库中只存 token 的 SHA-256；`secure` 按实际请求协议自动判断（HTTPS 或 `X-Forwarded-Proto: https`）。登录连续失败 5 次锁定 5 分钟；企微 OAuth 的 `state` 一次性校验（可携带发起绑定的用户 ID），token 缓存绑定当前 CorpID/Secret；API 接收回调采用 SHA1 签名常量时间比对 + 5 分钟时间戳窗口 + AES-256-CBC/corpId 校验，Token 与 EncodingAESKey 均脱敏存储。
 - **资源隔离**：附件需登录访问；私信读写与已读标记校验会话成员；收件箱已读校验归属；个人任务仅创建者可见可改删。
-- **数据保护**：配置深合并有深度/键名防护 + 字段校验（Webhook 仅允许企微官方域名，禁用重定向）；非管理员不接触企微凭据，`GET /api/config`、PATCH/导入导出响应统一脱敏（掩码 `******` 表示不修改）；上传先验权再按魔数落盘，附件统一 `nosniff`；任务字段、依赖归属与结项只读在服务端强制校验；迁移与版本记录同事务并校验 checksum。
+- **数据保护**：工作台布局模块/指标走白名单枚举与数值范围校验，个人偏好按登录 `user_id` 隔离，且只控制展示与条数、不改变项目可见性条件；配置深合并有深度/键名防护 + 字段校验（Webhook 仅允许企微官方域名，禁用重定向）；非管理员不接触企微凭据，`GET /api/config`、PATCH/导入导出响应统一脱敏（掩码 `******` 表示不修改）；上传先验权再按魔数落盘，附件统一 `nosniff`；任务字段、依赖归属与结项只读在服务端强制校验；迁移与版本记录同事务并校验 checksum。
 - **运行韧性**：`fs.openSync(..., 'wx')` 原子单实例锁；`SIGINT/SIGTERM` 触发 `wal_checkpoint(TRUNCATE)` 与关库释放锁；`journal_size_limit` 与定时 checkpoint 收敛 WAL；cron 任务 `noOverlap` + 失败写入 `wecom_sync_logs`；每日 02:00 在线备份（`db.backup` + 完整性校验 + 7 日/4 周/3 月轮转），03:00 清理过期会话与日志表。
 
 ## 待办

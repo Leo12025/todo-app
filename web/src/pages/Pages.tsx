@@ -240,6 +240,36 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
         <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button><button onClick={testPush}>测试应用推送</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
       </Card>
+      <Card title="工作台默认布局（全员初始）">
+        <div className="rec-notice">仅影响尚未自定义工作台的成员；成员可在工作台「自定义显示」中覆盖为自己的布局。</div>
+        <label className="field"><span>显示模块</span><span className="admin-members">
+          {([['metrics', '概览指标'], ['attention', '需要关注'], ['notices', '提醒与消息'], ['projectLoad', '项目负载'], ['recent', '最近动态']] as const).map(([k, label]) => (
+            <label key={k} className="vis-options"><input type="checkbox" checked={!!draft.home?.modules.includes(k)}
+              onChange={(e) => {
+                const cur = draft.home?.modules ?? ['metrics', 'attention', 'notices', 'projectLoad', 'recent'];
+                const next = e.target.checked ? [...cur, k] : cur.filter((x) => x !== k);
+                set(['home', 'modules'], next);
+              }} />{label}</label>
+          ))}
+        </span></label>
+        <label className="field"><span>概览指标卡</span><span className="admin-members">
+          {([['mine', '我的待办'], ['overdue', '已逾期'], ['dueSoon', '即将到期'], ['doneToday', '今日完成'], ['unread', '未读提醒'], ['completionRate', '完成率']] as const).map(([k, label]) => (
+            <label key={k} className="vis-options"><input type="checkbox" checked={!!draft.home?.metrics.includes(k)}
+              onChange={(e) => {
+                const cur = draft.home?.metrics ?? ['mine', 'overdue', 'dueSoon', 'doneToday'];
+                const next = e.target.checked ? [...cur, k] : cur.filter((x) => x !== k);
+                set(['home', 'metrics'], next);
+              }} />{label}</label>
+          ))}
+        </span></label>
+        <div className="form-grid-2">
+          <label className="field"><span>需要关注条数</span><input type="number" min={3} max={20} value={draft.home?.attentionLimit ?? 8} onChange={(e) => set(['home', 'attentionLimit'], Number(e.target.value))} /></label>
+          <label className="field"><span>提醒条数</span><input type="number" min={3} max={10} value={draft.home?.noticeLimit ?? 5} onChange={(e) => set(['home', 'noticeLimit'], Number(e.target.value))} /></label>
+          <label className="field"><span>动态条数</span><input type="number" min={3} max={10} value={draft.home?.recentLimit ?? 6} onChange={(e) => set(['home', 'recentLimit'], Number(e.target.value))} /></label>
+          <label className="field"><span>临期天数</span><input type="number" min={1} max={7} value={draft.home?.dueSoonDays ?? 3} onChange={(e) => set(['home', 'dueSoonDays'], Number(e.target.value))} /></label>
+        </div>
+        <label className="field"><span>快捷操作按钮</span><input type="checkbox" checked={draft.home?.showActions ?? true} onChange={(e) => set(['home', 'showActions'], e.target.checked)} /></label>
+      </Card>
       <Card title="AI 能力（预留接口）">
         <label className="field"><span>启用 AI</span><input type="checkbox" checked={draft.ai?.enabled ?? false} onChange={(e) => set(['ai', 'enabled'], e.target.checked)} /><small>默认关闭；所有 AI 输出仅作草稿建议，不会自动写入业务数据</small></label>
         <label className="field"><span>协议</span>

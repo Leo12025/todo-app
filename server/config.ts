@@ -1,5 +1,5 @@
 import { db, DEFAULT_AI_CONFIG } from './db.js';
-import type { AppConfig } from '@shared/types';
+import type { AppConfig, HomeLayout, HomeMetric, HomeModule } from '@shared/types';
 
 let cache: AppConfig | null = null;
 
@@ -8,7 +8,7 @@ export function getConfig(): AppConfig {
     const row = db.prepare('SELECT data FROM app_config WHERE id=?').get('default') as { data: string };
     const parsed = JSON.parse(row.data) as AppConfig;
     // 兼容升级前已存在的配置：补齐 AI 默认配置，不改动用户原有字段
-    cache = { ...parsed, ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) } };
+    cache = { ...parsed, ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) }, home: normalizeHomeLayout(parsed.home) };
   }
   return structuredClone(cache);
 }
@@ -19,7 +19,64 @@ export function saveConfig(next: AppConfig) {
   cache = structuredClone(next);
 }
 
-const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai']);
+const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai', 'home']);
+
+export const HOME_MODULES: readonly HomeModule[] = ['metrics', 'attention', 'notices', 'projectLoad', 'recent'];
+export const HOME_METRICS: readonly HomeMetric[] = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread', 'completionRate'];
+export const DEFAULT_HOME_LAYOUT: HomeLayout = {
+  modules: [...HOME_MODULES],
+  metrics: ['mine', 'overdue', 'dueSoon', 'doneToday'],
+  attentionLimit: 8,
+  noticeLimit: 5,
+  recentLimit: 6,
+  dueSoonDays: 3,
+  showActions: true,
+};
+
+const HOME_RANGES = {
+  attentionLimit: [3, 20], noticeLimit: [3, 10], recentLimit: [3, 10], dueSoonDays: [1, 7],
+} as const;
+
+/** 容错归一化：剔除非法键、去重、数值越界回退默认，用于读取与兼容历史配置 */
+export function normalizeHomeLayout(raw: unknown): HomeLayout {
+  const out: HomeLayout = { ...DEFAULT_HOME_LAYOUT, modules: [...DEFAULT_HOME_LAYOUT.modules], metrics: [...DEFAULT_HOME_LAYOUT.metrics] };
+  if (!isPlainObject(raw)) return out;
+  if (Array.isArray(raw.modules)) {
+    const valid = [...new Set(raw.modules.filter((m): m is HomeModule => HOME_MODULES.includes(m as HomeModule)))];
+    if (valid.length) out.modules = valid;
+  }
+  if (Array.isArray(raw.metrics)) {
+    const valid = [...new Set(raw.metrics.filter((m): m is HomeMetric => HOME_METRICS.includes(m as HomeMetric)))];
+    if (valid.length) out.metrics = valid;
+  }
+  for (const key of Object.keys(HOME_RANGES) as (keyof typeof HOME_RANGES)[]) {
+    const v = raw[key];
+    const [min, max] = HOME_RANGES[key];
+    if (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max) out[key] = v;
+  }
+  if (typeof raw.showActions === 'boolean') out.showActions = raw.showActions;
+  return out;
+}
+
+/** 严格校验：用于 PATCH 保存时给出明确错误提示 */
+export function validateHomeLayout(raw: unknown): string | null {
+  if (!isPlainObject(raw)) return '工作台布局格式无效';
+  for (const [key, allow] of [['modules', HOME_MODULES], ['metrics', HOME_METRICS]] as const) {
+    if (key in raw) {
+      if (!Array.isArray(raw[key]) || !(raw[key] as unknown[]).length) return `${key} 不能为空`;
+      if ((raw[key] as unknown[]).some((v) => !allow.includes(v as never))) return `${key} 包含不支持的标识`;
+    }
+  }
+  for (const key of Object.keys(HOME_RANGES) as (keyof typeof HOME_RANGES)[]) {
+    if (key in raw) {
+      const v = raw[key];
+      const [min, max] = HOME_RANGES[key];
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) return `${key} 应为 ${min}–${max} 的整数`;
+    }
+  }
+  if ('showActions' in raw && typeof raw.showActions !== 'boolean') return 'showActions 应为布尔值';
+  return null;
+}
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -107,6 +164,10 @@ export function validateConfig(c: AppConfig): string | null {
   const webhook = c.notification?.groupRobotWebhook;
   if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {
     return '企微群机器人地址须为 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...';
+  }
+  if (c.home) {
+    const homeErr = validateHomeLayout(c.home);
+    if (homeErr) return `工作台布局：${homeErr}`;
   }
   const ai = c.ai;
   if (ai) {
