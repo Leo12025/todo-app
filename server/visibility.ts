@@ -260,9 +260,9 @@ function parseIds(raw: unknown): string[] {
   try { return JSON.parse((raw as string) || '[]') as string[]; } catch { return []; }
 }
 
-/** 从 projects.member_ids 派生某成员所属项目（权限真相源） */
+/** 从 projects.member_ids 派生某成员所属项目（权限真相源；结项项目只读，不参与成员编辑） */
 export function projectIdsOfUser(userId: string): string[] {
-  const rows = db.prepare('SELECT id, member_ids FROM projects').all() as { id: string; member_ids: string }[];
+  const rows = db.prepare("SELECT id, member_ids FROM projects WHERE status<>'CLOSED'").all() as { id: string; member_ids: string }[];
   return rows.filter((r) => parseIds(r.member_ids).includes(userId)).map((r) => r.id);
 }
 
@@ -282,7 +282,7 @@ export function refreshUsersProjectIds(userIds: Iterable<string>): void {
  */
 export function setUserProjectMemberships(userId: string, projectIds: string[]): void {
   const wanted = new Set(projectIds);
-  const rows = db.prepare('SELECT id, owner_id, member_ids FROM projects').all() as { id: string; owner_id: string; member_ids: string }[];
+  const rows = db.prepare("SELECT id, owner_id, member_ids FROM projects WHERE status<>'CLOSED'").all() as { id: string; owner_id: string; member_ids: string }[];
   const update = db.prepare('UPDATE projects SET member_ids=? WHERE id=?');
   for (const r of rows) {
     const members = parseIds(r.member_ids);

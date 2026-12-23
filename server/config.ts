@@ -37,35 +37,90 @@ export function mergeConfig(current: AppConfig, patch: unknown): AppConfig {
   return next;
 }
 
-function mergeDeep(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function mergeDeep(base: Record<string, unknown>, patch: Record<string, unknown>, depth = 0): Record<string, unknown> {
+  if (depth > 5) return base;
   const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) continue;
-    if (isPlainObject(v) && isPlainObject(out[k])) out[k] = mergeDeep(out[k] as Record<string, unknown>, v);
+    if (v === undefined || BLOCKED_KEYS.has(k)) continue;
+    if (Array.isArray(v)) out[k] = v.slice(0, 200);
+    else if (isPlainObject(v) && isPlainObject(out[k])) out[k] = mergeDeep(out[k] as Record<string, unknown>, v, depth + 1);
     else out[k] = v;
   }
   return out;
 }
 
-// 关键字段校验，返回错误文案；Secret 为 '******' 时由调用方保留原值
+/** 脱敏所有凭据字段，用于配置读取/保存/导入导出响应 */
+export function maskSecrets(c: AppConfig): AppConfig {
+  const safe = structuredClone(c);
+  if (safe.notification.wecomSecret) safe.notification.wecomSecret = '******';
+  if (safe.notification.groupRobotWebhook) safe.notification.groupRobotWebhook = '******';
+  return safe;
+}
+
+/** 按角色投影配置：普通成员不接触企微凭据与群机器人地址 */
+export function publicConfigFor(c: AppConfig, isAdmin: boolean): AppConfig {
+  const safe = structuredClone(c);
+  if (isAdmin) return maskSecrets(safe);
+  safe.notification = {
+    ...safe.notification,
+    wecomCorpId: '', wecomAgentId: '', wecomSecret: '', groupRobotWebhook: '',
+  };
+  return safe;
+}
+
+// 关键字段校验，返回错误文案；Secret / Webhook 为 '******' 时由调用方保留原值
 export function validateConfig(c: AppConfig): string | null {
   if (!c.brand?.name?.trim()) return '品牌名称不能为空';
   if (!/^#[0-9A-Fa-f]{6}$/.test(c.brand.primaryColor ?? '')) return '主题色格式应为 #RRGGBB';
   if (c.brand.fontFamily && c.brand.fontFamily !== 'MiSans') return '字体固定为 MiSans';
-  if (!Array.isArray(c.task?.statuses) || !c.task.statuses.length) return '状态定义不能为空';
+  if (!Array.isArray(c.task?.statuses) || !c.task.statuses.length || c.task.statuses.length > 20) return '状态定义不能为空（最多 20 个）';
+  const keys = new Set<string>();
   for (const s of c.task.statuses) {
     if (!s.key || !s.label || !/^#[0-9A-Fa-f]{6}$/.test(s.color ?? '')) return '状态定义不完整';
+    if (keys.has(s.key)) return '状态标识不能重复';
+    keys.add(s.key);
+  }
+  for (const group of [c.task.priority, c.task.tags, c.task.subtasks]) {
+    if (!group || !Array.isArray(group.rules)) return '自动规则配置无效';
+    for (const r of group.rules) {
+      if (!Array.isArray(r.keyword) || r.keyword.length > 20 || r.keyword.some((k) => typeof k !== 'string')) {
+        return '自动规则关键词应为字符串数组（最多 20 项）';
+      }
+    }
   }
   const days = c.notification?.remindBeforeDays;
-  if (typeof days !== 'number' || days < 0 || days > 30) return '提前提醒天数应为 0–30';
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 30) return '提前提醒天数应为 0–30 的整数';
+  if (c.notification?.events && typeof c.notification.events !== 'object') return '通知事件配置无效';
+  const webhook = c.notification?.groupRobotWebhook;
+  if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {
+    return '企微群机器人地址须为 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...';
+  }
   const ai = c.ai;
   if (ai) {
     if (ai.provider !== 'none' && ai.provider !== 'openai-compatible') return 'AI 提供方不受支持';
-    if (ai.endpoint && !/^https?:\/\//i.test(ai.endpoint)) return 'AI 接口地址需以 http(s):// 开头';
+    if (ai.endpoint && !isAllowedAiEndpoint(ai.endpoint)) return 'AI 接口地址须为 HTTPS（本地调试允许 http://localhost）';
     if (typeof ai.timeoutMs !== 'number' || ai.timeoutMs < 1000 || ai.timeoutMs > 120000) return 'AI 超时时间应为 1000–120000 毫秒';
     if (typeof ai.maxTokens !== 'number' || ai.maxTokens < 100 || ai.maxTokens > 8000) return 'AI 最大 token 应为 100–8000';
     if (typeof ai.temperature !== 'number' || ai.temperature < 0 || ai.temperature > 2) return 'AI 温度应为 0–2';
+    if (ai.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ai.apiKeyEnv)) return 'AI 密钥环境变量名无效';
   }
-  if (c.notification?.wecomSecret === '******') return null; // 掩码：调用方保留原值
   return null;
+}
+
+function isWeComWebhook(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && u.hostname === 'qyapi.weixin.qq.com'
+      && u.pathname === '/cgi-bin/webhook/send' && !!u.searchParams.get('key');
+  } catch { return false; }
+}
+
+function isAllowedAiEndpoint(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch { return false; }
 }

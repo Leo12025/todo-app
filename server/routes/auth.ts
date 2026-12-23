@@ -209,7 +209,8 @@ authRoutes.post('/wecom/demo-login', (req, res) => {
   if (!wecomUserId?.trim()) return res.status(400).json(fail('请选择演示企微账号'));
   const id = wecomUserId.trim();
   if (!DEMO_IDENTITIES.has(id)) return res.status(400).json(fail('非法的演示身份'));
-  if (userByWeCom(id)) return res.status(400).json(fail('该身份已绑定内部账号，请使用企业微信扫码登录'));
+  const bound = userByWeCom(id);
+  if (bound?.role === 'admin') return res.status(403).json(fail('演示身份不能登录管理员账号', 403));
   dispatchWeCom(req, res, id, wecomName?.trim() || id, 'json');
 });
 
@@ -234,6 +235,10 @@ authRoutes.post('/bind', asyncRoute(async (req, res) => {
     return res.status(401).json(fail('用户名或密码错误', 401));
   }
   loginSucceeded(key);
+  // 演示扫码身份不得绑定到管理员账号，避免弱口令 + 演示模式形成免密接管链
+  if (DEMO_IDENTITIES.has(pending.wecom_user_id) && row.role === 'admin') {
+    return res.status(403).json(fail('演示身份不能绑定管理员账号', 403));
+  }
   const occupied = userByWeCom(pending.wecom_user_id);
   if (occupied && occupied.id !== row.id) return res.status(400).json(fail('该企微账号已绑定其他成员'));
   db.transaction(() => {
