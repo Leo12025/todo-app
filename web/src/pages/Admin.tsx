@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Project, ProjectVisibility, User } from '@shared/types';
 import { api } from '../api';
+import { ProjectPrefixField } from '../components/ProjectPrefixField';
 
 function Card({ title, actions, children }: { title: string; actions?: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -100,7 +101,10 @@ export function ProjectsPage({ projects, users, meId, onChange, onRecord }: {
         <Card title={editing.id ? '编辑项目' : '新建项目'}>
           <div className="admin-form">
             <label className="field"><span>项目名称</span><input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="如：星河科技" /></label>
-            <label className="field"><span>编号前缀</span><input value={editing.codePrefix} onChange={(e) => setEditing({ ...editing, codePrefix: e.target.value.toUpperCase() })} placeholder="如：SY" /></label>
+            <ProjectPrefixField name={editing.name} value={editing.codePrefix}
+              excludeId={editing.id}
+              disabled={!!editing.id && (projects.find((p) => p.id === editing.id)?.taskCount ?? 0) > 0}
+              onChange={(v) => setEditing({ ...editing, codePrefix: v })} />
             <label className="field"><span>描述</span><input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="选填" /></label>
             <label className="field"><span>可见范围</span>
               <div className="vis-options">

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db.js';
+import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken } from '../projectPrefix.js';
 import { actor as currentActor, requireAdmin, type AuthUser } from '../auth.js';
 import {
   canCreateProjectInCollection, canManageCollection, canViewProject, guardCollectionCreateProject,
@@ -181,22 +182,29 @@ collectionRoutes.post('/collections/:id/projects', (req, res) => {
 
   if (body.create) {
     const { name, codePrefix, description, visibility = 'private', memberIds = [] } = body;
-    if (!name?.trim() || !codePrefix?.trim()) return res.status(400).json(fail('项目名称与编号前缀必填'));
-    const prefix = codePrefix.trim().toUpperCase();
-    if (db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=?').get(prefix)) {
-      return res.status(400).json(fail('编号前缀已存在'));
-    }
+    if (!name?.trim()) return res.status(400).json(fail('项目名称必填'));
+    const prefixErr = validateProjectPrefix(codePrefix);
+    if (prefixErr) return res.status(400).json(fail(prefixErr));
+    const prefix = normalizeProjectPrefix(codePrefix);
     if (!VISIBILITIES.has(visibility)) return res.status(400).json(fail('项目可见性无效'));
     const id = `p-${uid().slice(0, 8)}`; const ts = now();
     const members = withOwner((Array.isArray(memberIds) ? memberIds : []).map(String), user.id);
-    db.transaction(() => {
-      db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(id, name.trim(), prefix, 1, description || null, user.id, JSON.stringify(members), ts, visibility);
-      db.prepare('INSERT INTO collection_projects (collection_id,project_id,sort_order,added_by,added_at) VALUES (?,?,?,?,?)')
-        .run(c.id, id, 0, user.id, ts);
-      // 在合集内新建项目同样要回写成员页的所属项目列表
-      refreshUsersProjectIds(members);
-    })();
+    try {
+      db.transaction(() => {
+        if (isPrefixTaken(prefix)) throw new Error('编号前缀已存在，请显式更换');
+        db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
+          .run(id, name.trim(), prefix, 1, description || null, user.id, JSON.stringify(members), ts, visibility);
+        db.prepare('INSERT INTO collection_projects (collection_id,project_id,sort_order,added_by,added_at) VALUES (?,?,?,?,?)')
+          .run(c.id, id, 0, user.id, ts);
+        refreshUsersProjectIds(members);
+      })();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '';
+      if (msg.includes('编号前缀已存在') || msg.includes('UNIQUE constraint failed: projects.code_prefix')) {
+        return res.status(400).json(fail('编号前缀已存在，请显式更换'));
+      }
+      throw e;
+    }
     const created = db.prepare('SELECT * FROM project_collections WHERE id=?').get(c.id) as CollectionRow;
     res.json(ok({ projectId: id, collection: buildCollection(created, user) }));
     return;

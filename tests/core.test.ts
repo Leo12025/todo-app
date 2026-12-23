@@ -8,6 +8,7 @@ import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSi
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
 import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '../server/passwordCode.ts';
 import { recommendTags, seedTagSystem } from '../server/tags.ts';
+import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
 import { db } from '../server/db.ts';
 
 test('业务时区自然日与去重起点一致', () => {
@@ -196,4 +197,25 @@ test('创建任务按标题自动推荐标签', () => {
   assert.ok(ops.includes('运维'));
   assert.ok(recommendTags('完成季度复盘总结').map((t) => t.name).includes('复盘'));
   assert.ok(recommendTags('某不相关标题xyz123').length <= 6);
+});
+
+test('项目编号前缀格式校验、原子查重与名称建议', () => {
+  assert.equal(normalizeProjectPrefix(' q3-a '), 'Q3-A');
+  assert.equal(validateProjectPrefix('sy'), null);
+  assert.equal(validateProjectPrefix('Q3_A-1'), null);
+  assert.ok(validateProjectPrefix(''));
+  assert.ok(validateProjectPrefix('1ABC'));
+  assert.ok(validateProjectPrefix('A B'));
+  assert.ok(validateProjectPrefix('../'));
+  assert.ok(validateProjectPrefix('ABCDEFGHIJKLM')); // 13 位超限
+
+  const ts = new Date().toISOString();
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-prefix-test');
+  db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run('p-prefix-test', 'Q3 Audit', 'Q3A', 1, 'u-admin', '["u-admin"]', ts);
+  const suggestions = suggestProjectPrefixes('Q3 Audit');
+  assert.equal(suggestions.includes('Q3A'), false); // 已占用自动排除
+  assert.ok(suggestions.length > 0);
+  assert.ok(suggestions.every((s) => PROJECT_PREFIX_RE.test(s)));
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-prefix-test');
 });

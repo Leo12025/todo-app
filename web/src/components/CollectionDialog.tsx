@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Project, ProjectCollection, ProjectVisibility, User } from '@shared/types';
 import { api } from '../api';
+import { ProjectPrefixField } from './ProjectPrefixField';
 
 type Form = {
   name: string; code: string; description: string; ownerId: string;
@@ -196,8 +197,8 @@ export function CollectionDialog({
                   <div className="form-grid-2">
                     <label className="field"><span>项目名称</span>
                       <input value={newProject.name} onChange={(e) => setNewProject({ ...newProject, name: e.target.value })} placeholder="如：季度审计" /></label>
-                    <label className="field"><span>编号前缀</span>
-                      <input value={newProject.codePrefix} onChange={(e) => setNewProject({ ...newProject, codePrefix: e.target.value.toUpperCase() })} placeholder="如：SJ" /></label>
+                    <ProjectPrefixField name={newProject.name} value={newProject.codePrefix}
+                      onChange={(v) => setNewProject({ ...newProject, codePrefix: v })} />
                   </div>
                   <div className="form-grid-2">
                     <label className="field"><span>描述</span>

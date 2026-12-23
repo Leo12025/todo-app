@@ -149,7 +149,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 - **关联真相源**：`projects.member_ids` 决定项目可见性与任务操作权，`users.project_ids` 仅用于成员管理页展示。成员页改「所属项目」、项目页改「项目成员」、合集内新建项目、删除项目/成员时均双向同步；迁移 `008_permission_relations.sql` 会按真相源重建历史 `users.project_ids`。
 - **负责人保护**：删除成员前检查其是否仍负责项目或合集，需先转交；删除时同时清理各项目/合集成员列表中的残留 ID，且系统至少保留一名管理员。
 - **任务级写权限**：管理员、项目负责人、项目成员及所属合集负责人可创建/修改/归档项目内任务、留言、附件、标签与分组；项目设置、可见性调整、结项仍限管理员或项目负责人，结项项目对所有角色只读。
-- **建项与编号前缀**：全局新建正式项目仅管理员；合集成员可在所属未归档合集内新建正式项目。`codePrefix` 全局大小写不敏感唯一（数据库唯一索引 + 业务校验，重复返回「编号前缀已存在」），决定任务编号 `XH-24` 这类格式。
+- **建项与编号前缀**：全局新建正式项目仅管理员；合集成员可在所属未归档合集内新建正式项目。`codePrefix` 须为 2–12 位、字母开头、仅含字母/数字/下划线/连字符（大写归一），全局大小写不敏感唯一（数据库唯一索引 + 事务内原子查重，重复返回 400 让用户显式改名，不自动加后缀）；`GET /api/projects/suggest-prefix` 按项目名称生成可用建议（重名自动排除），前端表单点击即填；项目一旦有任务即禁止修改前缀，避免历史编号语义漂移。前缀决定任务编号 `XH-24` 这类格式。
 
 ### 任务分组与看板
 
@@ -178,6 +178,7 @@ server/taskRules.ts   任务依赖公共校验（生效值、同项目可见性�
 server/validation.ts  任务字段统一校验（枚举/日期/长度/负责人/数组）
 server/wecomCrypto.ts 企微 API 接收消息签名与 AES 加解密
 server/wecomApi.ts    企微 access_token 缓存、应用消息推送、工作台模板/数据与通讯录查询
+server/projectPrefix.ts   项目前缀格式校验、原子查重与按名称建议
 server/wecomWorkbench.ts 企微工作台关键数据计算、模板设置与按用户同步
 server/passwordCode.ts   企微验证码生成、哈希存储、发送与一次性校验
 server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai + collections + personal）

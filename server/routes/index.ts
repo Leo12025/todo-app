@@ -6,6 +6,7 @@ import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
 import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
 import { validateTaskFields, type TaskPatch } from '../validation.js';
+import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken, suggestProjectPrefixes } from '../projectPrefix.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
 import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
 import {
@@ -245,24 +246,39 @@ api.get('/projects', (req, res) => {
   res.json(ok(rows.map((r) => projectDto(r, me, badgeMap.get(r.id as string) ?? []))));
 });
 
+// 根据项目名称推荐可用编号前缀（已占用/非法格式自动跳过）
+api.get('/projects/suggest-prefix', (req, res) => {
+  const name = String(req.query.name ?? '').slice(0, 100);
+  const excludeId = typeof req.query.excludeId === 'string' ? req.query.excludeId : undefined;
+  res.json(ok(suggestProjectPrefixes(name, excludeId)));
+});
+
 api.post('/projects', requireAdmin, (req, res) => {
   const { name, codePrefix, ownerId = currentActor(req), description, memberIds, visibility = 'private' } = req.body as {
     name: string; codePrefix: string; ownerId?: string; description?: string; memberIds?: string[]; visibility?: ProjectVisibility;
   };
-  if (!name?.trim() || !codePrefix?.trim()) return res.status(400).json(fail('项目名称与编号前缀必填'));
-  const prefix = codePrefix.trim().toUpperCase();
-  if (db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=?').get(prefix)) {
-    return res.status(400).json(fail('编号前缀已存在'));
-  }
+  if (!name?.trim()) return res.status(400).json(fail('项目名称必填'));
+  const prefixErr = validateProjectPrefix(codePrefix);
+  if (prefixErr) return res.status(400).json(fail(prefixErr));
   if (!VISIBILITIES.has(visibility)) return res.status(400).json(fail('项目可见性无效'));
+  const prefix = normalizeProjectPrefix(codePrefix);
   const id = `p-${uid().slice(0, 8)}`;
   const members = withOwner(memberIds ?? [], ownerId);
-  db.transaction(() => {
-    db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(id, name.trim(), prefix, 1, description ?? null, ownerId, JSON.stringify(members), now(), visibility);
-    // 项目成员在项目管理页配置，回写用户冗余字段保持成员页一致
-    refreshUsersProjectIds(members);
-  })();
+  try {
+    db.transaction(() => {
+      // 查重与写入同事务，消除并发间隙
+      if (isPrefixTaken(prefix)) throw new Error('编号前缀已存在，请显式更换');
+      db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,description,owner_id,member_ids,created_at,visibility) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, name.trim(), prefix, 1, description ?? null, ownerId, JSON.stringify(members), now(), visibility);
+      refreshUsersProjectIds(members);
+    })();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '';
+    if (msg.includes('编号前缀已存在') || msg.includes('UNIQUE constraint failed: projects.code_prefix')) {
+      return res.status(400).json(fail('编号前缀已存在，请显式更换'));
+    }
+    throw e;
+  }
   res.json(ok({ id, name: name.trim(), codePrefix: prefix, nextSeq: 1, description, ownerId, memberIds: members, createdAt: now(), visibility, status: 'ACTIVE' }));
 });
 
@@ -275,10 +291,13 @@ api.patch('/projects/:id', (req, res) => {
   const sets: string[] = []; const values: unknown[] = [];
   if ('name' in patch) { sets.push('name=?'); values.push(patch.name?.trim() || row.name); }
   if ('codePrefix' in patch) {
-    const prefix = patch.codePrefix?.trim().toUpperCase();
-    if (!prefix) return res.status(400).json(fail('编号前缀不能为空'));
-    if (db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=? AND id<>?').get(prefix, req.params.id)) {
-      return res.status(400).json(fail('编号前缀已存在'));
+    const prefixErr = validateProjectPrefix(patch.codePrefix);
+    if (prefixErr) return res.status(400).json(fail(prefixErr));
+    const prefix = normalizeProjectPrefix(patch.codePrefix);
+    if (prefix !== row.code_prefix.toUpperCase()) {
+      const taskCount = (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id=?').get(req.params.id) as { n: number }).n;
+      if (taskCount > 0) return res.status(400).json(fail('该项目已有任务，不能修改编号前缀，以免历史任务编号与新前缀不一致'));
+      if (isPrefixTaken(prefix, req.params.id)) return res.status(400).json(fail('编号前缀已存在，请显式更换'));
     }
     sets.push('code_prefix=?'); values.push(prefix);
   }
@@ -296,12 +315,23 @@ api.patch('/projects/:id', (req, res) => {
     values.push(patch.visibility, now(), currentActor(req));
   }
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
-  db.transaction(() => {
-    db.prepare(`UPDATE projects SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
-    if ('memberIds' in patch || 'ownerId' in patch) {
-      syncProjectMembersToUsers(JSON.parse(row.member_ids as string) as string[], nextMembers);
+  try {
+    db.transaction(() => {
+      if ('codePrefix' in patch && isPrefixTaken(normalizeProjectPrefix(patch.codePrefix), req.params.id)) {
+        throw new Error('编号前缀已存在，请显式更换');
+      }
+      db.prepare(`UPDATE projects SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
+      if ('memberIds' in patch || 'ownerId' in patch) {
+        syncProjectMembersToUsers(JSON.parse(row.member_ids as string) as string[], nextMembers);
+      }
+    })();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '';
+    if (msg.includes('编号前缀已存在') || msg.includes('UNIQUE constraint failed: projects.code_prefix')) {
+      return res.status(400).json(fail('编号前缀已存在，请显式更换'));
     }
-  })();
+    throw e;
+  }
   const updated = projectRow(req.params.id)!;
   res.json(ok({
     id: updated.id, name: updated.name, codePrefix: updated.code_prefix, nextSeq: updated.next_seq,
