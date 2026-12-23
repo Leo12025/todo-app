@@ -129,6 +129,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     wecomCorpId: '',
     wecomAgentId: '',
     wecomSecret: '',
+    wecomCallbackToken: '',
+    wecomCallbackAesKey: '',
     events: { ASSIGNED: true, STATUS_CHANGED: true, COMMENT_ADDED: true, DUE_SOON: true, OVERDUE: true },
     remindBeforeDays: 1,
   },

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { businessToday, businessDayStartIso, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
-import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig } from '../server/config.ts';
+import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey } from '../server/config.ts';
+import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 
 test('业务时区自然日与去重起点一致', () => {
   const today = businessToday();
@@ -62,4 +63,29 @@ test('配置校验、脱敏与深合并防护', () => {
   const merged = mergeConfig(config, JSON.parse('{"__proto__":{"polluted":true},"brand":{"name":"测试"}}'));
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
   assert.equal(merged.brand.name, '测试');
+
+  const withCallback = structuredClone(config);
+  withCallback.notification.wecomCallbackToken = 'my-token';
+  withCallback.notification.wecomCallbackAesKey = 'A'.repeat(43);
+  assert.equal(validateConfig(withCallback), null);
+  assert.equal(maskSecrets(withCallback).notification.wecomCallbackToken, '******');
+  assert.equal(maskSecrets(withCallback).notification.wecomCallbackAesKey, '******');
+  assert.equal(publicConfigFor(withCallback, false).notification.wecomCallbackToken, '');
+  withCallback.notification.wecomCallbackAesKey = 'too-short';
+  assert.ok(validateConfig(withCallback));
+});
+
+test('企微 API 接收消息加解密与签名校验', () => {
+  const aesKey = 'A'.repeat(42) + 'B'; // 43 位合法 Base64，解码 32 字节
+  assert.equal(isValidAesKey(aesKey), true);
+  assert.equal(isValidAesKey('short'), false);
+  const corpId = 'ww-test-corp';
+  const plain = '<xml><ToUserName><![CDATA[ww-test-corp]]></ToUserName><Content><![CDATA[你好]]></Content></xml>';
+  const encrypted = encryptWecomMessage(aesKey, plain, corpId);
+  assert.equal(decryptWecomMessage(aesKey, encrypted, corpId), plain);
+  assert.throws(() => decryptWecomMessage(aesKey, encrypted, 'ww-other-corp'));
+  const sig = wecomSignature('token', '1700000000', 'nonce', encrypted);
+  assert.equal(verifyWecomSignature('token', '1700000000', 'nonce', encrypted, sig), true);
+  assert.equal(verifyWecomSignature('token', '1700000000', 'nonce', encrypted, '0'.repeat(40)), false);
+  assert.equal(verifyWecomSignature('token', '9999999999', 'nonce', encrypted, sig), false);
 });

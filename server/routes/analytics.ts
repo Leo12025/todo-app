@@ -108,8 +108,11 @@ analytics.post('/config/import', requireAdmin, (req, res) => {
   // 深合并已知字段，保留当前 Secret（导入文件里的脱敏值不覆盖），并做关键字段校验
   const next = mergeConfig(current, incoming);
   next.notification.wecomSecret = current.notification.wecomSecret;
-  if (incoming.notification?.groupRobotWebhook === '******' || !incoming.notification?.groupRobotWebhook) {
-    next.notification.groupRobotWebhook = current.notification.groupRobotWebhook;
+  for (const key of ['wecomCallbackToken', 'wecomCallbackAesKey', 'groupRobotWebhook'] as const) {
+    const incomingVal = incoming.notification?.[key];
+    if (incomingVal === '******' || !incomingVal) {
+      (next.notification as unknown as Record<string, unknown>)[key] = current.notification[key];
+    }
   }
   const invalid = validateConfig(next);
   if (invalid) return res.status(400).json(fail(invalid));

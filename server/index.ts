@@ -10,6 +10,7 @@ import { extensions } from './routes/extensions.js';
 import { analytics } from './routes/analytics.js';
 import { home } from './routes/home.js';
 import { authRoutes } from './routes/auth.js';
+import { wecomRoutes } from './routes/wecom.js';
 import { tagRoutes } from './routes/tags.js';
 import { recordRoutes } from './routes/records.js';
 import { aiRoutes } from './routes/ai.js';
@@ -47,6 +48,8 @@ app.get('/api/health', (_req, res) => {
 app.use(express.json({ limit: '2mb' }));
 // 认证接口公开（登录/二维码/回调/绑定），业务接口统一鉴权
 app.use('/api/auth', authRoutes);
+// 企微 API 接收回调由企微服务器无 Cookie 访问，必须放在 /api 鉴权之前
+app.use('/api/wecom', wecomRoutes);
 app.use('/api', requireAuth);
 app.use('/api', api);
 app.use('/api', social);

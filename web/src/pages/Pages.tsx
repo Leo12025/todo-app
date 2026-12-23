@@ -188,6 +188,12 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
       setWecomInfo(`已同步 ${r.synced} 位成员 · ${r.note}`);
     } catch (e) { setWecomInfo(e instanceof Error ? e.message : '同步失败'); }
   };
+  const testPush = async () => {
+    try {
+      const r = await api.post<{ toUser: string }>('/wecom/test-push', {});
+      setWecomInfo(`测试消息已推送给 ${r.toUser}`);
+    } catch (e) { setWecomInfo(e instanceof Error ? e.message : '推送失败'); }
+  };
   const wecomLogin = async () => {
     try {
       const r = await api.get<{ url: string; real: boolean }>('/auth/wecom/url');
@@ -228,8 +234,11 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <label className="field"><span>AgentID</span><input value={draft.notification.wecomAgentId} onChange={(e) => set(['notification', 'wecomAgentId'], e.target.value)} /></label>
         <label className="field"><span>Secret</span><input type="password" value={draft.notification.wecomSecret} onChange={(e) => set(['notification', 'wecomSecret'], e.target.value)} /></label>
         <label className="field"><span>群机器人 Webhook</span><input value={draft.notification.groupRobotWebhook ?? ''} onChange={(e) => set(['notification', 'groupRobotWebhook'], e.target.value)} /></label>
+        <label className="field"><span>回调 Token</span><input type="password" value={draft.notification.wecomCallbackToken ?? ''} onChange={(e) => set(['notification', 'wecomCallbackToken'], e.target.value)} /><small>企微应用「接收消息 → API 接收」中设置的 Token</small></label>
+        <label className="field"><span>EncodingAESKey</span><input type="password" value={draft.notification.wecomCallbackAesKey ?? ''} onChange={(e) => set(['notification', 'wecomCallbackAesKey'], e.target.value)} /><small>企微应用「接收消息 → API 接收」中设置的 43 位 EncodingAESKey</small></label>
+        <div className="field row"><span style={{ width: 140 }}>回调 URL</span><code>{window.location.origin}/api/wecom/callback</code><button onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/wecom/callback`)}>复制</button></div>
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
-        <div className="field row"><span style={{ width: 140 }}>身份与通讯录</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
+        <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button><button onClick={testPush}>测试应用推送</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
       </Card>
       <Card title="AI 能力（预留接口）">
         <label className="field"><span>启用 AI</span><input type="checkbox" checked={draft.ai?.enabled ?? false} onChange={(e) => set(['ai', 'enabled'], e.target.checked)} /><small>默认关闭；所有 AI 输出仅作草稿建议，不会自动写入业务数据</small></label>

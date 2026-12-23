@@ -55,6 +55,8 @@ function mergeDeep(base: Record<string, unknown>, patch: Record<string, unknown>
 export function maskSecrets(c: AppConfig): AppConfig {
   const safe = structuredClone(c);
   if (safe.notification.wecomSecret) safe.notification.wecomSecret = '******';
+  if (safe.notification.wecomCallbackToken) safe.notification.wecomCallbackToken = '******';
+  if (safe.notification.wecomCallbackAesKey) safe.notification.wecomCallbackAesKey = '******';
   if (safe.notification.groupRobotWebhook) safe.notification.groupRobotWebhook = '******';
   return safe;
 }
@@ -65,7 +67,8 @@ export function publicConfigFor(c: AppConfig, isAdmin: boolean): AppConfig {
   if (isAdmin) return maskSecrets(safe);
   safe.notification = {
     ...safe.notification,
-    wecomCorpId: '', wecomAgentId: '', wecomSecret: '', groupRobotWebhook: '',
+    wecomCorpId: '', wecomAgentId: '', wecomSecret: '',
+    wecomCallbackToken: '', wecomCallbackAesKey: '', groupRobotWebhook: '',
   };
   return safe;
 }
@@ -93,6 +96,14 @@ export function validateConfig(c: AppConfig): string | null {
   const days = c.notification?.remindBeforeDays;
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 30) return '提前提醒天数应为 0–30 的整数';
   if (c.notification?.events && typeof c.notification.events !== 'object') return '通知事件配置无效';
+  const token = c.notification?.wecomCallbackToken;
+  if (token && token !== '******' && (token.length < 3 || token.length > 32 || !/^[\x21-\x7e]+$/.test(token))) {
+    return '企微回调 Token 应为 3–32 位可见 ASCII 字符';
+  }
+  const aesKey = c.notification?.wecomCallbackAesKey;
+  if (aesKey && aesKey !== '******' && !isValidAesKey(aesKey)) {
+    return '企微回调 EncodingAESKey 应为 43 位 Base64 字符（解码后 32 字节）';
+  }
   const webhook = c.notification?.groupRobotWebhook;
   if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {
     return '企微群机器人地址须为 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...';
@@ -107,6 +118,11 @@ export function validateConfig(c: AppConfig): string | null {
     if (ai.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ai.apiKeyEnv)) return 'AI 密钥环境变量名无效';
   }
   return null;
+}
+
+export function isValidAesKey(raw: string): boolean {
+  if (!/^[A-Za-z0-9+/]{43}$/.test(raw)) return false;
+  return Buffer.from(raw + '=', 'base64').length === 32;
 }
 
 function isWeComWebhook(raw: string): boolean {

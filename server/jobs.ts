@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { db, DATA_DIR } from './db.js';
 import { getConfig } from './config.js';
 import { BUSINESS_TZ, businessDayStartIso, businessToday } from './env.js';
+import { sendWeComAppMessage } from './wecomApi.js';
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backup');
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
@@ -42,29 +43,45 @@ function schedule(name: string, expression: string, fn: () => void | Promise<voi
 
 async function pushWecom(text: string) {
   const config = getConfig();
-  const webhook = config.notification.groupRobotWebhook as string | undefined;
-  if (!config.notification.wecomEnabled || !webhook) return false;
-  try {
-    // 只向企微官方 Webhook 域名发起请求，并禁用重定向，防止出站 SSRF
-    const u = new URL(webhook);
-    if (u.protocol !== 'https:' || u.hostname !== 'qyapi.weixin.qq.com' || u.pathname !== '/cgi-bin/webhook/send') {
-      log('REMINDER', 'daily', 'FAILED', 'Webhook 地址不受信任');
-      return false;
+  if (!config.notification.wecomEnabled) return false;
+  let sent = false;
+
+  // 渠道一：企微应用消息（推送给所有已绑定企微的成员）
+  const n = config.notification;
+  if (n.wecomCorpId && n.wecomAgentId && n.wecomSecret && n.wecomSecret !== '******') {
+    const users = (db.prepare(`SELECT wecom_user_id FROM users WHERE wecom_user_id IS NOT NULL AND wecom_user_id<>''`).all() as { wecom_user_id: string }[]).map((r) => r.wecom_user_id);
+    if (users.length) {
+      const result = await sendWeComAppMessage(config, users.join('|'), text);
+      log('REMINDER', 'app', result.ok ? 'SUCCESS' : 'FAILED', result.ok ? undefined : result.errmsg ?? `errcode ${result.errcode ?? 'unknown'}`);
+      sent = sent || result.ok;
     }
-    const res = await fetch(webhook, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'text', text: { content: text } }),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(5000),
-    });
-    const ok = res.ok;
-    log('REMINDER', 'daily', ok ? 'SUCCESS' : 'FAILED', ok ? undefined : `HTTP ${res.status}`);
-    return ok;
-  } catch (e) {
-    log('REMINDER', 'daily', 'FAILED', e instanceof Error ? e.message : 'unknown');
-    return false;
   }
+
+  // 渠道二：企微群机器人 Webhook
+  const webhook = n.groupRobotWebhook;
+  if (webhook && webhook !== '******') {
+    try {
+      // 只向企微官方 Webhook 域名发起请求，并禁用重定向，防止出站 SSRF
+      const u = new URL(webhook);
+      if (u.protocol !== 'https:' || u.hostname !== 'qyapi.weixin.qq.com' || u.pathname !== '/cgi-bin/webhook/send') {
+        log('REMINDER', 'webhook', 'FAILED', 'Webhook 地址不受信任');
+      } else {
+        const res = await fetch(webhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ msgtype: 'text', text: { content: text } }),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5000),
+        });
+        const ok = res.ok;
+        log('REMINDER', 'webhook', ok ? 'SUCCESS' : 'FAILED', ok ? undefined : `HTTP ${res.status}`);
+        sent = sent || ok;
+      }
+    } catch (e) {
+      log('REMINDER', 'webhook', 'FAILED', e instanceof Error ? e.message : 'unknown');
+    }
+  }
+  return sent;
 }
 
 // 每 10 分钟扫描到期 / 逾期任务，生成站内收件箱消息（按业务自然日去重）

@@ -269,6 +269,8 @@ export interface AppConfig {
     wecomCorpId: string;
     wecomAgentId: string;
     wecomSecret: string;
+    wecomCallbackToken?: string;
+    wecomCallbackAesKey?: string;
     groupRobotWebhook?: string;
     events: Record<string, boolean>;
     remindBeforeDays: number;

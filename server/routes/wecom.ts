@@ -1,0 +1,136 @@
+import express, { Router, type Request, type Response } from 'express';
+import { db } from '../db.js';
+import { getConfig } from '../config.js';
+import { PUBLIC_BASE_URL } from '../env.js';
+import { requireAuth, requireAdmin } from '../auth.js';
+import { decryptWecomMessage, encryptWecomMessage, verifyWecomSignature, wecomSignature } from '../wecomCrypto.js';
+import { getWeComUserName, sendWeComAppMessage } from '../wecomApi.js';
+import type { ApiResponse } from '@shared/types';
+
+// 企微「设置 API 接收」回调：必须挂载在 /api requireAuth 之前，供企微服务器无 Cookie 访问
+export const wecomRoutes = Router();
+
+const uid = () => globalThis.crypto.randomUUID();
+const now = () => new Date().toISOString();
+const ok = <T>(data: T, message = 'ok'): ApiResponse<T> => ({ code: 0, data, message });
+const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: null, message });
+
+function logCallback(status: string, error?: string, targetId = 'callback') {
+  try {
+    db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
+      VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'MESSAGE', targetId, 'INBOUND', status, error ?? null, now());
+  } catch (e) { console.error('[wecom] log failed:', e); }
+}
+
+function xmlField(xml: string, tag: string): string {
+  const m = xml.match(new RegExp(`<${tag}>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([\\s\\S]*?))</${tag}>`));
+  return m ? (m[1] ?? m[2] ?? '') : '';
+}
+
+function validTimestamp(raw: string): boolean {
+  const ts = Number(raw);
+  return Number.isInteger(ts) && Math.abs(ts - Math.floor(Date.now() / 1000)) <= 300;
+}
+
+function callbackCredentials() {
+  const c = getConfig().notification;
+  const token = c.wecomCallbackToken;
+  const aesKey = c.wecomCallbackAesKey;
+  const corpId = c.wecomCorpId;
+  if (!token || token === '******' || !aesKey || aesKey === '******' || !corpId) return null;
+  return { token, aesKey, corpId, config: getConfig() };
+}
+
+// GET：企微配置「接收消息」时的 URL 所有权验证，需原样返回解密后的 echostr
+wecomRoutes.get('/callback', (req, res) => {
+  const cred = callbackCredentials();
+  if (!cred) return res.status(400).type('text/plain').send('callback not configured');
+  const { msg_signature: sig, timestamp, nonce, echostr } = req.query as Record<string, string>;
+  if (!validTimestamp(timestamp ?? '') || !verifyWecomSignature(cred.token, timestamp, nonce, echostr ?? '', sig ?? '')) {
+    logCallback('FAILED', 'URL 验证签名或时间戳无效');
+    return res.status(403).type('text/plain').send('invalid signature');
+  }
+  try {
+    const plain = decryptWecomMessage(cred.aesKey, echostr, cred.corpId);
+    logCallback('SUCCESS', undefined, 'verify');
+    res.type('text/plain').send(plain);
+  } catch (e) {
+    logCallback('FAILED', e instanceof Error ? e.message : 'decrypt failed');
+    res.status(400).type('text/plain').send('invalid message');
+  }
+});
+
+// POST：接收加密消息与事件回调（消息/事件在 5 秒内响应）
+wecomRoutes.post('/callback', express.text({ type: ['text/xml', 'application/xml', 'text/plain'], limit: '256kb' }), async (req: Request, res: Response) => {
+  const cred = callbackCredentials();
+  if (!cred) return res.status(400).type('text/plain').send('callback not configured');
+  const { msg_signature: sig, timestamp, nonce } = req.query as Record<string, string>;
+  const xml = typeof req.body === 'string' ? req.body : '';
+  const encrypt = xmlField(xml, 'Encrypt');
+  if (!validTimestamp(timestamp ?? '') || !encrypt || !verifyWecomSignature(cred.token, timestamp, nonce, encrypt, sig ?? '')) {
+    logCallback('FAILED', '回调签名或时间戳无效');
+    return res.status(403).type('text/plain').send('invalid signature');
+  }
+  let plain: string;
+  try {
+    plain = decryptWecomMessage(cred.aesKey, encrypt, cred.corpId);
+  } catch (e) {
+    logCallback('FAILED', e instanceof Error ? e.message : 'decrypt failed');
+    return res.status(400).type('text/plain').send('invalid message');
+  }
+  const from = xmlField(plain, 'FromUserName');
+  const msgType = xmlField(plain, 'MsgType');
+  const event = xmlField(plain, 'Event');
+  const content = xmlField(plain, 'Content');
+  const eventKey = xmlField(plain, 'EventKey');
+  const targetId = from || msgType || event || 'callback';
+
+  try {
+    if (event === 'subscribe' || event === 'unsubscribe') {
+      // 仅同步通讯录状态，不改动已有绑定关系
+      if (from) {
+        const name = event === 'subscribe' ? await getWeComUserName(cred.config, from) : from;
+        db.prepare(`INSERT INTO wecom_contacts (wecom_user_id,name,synced_at,bound_user_id) VALUES (?,?,?,NULL)
+          ON CONFLICT(wecom_user_id) DO UPDATE SET name=excluded.name, synced_at=excluded.synced_at`)
+          .run(from, name, now());
+        if (event === 'unsubscribe') {
+          db.prepare('UPDATE wecom_contacts SET bound_user_id=NULL WHERE wecom_user_id=?').run(from);
+        }
+      }
+      logCallback('SUCCESS', undefined, `${event}:${targetId}`);
+      return res.type('text/plain').send('success');
+    }
+    if (msgType === 'text') {
+      logCallback('SUCCESS', undefined, `text:${targetId}`);
+      const reply = `已收到：${content.slice(0, 40)}。请在序点系统中查看任务与提醒。`;
+      const replyXml = `<xml><ToUserName><![CDATA[${from}]]></ToUserName><FromUserName><![CDATA[${cred.corpId}]]></FromUserName>`
+        + `<CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime><MsgType><![CDATA[text]]></MsgType>`
+        + `<Content><![CDATA[${reply}]]></Content></xml>`;
+      const encrypted = encryptWecomMessage(cred.aesKey, replyXml, cred.corpId);
+      const signature = wecomSignature(cred.token, timestamp, nonce, encrypted);
+      return res.type('application/xml').send(
+        `<xml><Encrypt><![CDATA[${encrypted}]]></Encrypt><MsgSignature><![CDATA[${signature}]]></MsgSignature>`
+        + `<TimeStamp>${timestamp}</TimeStamp><Nonce><![CDATA[${nonce}]]></Nonce></xml>`,
+      );
+    }
+    logCallback('SUCCESS', undefined, `${event || eventKey || msgType}:${targetId}`);
+    res.type('text/plain').send('success');
+  } catch (e) {
+    logCallback('FAILED', e instanceof Error ? e.message : 'handle failed', targetId);
+    res.status(500).type('text/plain').send('error');
+  }
+});
+
+// 管理员主动测试企微应用推送，便于验证 CorpID/Secret/AgentID 与成员绑定
+wecomRoutes.post('/test-push', requireAuth, requireAdmin, async (req, res) => {
+  const config = getConfig();
+  const target = (db.prepare('SELECT wecom_user_id FROM users WHERE id=?').get(req.authUser!.id) as { wecom_user_id: string | null } | undefined)?.wecom_user_id;
+  const users = (db.prepare('SELECT wecom_user_id FROM users WHERE wecom_user_id IS NOT NULL AND wecom_user_id<>\'\'').all() as { wecom_user_id: string }[]).map((r) => r.wecom_user_id);
+  const toUser = target || users.join('|');
+  if (!toUser) return res.status(400).json(fail('当前没有已绑定企微的成员，无法发送应用消息测试', 400));
+  const result = await sendWeComAppMessage(config, toUser, '【序点】企业微信推送连通性测试');
+  db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
+    VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', 'test-push', 'OUTBOUND', result.ok ? 'SUCCESS' : 'FAILED', result.errmsg ?? null, now());
+  if (!result.ok) return res.status(400).json(fail(result.errmsg || `企微推送失败（errcode ${result.errcode ?? '未知'}）`, 400));
+  res.json(ok({ toUser, callbackUrl: `${PUBLIC_BASE_URL}/api/wecom/callback` }, '测试推送已发送'));
+});

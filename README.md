@@ -104,9 +104,10 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 全局搜索 | ✅ | ⌘K / Ctrl+K 打开，搜索任务名、编号、留言正文 |
 | 任务模板 | ✅ | 创建模板，一键批量生成任务（编号事务自增） |
 | 归档与恢复 | ✅ | 批量归档，归档区查看与恢复 |
-| 企业微信通知 | ✅ 框架 | 群机器人 Webhook 推送、到期提醒、每日 09:00 摘要、02:00 备份、同步日志；需配置凭据 |
-| 企业微信扫码登录 | ✅ | 已绑定身份扫码直达首页；未绑定跳 `/bind` 用内部账号密码绑定后登录；真实凭据可选，缺省为演示扫码 |
-| 企微通讯录同步 | ✅ 框架 | 设置页提供入口；演示模式用本地用户模拟通讯录 |
+| 企业微信通知 | ✅ | 企微应用消息推送（发给所有已绑定成员）+ 群机器人 Webhook；到期提醒、每日 09:00 摘要、02:00 备份、同步日志；设置页提供「测试应用推送」 |
+| 企微 API 接收回调 | ✅ | 企微应用「接收消息 → API 接收」：回调 URL `${PUBLIC_BASE_URL}/api/wecom/callback`（挂载在 `/api` 鉴权之前），GET 验签解密返回 `echostr`，POST 验签 + 5 分钟时间戳校验 + AES-256-CBC 解密，处理订阅/退订与文本消息（加密回复），同步通讯录并写 `wecom_sync_logs`；Token/EncodingAESKey 在设置页配置并脱敏 |
+| 企业微信扫码登录 | ✅ | 已绑定身份扫码直达首页；未绑定跳 `/bind` 用内部账号密码绑定后登录；已登录用户可在顶栏「个人设置」发起绑定（state 关联当前用户，回调免密直接绑定）或解绑；真实凭据可选，缺省为演示扫码 |
+| 企微通讯录同步 | ✅ 框架 | 设置页提供入口；演示模式用本地用户模拟通讯录；订阅/退订事件亦会同步联系人 |
 | 统计看板 | ✅ | 任务总数/完成率/逾期率、状态环形图、近 7 天趋势、成员工作量；支持按项目过滤 |
 | 任务依赖 | ✅ | 设置前置任务，前置未完成时禁止标记完成，自动阻止循环依赖 |
 | 配置导入导出 | ✅ | 设置页导出/导入 JSON，Secret 脱敏且导入保留当前密钥 |
@@ -115,7 +116,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 成员管理页 | ✅ | 成员列表（角色/所属项目/任务数/企微ID），新增、编辑、删除未关联任务的成员；所属项目与项目成员列表双向同步，负责人需先转交才能删除 |
 | UI 布局优化 | ✅ | 顶栏业务/管理分组、标题动态化、工具下拉收拢、窄屏详情返回、移动底部导航 |
 | 登录 / 鉴权 | ✅ | 用户名密码 + 企微扫码，httpOnly 会话 Cookie，未登录 401 自动跳登录页；审计/留言/私信/附件操作人均取登录用户 |
-| 登录账号管理 | ✅ | 成员管理页可设置登录用户名与密码（重置密码留空不改），企微 UserID 亦可由扫码绑定写入 |
+| 登录账号管理 | ✅ | 管理员在成员管理页设置登录用户名与密码（重置密码留空不改）；普通成员可在顶栏「个人设置」自助修改姓名、绑定/解绑企业微信 |
 | 安全加固 | ✅ | 管理员鉴权（配置/成员/项目/埋点/通讯录）、会话成员隔离、附件鉴权与魔数校验、登录失败限流有界清理、异步 scrypt、会话 token 哈希入库、OAuth state 校验、演示扫码禁绑管理员、配置凭据脱敏与企微 Webhook 域名白名单、依赖归属与结项只读校验、Secret 永不下发 |
 | 工程健壮性 | ✅ | 全局 JSON 错误处理、Express async 路由兜底、ErrorBoundary、事务化迁移与 checksum 校验、原子单实例锁、SIGTERM 优雅关闭与 WAL checkpoint、cron 防重叠与失败告警、在线备份与保留轮转、日志 TTL 清理、健康检查、核心单测 |
 | 交互完善 | ✅ | 主题色实时生效、动态日志中文描述、移动端「更多」菜单、新建任务弹窗、跨项目跳转、导航同步 URL、项目选择持久化 |
@@ -173,13 +174,15 @@ server/password.ts    异步 scrypt 密码哈希（+ 启动用同步版本）
 server/config.ts      配置缓存、深合并、字段校验
 server/taskRules.ts   任务依赖公共校验（生效值、同项目可见性与循环检测）
 server/validation.ts  任务字段统一校验（枚举/日期/长度/负责人/数组）
+server/wecomCrypto.ts 企微 API 接收消息签名与 AES 加解密
+server/wecomApi.ts    企微 access_token 缓存、应用消息推送与通讯录查询
 server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai + collections + personal）
 server/routes/home.ts 工作台聚合接口 GET /api/home
 server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖与筛选 SQL
 server/visibility.ts  项目与合集可见性、读写权限统一判定与路由守卫
 server/ai/provider.ts OpenAI 兼容协议适配器（环境变量密钥、超时、JSON 输出校验）
 server/jobs.ts        node-cron 4 定时任务（提醒/日报/备份）
-server/migrations/    SQL 迁移（001–011：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum）
+server/migrations/    SQL 迁移（001–012：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum/企微绑定 state）
 web/src/App.tsx       主界面（导航/路由/任务列表/详情/按分组看板）
 web/src/pages/        工作台/项目中心/个人空间/登录/绑定/收件箱/操作记录/消息/设置/统计/前置任务/项目管理/成员管理
 web/src/components/   看板/批量/模板/任务分组/归档/搜索/标注/新建任务/标签选择器/事件折叠记录单/项目合集维护弹窗/错误边界
@@ -270,7 +273,7 @@ npm run dev
 
 - **角色与权限边界**：`admin` 可访问项目/成员/设置/配置导入导出/埋点查询；`member` 仅业务操作，越权返回 403，前端同步隐藏管理入口。项目内任务写权限独立放开到项目负责人、项目成员与所属合集负责人；项目设置/可见性/结项仍限管理员或项目负责人。删除成员前校验项目/合集负责人身份，至少保留一名管理员。
 - **关联一致性**：成员↔项目关联以 `projects.member_ids` 为真相源，所有写入路径同步 `users.project_ids`；正式项目编号前缀大小写不敏感唯一；个人空间按 `user_id` 严格隔离。
-- **会话**：httpOnly + SameSite=Lax Cookie，库中只存 token 的 SHA-256；`secure` 按实际请求协议自动判断（HTTPS 或 `X-Forwarded-Proto: https`）。登录连续失败 5 次锁定 5 分钟；企微 OAuth 的 `state` 一次性校验，token 缓存绑定当前 CorpID/Secret。
+- **会话**：httpOnly + SameSite=Lax Cookie，库中只存 token 的 SHA-256；`secure` 按实际请求协议自动判断（HTTPS 或 `X-Forwarded-Proto: https`）。登录连续失败 5 次锁定 5 分钟；企微 OAuth 的 `state` 一次性校验（可携带发起绑定的用户 ID），token 缓存绑定当前 CorpID/Secret；API 接收回调采用 SHA1 签名常量时间比对 + 5 分钟时间戳窗口 + AES-256-CBC/corpId 校验，Token 与 EncodingAESKey 均脱敏存储。
 - **资源隔离**：附件需登录访问；私信读写与已读标记校验会话成员；收件箱已读校验归属；个人任务仅创建者可见可改删。
 - **数据保护**：配置深合并有深度/键名防护 + 字段校验（Webhook 仅允许企微官方域名，禁用重定向）；非管理员不接触企微凭据，`GET /api/config`、PATCH/导入导出响应统一脱敏（掩码 `******` 表示不修改）；上传先验权再按魔数落盘，附件统一 `nosniff`；任务字段、依赖归属与结项只读在服务端强制校验；迁移与版本记录同事务并校验 checksum。
 - **运行韧性**：`fs.openSync(..., 'wx')` 原子单实例锁；`SIGINT/SIGTERM` 触发 `wal_checkpoint(TRUNCATE)` 与关库释放锁；`journal_size_limit` 与定时 checkpoint 收敛 WAL；cron 任务 `noOverlap` + 失败写入 `wecom_sync_logs`；每日 02:00 在线备份（`db.backup` + 完整性校验 + 7 日/4 周/3 月轮转），03:00 清理过期会话与日志表。
@@ -279,7 +282,7 @@ npm run dev
 
 剩余项均需外部条件或属于长期增强，不阻塞日常使用：
 
-- 企微 OAuth 真实凭据对接（当前默认演示扫码；需在设置页填入 CorpID/AgentID/Secret、配置 `PUBLIC_BASE_URL` 为公网域名并与企微后台可信域名一致；若仍失败，按服务端 `[wecom] getuserinfo failed` 日志中的 errcode/errmsg 排查）
+- 企微真实凭据上线核对：在设置页填入 CorpID/AgentID/Secret（以及「接收消息 → API 接收」的 Token/EncodingAESKey），配置 `PUBLIC_BASE_URL` 为公网域名并与企微后台可信域名一致，将服务器出口公网 IP 加入「企业可信 IP」（errcode 60020）；若 OAuth 仍失败按 `[wecom] getuserinfo failed` 日志排查
 - 移动端拍照上传（手机/平板两套 UI 与底部导航已可用，拍照需真机调试）
 - 字段级权限（敏感任务可见范围，当前项目成员可见即可）
 - CI / 部署编排与备份恢复演练（当前提供 `npm run typecheck && npm test && npm run build` 与 `/api/health` 探针；异地备份与自动化流水线需按部署环境补齐）

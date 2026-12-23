@@ -56,9 +56,12 @@ api.get('/config', (req, res) => {
 api.patch('/config', requireAdmin, (req, res) => {
   const current = getConfig();
   const next = mergeConfig(current, req.body);
-  const body = (req.body as { notification?: { wecomSecret?: string; groupRobotWebhook?: string } })?.notification;
-  if (body?.wecomSecret === '******') next.notification.wecomSecret = current.notification.wecomSecret;
-  if (body?.groupRobotWebhook === '******') next.notification.groupRobotWebhook = current.notification.groupRobotWebhook;
+  const body = (req.body as { notification?: Record<string, unknown> })?.notification;
+  for (const key of ['wecomSecret', 'wecomCallbackToken', 'wecomCallbackAesKey', 'groupRobotWebhook'] as const) {
+    if (body?.[key] === '******') {
+      (next.notification as unknown as Record<string, unknown>)[key] = current.notification[key];
+    }
+  }
   const invalid = validateConfig(next);
   if (invalid) return res.status(400).json(fail(invalid));
   next.id = 'default'; next.updatedAt = now(); next.updatedBy = currentActor(req);
