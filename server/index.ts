@@ -16,7 +16,7 @@ import { aiRoutes } from './routes/ai.js';
 import { collectionRoutes } from './routes/collections.js';
 import { personalRoutes } from './routes/personal.js';
 import { requireAuth } from './auth.js';
-import { UPLOAD_DIR, db, releaseInstanceLock } from './db.js';
+import { DATA_DIR, UPLOAD_DIR, db, releaseInstanceLock } from './db.js';
 import { projectRow, canViewProject, NO_PERMISSION } from './visibility.js';
 import { seedTagSystem, migrateLegacyTags, needsLegacyMigration } from './tags.js';
 import './jobs.js';
@@ -120,8 +120,19 @@ if (isProd) {
   for (const prefix of ['/@fs', '/@vite', '/@id']) {
     app.use(prefix, (_req, res) => res.status(404).end());
   }
+  // 域名所有权 / 第三方验证文件放在 data/verify/：随构建保留、不入代码仓库
+  const verifyDir = path.join(DATA_DIR, 'verify');
+  fs.mkdirSync(verifyDir, { recursive: true });
+  app.use(express.static(verifyDir, { index: false, dotfiles: 'deny' }));
   app.use(express.static(webDir));
-  app.get('*', (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api/')) return res.status(404).json({ code: 404, data: null, message: '接口不存在' });
+    // 静态资源类路径不存在时返回 404，避免 SPA 回退返回 index.html 干扰域名校验与探针
+    if (req.path.startsWith('/.well-known/') || /\.(txt|json|xml|csv|pdf|png|jpe?g|gif|webp|svg|ico|woff2?)$/i.test(req.path)) {
+      return res.status(404).end();
+    }
+    res.sendFile(path.join(webDir, 'index.html'));
+  });
 } else if (SEPARATE_DEV) {
   // 分离模式：后端只提供 API，前端由 npm run dev:web（WEB_PORT）独立启动并代理到这里
   console.log(`[server] API-only mode, web dev server expected at http://localhost:${WEB_PORT}`);

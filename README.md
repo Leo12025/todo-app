@@ -65,7 +65,7 @@ ALLOWED_HOSTS=todo.example.com
 PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 ```
 
-反向代理需把请求转发到 `HOST:PORT`；若走 HTTPS，热更新 WebSocket（`HMR_PORT`）可能需要额外代理或配置 `clientPort`，页面功能本身不受影响。用 `npm start` 生产模式时由 Express 直接提供静态资源，不经过 Vite，无此限制。注意：开发模式的 Vite 中间件仅允许本机回环访问（HMR 绑定 `127.0.0.1`、`fs.strict` 限制项目根），公网域名访问会返回 403，避免泄露 `/@fs/` 本地路径与源码——正式部署必须先 `npm run build` 再 `npm start`。
+反向代理需把请求转发到 `HOST:PORT`；若走 HTTPS，热更新 WebSocket（`HMR_PORT`）可能需要额外代理或配置 `clientPort`，页面功能本身不受影响。用 `npm start` 生产模式时由 Express 直接提供静态资源，不经过 Vite，无此限制。注意：开发模式的 Vite 中间件仅允许本机回环访问（HMR 绑定 `127.0.0.1`、`fs.strict` 限制项目根），公网域名访问会返回 403，避免泄露 `/@fs/` 本地路径与源码——正式部署必须先 `npm run build` 再 `npm start`。企业微信等平台要求放在网站根目录的域名所有权校验文件（如 `WWW_verify_xxx.txt`），放到 `data/verify/` 即可通过 `https://域名/文件名` 直接访问（生产模式优先于 `dist/web`，不受 `npm run build` 清空影响且不会入库）；此类静态路径不存在时返回 404，不会回退成首页 HTML。
 
 品牌名、主题色、任务状态、通知规则与企业微信凭据都在「设置」页可视化配置（存入 `app_config`），不走环境变量。
 
