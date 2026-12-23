@@ -101,6 +101,8 @@ button { cursor: pointer; }
 .task-row.selected::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--primary); }
 .task-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .task-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-dot-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; padding: 2px; border-radius: 50%; cursor: pointer; flex: 0 0 auto; }
+.status-dot-btn:hover { background: var(--primary-soft); box-shadow: 0 0 0 2px var(--primary-soft); }
 .status-dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--gray); flex: 0 0 auto; }
 .status-dot.half { border-color: var(--yellow); background: linear-gradient(90deg, var(--yellow) 50%, transparent 50%); }
 .status-dot.check { border-color: var(--green); background: var(--green); position: relative; }

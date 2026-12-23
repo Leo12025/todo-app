@@ -620,10 +620,10 @@ export default function App() {
               </div>
               <div className="task-scroll">
                 <Group title={`未完成 ${undone.length}`} open={showTodo} onToggle={() => setShowTodo(!showTodo)}>
-                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} />)}
+                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
                 </Group>
                 <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
-                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} />)}
+                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
                 </Group>
               </div>
             </>
@@ -879,13 +879,23 @@ function Group({ title, open, onToggle, children }: { title: string; open: boole
   );
 }
 
-const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck }: { task: Task; selected: boolean; wide?: boolean; statuses: { key: string; label: string }[]; userName: string; onSelect: () => void; checked: boolean; onCheck: (c: boolean) => void }) {
+const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck, onToggleStatus }: {
+  task: Task; selected: boolean; wide?: boolean; statuses: { key: string; label: string }[]; userName: string;
+  onSelect: () => void; checked: boolean; onCheck: (c: boolean) => void; onToggleStatus: (status: TaskStatus) => void;
+}) {
+  const nextStatus: TaskStatus = task.status === 'DONE' ? 'TODO' : 'DONE';
   return (
     <div className={`task-row${selected ? ' selected' : ''}`} onClick={onSelect}>
       {wide && <div className="cell-code">{task.code}</div>}
       <div className="task-name">
         <input type="checkbox" checked={checked} onClick={(e) => e.stopPropagation()} onChange={(e) => onCheck(e.target.checked)} />
-        <StatusDot status={task.status} /><span>{task.title}</span>
+        <button type="button" className="status-dot-btn"
+          title={task.status === 'DONE' ? '标记为未开始' : '标记为已完成'}
+          aria-label={task.status === 'DONE' ? '标记为未开始' : '标记为已完成'}
+          onClick={(e) => { e.stopPropagation(); onToggleStatus(nextStatus); }}>
+          <StatusDot status={task.status} />
+        </button>
+        <span>{task.title}</span>
         {(task.tagRefs ?? []).slice(0, 3).map((t) => (
           <span key={t.id} className="tag-chip mini" style={{ '--tag-color': t.color ?? '#2563EB' } as React.CSSProperties}>{t.name}</span>
         ))}
