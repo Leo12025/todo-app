@@ -66,7 +66,8 @@ loadEnvFiles();
 /** 端口校验：非法值快速失败，避免 Vite 代理指向错误端口后难以排查 */
 export function portOf(value: string | undefined, fallback: number, name: string): number {
   if (value === undefined || value === '') return fallback;
-  const n = Number(value);
+  if (!/^\d+$/.test(value.trim())) throw new Error(`[env] ${name} 必须是 1–65535 的整数，当前为 "${value}"`);
+  const n = Number(value.trim());
   if (!Number.isInteger(n) || n < 1 || n > 65535) {
     throw new Error(`[env] ${name} 必须是 1–65535 的整数，当前为 "${value}"`);
   }
@@ -110,3 +111,31 @@ export const SEPARATE_DEV = process.env.SEPARATE_DEV === '1';
 // 把推导结果写回 process.env，让既有代码（auth.ts 的 PUBLIC_BASE_URL 等）自动跟随
 if (process.env.PORT === undefined) process.env.PORT = String(SERVER_PORT);
 if (process.env.PUBLIC_BASE_URL === undefined) process.env.PUBLIC_BASE_URL = PUBLIC_BASE_URL;
+
+/** 业务时区：统一提醒、日报与统计的自然日口径，避免 UTC 与本地日混用 */
+export const BUSINESS_TZ = process.env.TZ || 'Asia/Shanghai';
+/** 可信反向代理跳数；0 表示不信任 X-Forwarded-* 头 */
+export const TRUST_PROXY = Math.max(0, Math.min(10, Number(process.env.TRUST_PROXY) || 0));
+
+const dayFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: BUSINESS_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const partsFormat = new Intl.DateTimeFormat('en-US', {
+  timeZone: BUSINESS_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+/** 业务时区下的今天（YYYY-MM-DD） */
+export function businessToday(at: Date = new Date()): string {
+  return dayFormat.format(at);
+}
+
+/** 业务时区下今天 00:00 对应的 UTC ISO 时间戳，用于按自然日去重 */
+export function businessDayStartIso(at: Date = new Date()): string {
+  const parts = partsFormat.formatToParts(at);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  const wallAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+  const offsetMs = wallAsUtc - Math.floor(at.getTime() / 1000) * 1000;
+  const [y, m, d] = businessToday(at).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d) - offsetMs).toISOString();
+}

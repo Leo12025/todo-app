@@ -1,6 +1,7 @@
 // 先加载 .env，确保 DEFAULT_PASSWORD / SEED_DEMO 等从文件生效
 import './env.js';
 import Database from 'better-sqlite3';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,52 +10,84 @@ import { hashPasswordSync } from './password.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(ROOT, 'data');
+export const DATA_DIR = process.env.TODO_DATA_DIR ? path.resolve(process.env.TODO_DATA_DIR) : path.join(ROOT, 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'attachments');
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-// 单实例锁：避免多个进程并发执行迁移与种子写入
+// 单实例锁：原子 O_EXCL 建锁，避免多个进程并发执行迁移与种子写入
 const LOCK_FILE = path.join(DATA_DIR, '.instance.lock');
+const LOCK_TOKEN = `${process.pid}:${crypto.randomUUID()}`;
+function isPidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
 function acquireInstanceLock() {
-  try {
-    if (fs.existsSync(LOCK_FILE)) {
-      const pid = Number(fs.readFileSync(LOCK_FILE, 'utf8').trim());
-      if (Number.isInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid, 0);
-          console.error(`[db] 已有实例在运行 (pid ${pid})，本次启动退出`);
-          process.exit(1);
-        } catch { /* 进程已不存在，接管锁 */ }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(LOCK_FILE, 'wx');
+      fs.writeFileSync(fd, LOCK_TOKEN);
+      fs.closeSync(fd);
+      return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      let pid = 0;
+      try { pid = Number(fs.readFileSync(LOCK_FILE, 'utf8').trim().split(':')[0]); } catch { /* ignore */ }
+      if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
+        console.error(`[db] 已有实例在运行 (pid ${pid})，本次启动退出`);
+        process.exit(1);
       }
+      try { fs.unlinkSync(LOCK_FILE); } catch { /* 已被对方清理 */ }
     }
-    fs.writeFileSync(LOCK_FILE, String(process.pid));
-  } catch (e) { console.warn('[db] 实例锁不可用：', e); }
+  }
+  throw new Error('[db] 无法获取单实例锁，请检查 data/.instance.lock');
 }
 acquireInstanceLock();
-process.on('exit', () => {
-  try { if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === String(process.pid)) fs.unlinkSync(LOCK_FILE); } catch { /* ignore */ }
-});
+export function releaseInstanceLock() {
+  try { if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === LOCK_TOKEN) fs.unlinkSync(LOCK_FILE); } catch { /* ignore */ }
+}
+process.on('exit', releaseInstanceLock);
 
 export const db = new Database(path.join(DATA_DIR, 'todo.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('busy_timeout = 5000');
 db.pragma('foreign_keys = ON');
+db.pragma('journal_size_limit = 10485760');
+db.pragma('wal_autocheckpoint = 1000');
 
 // 迁移
 db.exec(`CREATE TABLE IF NOT EXISTS migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`);
 const migrationDir = path.join(__dirname, 'migrations');
+const files = fs.readdirSync(migrationDir).filter((f) => /^\d+_[\w-]+\.sql$/.test(f)).sort();
 const applied = new Set(
   (db.prepare('SELECT version FROM migrations').all() as { version: number }[]).map((r) => r.version),
 );
-for (const file of fs.readdirSync(migrationDir).filter((f) => f.endsWith('.sql')).sort()) {
+const hasChecksum = !!db.prepare("SELECT 1 FROM pragma_table_info('migrations') WHERE name='checksum'").get();
+const checksumOf = (file: string) => crypto.createHash('sha256')
+  .update(fs.readFileSync(path.join(migrationDir, file), 'utf8')).digest('hex');
+
+// 校验已应用迁移未被修改，并为历史版本补齐 checksum，防止环境间 schema 漂移
+if (hasChecksum) {
+  for (const file of files) {
+    const version = Number(file.split('_')[0]);
+    if (!applied.has(version)) continue;
+    const row = db.prepare('SELECT checksum FROM migrations WHERE version=?').get(version) as { checksum: string | null } | undefined;
+    const sum = checksumOf(file);
+    if (!row?.checksum) db.prepare('UPDATE migrations SET checksum=? WHERE version=?').run(sum, version);
+    else if (row.checksum !== sum) throw new Error(`[db] 迁移 ${file} 已被修改，与已应用版本不一致`);
+  }
+}
+
+for (const file of files) {
   const version = Number(file.split('_')[0]);
   if (applied.has(version)) continue;
   const sql = fs.readFileSync(path.join(migrationDir, file), 'utf8');
   // 迁移与版本号写入同一事务，中途失败不会留下半套表
+  const sum = checksumOf(file);
   db.transaction(() => {
     db.exec(sql);
-    db.prepare('INSERT INTO migrations (version, applied_at) VALUES (?, ?)').run(version, new Date().toISOString());
+    if (hasChecksum) db.prepare('INSERT INTO migrations (version, applied_at, checksum) VALUES (?, ?, ?)').run(version, new Date().toISOString(), sum);
+    else db.prepare('INSERT INTO migrations (version, applied_at) VALUES (?, ?)').run(version, new Date().toISOString());
   })();
   console.log(`[db] applied migration ${file}`);
 }

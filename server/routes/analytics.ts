@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
-import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
+import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets } from '../config.js';
 import { visibleProjectIds } from '../visibility.js';
+import { businessToday } from '../env.js';
 import type { AppConfig, ApiResponse } from '@shared/types';
 
 export const analytics = Router();
@@ -19,6 +20,7 @@ analytics.get('/stats', (req, res) => {
   const scope = projectId ? (visible.includes(projectId) ? [projectId] : []) : visible;
   const inSql = scope.length ? scope.map(() => '?').join(',') : 'NULL';
   const where = `WHERE archived=0 AND project_id IN (${inSql})`;
+  const today = businessToday();
   const params = scope;
 
   const totals = db.prepare(`SELECT
@@ -26,22 +28,21 @@ analytics.get('/stats', (req, res) => {
       SUM(CASE WHEN status='TODO' THEN 1 ELSE 0 END) AS todo,
       SUM(CASE WHEN status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
       SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date < date('now') THEN 1 ELSE 0 END) AS overdue
-    FROM tasks ${where}`).get(...params) as Record<string, number>;
+      SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) AS overdue
+    FROM tasks ${where}`).get(today, ...scope) as Record<string, number>;
 
   const byAssignee = db.prepare(`SELECT u.id, u.name,
       COUNT(t.id) AS total,
       SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < date('now') THEN 1 ELSE 0 END) AS overdue
+      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
     FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.project_id IN (${inSql})
-    GROUP BY u.id ORDER BY total DESC`).all(...params) as Record<string, unknown>[];
+    GROUP BY u.id ORDER BY total DESC`).all(today, ...scope) as Record<string, unknown>[];
 
-  // 近 7 天创建 / 完成趋势（后端补零，前端直接画）
+  // 近 7 天创建 / 完成趋势（按业务时区补零，前端直接画）
   const dayList: string[] = [];
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(); d.setDate(d.getDate() - i);
-    dayList.push(d.toISOString().slice(0, 10));
+    dayList.push(businessToday(new Date(Date.now() - i * 86400000)));
   }
   const trendWhere = `WHERE archived=0 AND project_id IN (${inSql}) AND `;
   const createdRows = db.prepare(`SELECT substr(created_at,1,10) AS day, COUNT(*) AS n
@@ -96,9 +97,8 @@ analytics.get('/telemetry/summary', requireAdmin, (_req, res) => {
 analytics.get('/config/export', requireAdmin, (_req, res) => {
   const config = getConfig();
   // 导出时对 Secret 脱敏，避免明文外泄
-  const safe = structuredClone(config);
-  safe.notification.wecomSecret = safe.notification.wecomSecret ? '******' : '';
-  res.json(ok({ config: safe, exportedAt: now(), note: 'Secret 已脱敏，导入后需重新填写' }));
+  const safe = maskSecrets(config);
+  res.json(ok({ config: safe, exportedAt: now(), note: '凭据已脱敏，导入后需重新填写' }));
 });
 
 analytics.post('/config/import', requireAdmin, (req, res) => {
@@ -108,13 +108,14 @@ analytics.post('/config/import', requireAdmin, (req, res) => {
   // 深合并已知字段，保留当前 Secret（导入文件里的脱敏值不覆盖），并做关键字段校验
   const next = mergeConfig(current, incoming);
   next.notification.wecomSecret = current.notification.wecomSecret;
+  if (incoming.notification?.groupRobotWebhook === '******' || !incoming.notification?.groupRobotWebhook) {
+    next.notification.groupRobotWebhook = current.notification.groupRobotWebhook;
+  }
   const invalid = validateConfig(next);
   if (invalid) return res.status(400).json(fail(invalid));
   next.id = 'default'; next.updatedAt = now(); next.updatedBy = currentActor(req);
   saveConfig(next);
   db.prepare('INSERT INTO activities (id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?)')
     .run(uid(), '', currentActor(req), 'CONFIG_CHANGED', JSON.stringify({ imported: true }), now());
-  const safe = structuredClone(next);
-  safe.notification.wecomSecret = safe.notification.wecomSecret ? '******' : '';
-  res.json(ok(safe));
+  res.json(ok(maskSecrets(next)));
 });

@@ -1,5 +1,5 @@
 // 必须最先求值：把 .env 注入 process.env，供 db.ts / auth.ts 等读取
-import { SERVER_PORT, WEB_PORT, HOST, HMR_PORT, PUBLIC_BASE_URL, SEPARATE_DEV, ALLOWED_HOSTS } from './env.js';
+import { SERVER_PORT, WEB_PORT, HOST, HMR_PORT, PUBLIC_BASE_URL, SEPARATE_DEV, ALLOWED_HOSTS, TRUST_PROXY } from './env.js';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -16,7 +16,7 @@ import { aiRoutes } from './routes/ai.js';
 import { collectionRoutes } from './routes/collections.js';
 import { personalRoutes } from './routes/personal.js';
 import { requireAuth } from './auth.js';
-import { UPLOAD_DIR, db } from './db.js';
+import { UPLOAD_DIR, db, releaseInstanceLock } from './db.js';
 import { projectRow, canViewProject, NO_PERMISSION } from './visibility.js';
 import { seedTagSystem, migrateLegacyTags, needsLegacyMigration } from './tags.js';
 import './jobs.js';
@@ -27,6 +27,22 @@ if (seedTagSystem() || needsLegacyMigration()) migrateLegacyTags();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const app = express();
+if (TRUST_PROXY) app.set('trust proxy', TRUST_PROXY);
+
+if (process.cwd() !== ROOT) {
+  console.warn(`[server] 工作目录 ${process.cwd()} 与项目根 ${ROOT} 不一致，请从项目根启动以加载 .env`);
+}
+
+// 健康检查：供反向代理与运维探针使用，不暴露业务数据
+app.get('/api/health', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    const version = (db.prepare('SELECT MAX(version) AS v FROM migrations').get() as { v: number | null }).v ?? 0;
+    res.json({ ok: true, db: 'ok', migrations: version });
+  } catch {
+    res.status(503).json({ ok: false, db: 'error' });
+  }
+});
 
 app.use(express.json({ limit: '2mb' }));
 // 认证接口公开（登录/二维码/回调/绑定），业务接口统一鉴权
@@ -45,16 +61,22 @@ app.use('/api', personalRoutes);
 
 // 附件属于内部数据：必须登录，且所属项目对当前用户可见
 app.use('/uploads', requireAuth, (req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   const file = path.basename(req.path);
-  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE a.url LIKE ?
+  const url = `/uploads/${file}`;
+  if (file === 'sample-design.svg') return next(); // 内置示例图由下方专用路由提供
+  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE a.url=?
     UNION SELECT t.project_id FROM attachment_versions v
-      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id WHERE v.url LIKE ? LIMIT 1`)
-    .get(`%/${file}`, `%/${file}`) as { project_id: string } | undefined;
-  if (!ref) return next(); // 内置示例图等无任务归属的资源
+      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id WHERE v.url=? LIMIT 1`)
+    .get(url, url) as { project_id: string } | undefined;
+  if (!ref) return res.status(404).json({ code: 404, data: null, message: '附件不存在' });
   const p = projectRow(ref.project_id);
   if (!p || !canViewProject(req.authUser!, p)) {
     return res.status(403).json({ code: 403, data: null, message: NO_PERMISSION });
   }
+  // 仅允许浏览器内联展示已识别的图片，其余附件一律下载，避免同源 HTML/SVG 执行
+  const inline = /\.(png|jpe?g|gif|webp)$/i.test(file);
+  res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${file.replace(/["\\\r\n]/g, '')}"`);
   next();
 }, express.static(UPLOAD_DIR));
 
@@ -90,6 +112,10 @@ app.get('/uploads/sample-design.svg', requireAuth, (_req, res) => {
 const isProd = process.env.NODE_ENV === 'production';
 if (isProd) {
   const webDir = path.join(ROOT, 'dist/web');
+  if (!fs.existsSync(path.join(webDir, 'index.html'))) {
+    console.error('[server] 未找到 dist/web/index.html，请先执行 npm run build');
+    process.exit(1);
+  }
   app.use(express.static(webDir));
   app.get('*', (_req, res) => res.sendFile(path.join(webDir, 'index.html')));
 } else if (SEPARATE_DEV) {
@@ -116,8 +142,27 @@ app.use((err: Error & { type?: string; status?: number }, _req: express.Request,
   }
 });
 
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason));
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
+
 const shownHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
-app.listen(SERVER_PORT, HOST, () => {
+const server = app.listen(SERVER_PORT, HOST, () => {
   console.log(`[server] http://${shownHost}:${SERVER_PORT} (${isProd ? 'production' : 'development'})`);
   console.log(`[server] host=${HOST} webPort=${WEB_PORT} publicBase=${PUBLIC_BASE_URL}`);
 });
+
+let shuttingDown = false;
+function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] received ${signal}, shutting down...`);
+  server.close(() => {
+    try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('[db] checkpoint failed:', e); }
+    try { db.close(); } catch (e) { console.error('[db] close failed:', e); }
+    releaseInstanceLock();
+    process.exit(0);
+  });
+  setTimeout(() => { releaseInstanceLock(); process.exit(0); }, 5000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

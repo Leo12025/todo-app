@@ -41,7 +41,10 @@ function readCookie(req: Request, name: string): string | undefined {
   for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
     if (idx < 0) continue;
-    if (part.slice(0, idx).trim() === name) return decodeURIComponent(part.slice(idx + 1).trim());
+    if (part.slice(0, idx).trim() === name) {
+      try { return decodeURIComponent(part.slice(idx + 1).trim()); }
+      catch { return undefined; } // 畸形 Cookie 视为未登录，不触发 500
+    }
   }
   return undefined;
 }
@@ -111,6 +114,19 @@ export function asyncRoute(fn: (req: Request, res: Response, next: NextFunction)
 const attempts = new Map<string, { fails: number; until: number }>();
 const MAX_FAILS = 5;
 const LOCK_MS = 5 * 60 * 1000;
+const MAX_ATTEMPT_KEYS = 10000;
+
+function sweepAttempts() {
+  const now = Date.now();
+  for (const [k, v] of attempts) {
+    if (v.until > 0 ? v.until < now : v.fails > 0 && attempts.size > MAX_ATTEMPT_KEYS) attempts.delete(k);
+  }
+  while (attempts.size > MAX_ATTEMPT_KEYS) {
+    const oldest = attempts.keys().next().value;
+    if (oldest === undefined) break;
+    attempts.delete(oldest);
+  }
+}
 
 export function loginBlocked(key: string): number {
   const a = attempts.get(key);
@@ -120,6 +136,7 @@ export function loginBlocked(key: string): number {
   return 0;
 }
 export function loginFailed(key: string) {
+  sweepAttempts();
   const a = attempts.get(key) ?? { fails: 0, until: 0 };
   a.fails += 1;
   if (a.fails >= MAX_FAILS) a.until = Date.now() + LOCK_MS;
