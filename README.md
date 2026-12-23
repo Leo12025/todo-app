@@ -41,6 +41,9 @@ cp .env.example .env
 | `AI_API_KEY` | 空 | AI 能力的可选密钥；在「设置 → AI 能力」里填写环境变量名（默认 `AI_API_KEY`），密钥只从服务端环境变量读取，不入库、不回显 |
 | `SEED_DEMO` | `0` | `=1` 还原截图演示数据 |
 | `DEMO_MODE` | 开发环境开 / 生产环境关 | `=0` 强制关闭演示扫码；`=1` 在生产显式开启 |
+| `TZ` | `Asia/Shanghai` | 业务时区；提醒、日报与统计统一按此时区计算自然日 |
+| `TRUST_PROXY` | `0` | 可信反向代理跳数；设为 `1` 等正整数后才采信 `X-Forwarded-Proto` 判断 Cookie `secure` |
+| `TODO_DATA_DIR` | `data` | 数据目录覆盖（供单元测试隔离数据库，`npm test` 使用 `data/.test-run`） |
 | `NODE_ENV` | 由脚本设置 | `npm start` 自动设为 `production` |
 
 **两种运行方式**
@@ -68,7 +71,8 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 
 ## 首次运行
 
-- 自动建库 `data/todo.db`，执行 `server/migrations/*.sql`，只写入**系统默认值**：`app_config` 一条 + 1 个内置管理员账号。不导入任何项目、任务、留言等业务数据。
+- 自动建库 `data/todo.db`，执行 `server/migrations/*.sql`（001–011，带 checksum 校验防止历史迁移被篡改），只写入**系统默认值**：`app_config` 一条 + 1 个内置管理员账号。不导入任何项目、任务、留言等业务数据。
+- 服务提供 `GET /api/health` 健康检查（数据库连通性与迁移版本）；`npm run build` 串联 `tsc --noEmit`，`npm test` 运行核心纯函数回归测试。
 - 首次打开跳转登录页，登录后进入**工作台**（`/`）。内置管理员：`admin`（显示名同为 `admin`），初始密码 `123456`（scrypt 哈希存储，可用 `DEFAULT_PASSWORD` 覆盖）；登录后请到「成员管理」改名/改密并添加真实成员。
 - 企业微信登录：未配置凭据且 `DEMO_MODE` 开启时走演示扫码（三个白名单模拟身份）；已配置真实 CorpID/AgentID/Secret 时走官方 OAuth 二维码，回调校验一次性 `state`。回调 URL 由 `PUBLIC_BASE_URL` 推导，线上须与企微后台可信域名保持一致；token 缓存绑定当前 CorpID/Secret（更换凭据即时失效），失败时按凭据错误、扫码凭证失效、非企业成员（仅返回 OpenId）分类提示，并在服务端记录 `[wecom] getuserinfo failed` 日志便于排查 errcode；返回 60020 时登录页会直接提示把 `from ip` 中的出口公网 IP 加入企微应用「企业可信 IP」。
 - 默认品牌「序点」（XUDIAN），蓝色系配色：主色 `#2563EB`、浅底 `#EFF6FF`、登录页品牌面深蓝渐变 `#172554 → #1D4ED8 → #2563EB`；logo 为三条递短序列线 + 末端落点的 SVG 标记（`web/src/components/BrandLogo.tsx`），顶栏与登录页共用，颜色跟随主色配置。名称与主色可在设置页修改，登录页会同步读取 `/api/auth/brand`。
@@ -89,7 +93,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 编号自增 | ✅ | 事务内 `next_seq + 1`，XH-24 → XH-25；项目 `codePrefix` 全局大小写不敏感唯一 |
 | 乐观更新 | ✅ | 状态/负责人/留言先改 UI，失败回滚 |
 | 自动判断优先级 | ✅ | 规则引擎，命中关键词自动填 HIGH，标记「自动」可覆盖 |
-| 附件上传 | ✅ | 详情区「+ 上传」，图片/文本/PDF，20MB 限制 |
+| 附件上传 | ✅ | 详情区「+ 上传」，PNG/JPEG/GIF/WebP/PDF/TXT，20MB 限制；鉴权前置 + 文件头魔数校验，静态响应 `nosniff` + 非图片下载 |
 | 收件箱 | ✅ | 指派/状态/留言/@/到期/逾期消息，标记已读 |
 | 操作记录 | ✅ | 全局审计日志，按项目过滤 |
 | 私信/群聊 | ✅ | 一对一自动去重、群聊、未读数、乐观发送 |
@@ -112,8 +116,8 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | UI 布局优化 | ✅ | 顶栏业务/管理分组、标题动态化、工具下拉收拢、窄屏详情返回、移动底部导航 |
 | 登录 / 鉴权 | ✅ | 用户名密码 + 企微扫码，httpOnly 会话 Cookie，未登录 401 自动跳登录页；审计/留言/私信/附件操作人均取登录用户 |
 | 登录账号管理 | ✅ | 成员管理页可设置登录用户名与密码（重置密码留空不改），企微 UserID 亦可由扫码绑定写入 |
-| 安全加固 | ✅ | 管理员鉴权（配置/成员/项目/埋点）、会话成员隔离、附件鉴权、登录失败限流、异步 scrypt、会话 token 哈希入库、OAuth state 校验、演示扫码白名单、配置深合并与校验、PNG 魔数校验、Secret 永不下发 |
-| 工程健壮性 | ✅ | 全局 JSON 错误处理、ErrorBoundary、事务化迁移、单实例启动锁、配置缓存、备份目录自检、node-cron 4（audit 0 漏洞） |
+| 安全加固 | ✅ | 管理员鉴权（配置/成员/项目/埋点/通讯录）、会话成员隔离、附件鉴权与魔数校验、登录失败限流有界清理、异步 scrypt、会话 token 哈希入库、OAuth state 校验、演示扫码禁绑管理员、配置凭据脱敏与企微 Webhook 域名白名单、依赖归属与结项只读校验、Secret 永不下发 |
+| 工程健壮性 | ✅ | 全局 JSON 错误处理、Express async 路由兜底、ErrorBoundary、事务化迁移与 checksum 校验、原子单实例锁、SIGTERM 优雅关闭与 WAL checkpoint、cron 防重叠与失败告警、在线备份与保留轮转、日志 TTL 清理、健康检查、核心单测 |
 | 交互完善 | ✅ | 主题色实时生效、动态日志中文描述、移动端「更多」菜单、新建任务弹窗、跨项目跳转、导航同步 URL、项目选择持久化 |
 | 标签体系 | ✅ | 5 个系统标签组（任务类型/业务场景/风险状态/优先级/协作角色）共 40 个标签；自定义标签组与标签、任务多选、按组折叠搜索与快捷新建；同组 OR、跨组 AND 的跨项目筛选 |
 | 项目可见性 | ✅ | 公开/私密（member 预留）；所有项目/任务/统计/搜索/附件接口统一服务端权限过滤，私密项目不泄露；切公开需二次确认 |
@@ -167,18 +171,20 @@ server/index.ts       Express 入口，API + 静态资源 + 全局鉴权/错误�
 server/auth.ts        会话、requireAuth/requireAdmin、限流、OAuth state、绑定票据
 server/password.ts    异步 scrypt 密码哈希（+ 启动用同步版本）
 server/config.ts      配置缓存、深合并、字段校验
-server/taskRules.ts   任务依赖公共校验（单条与批量共用）
+server/taskRules.ts   任务依赖公共校验（生效值、同项目可见性与循环检测）
+server/validation.ts  任务字段统一校验（枚举/日期/长度/负责人/数组）
 server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai + collections + personal）
 server/routes/home.ts 工作台聚合接口 GET /api/home
 server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖与筛选 SQL
 server/visibility.ts  项目与合集可见性、读写权限统一判定与路由守卫
 server/ai/provider.ts OpenAI 兼容协议适配器（环境变量密钥、超时、JSON 输出校验）
 server/jobs.ts        node-cron 4 定时任务（提醒/日报/备份）
-server/migrations/    SQL 迁移（001–010：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组）
+server/migrations/    SQL 迁移（001–011：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum）
 web/src/App.tsx       主界面（导航/路由/任务列表/详情/按分组看板）
 web/src/pages/        工作台/项目中心/个人空间/登录/绑定/收件箱/操作记录/消息/设置/统计/前置任务/项目管理/成员管理
 web/src/components/   看板/批量/模板/任务分组/归档/搜索/标注/新建任务/标签选择器/事件折叠记录单/项目合集维护弹窗/错误边界
 web/public/fonts/     MiSans WOFF2 子集
+tests/core.test.ts    核心纯函数回归测试（时区日期/端口/字段校验/配置脱敏）
 docs/screenshots/     PC / 手机 / 平板界面截图（README 预览用）
 data/                 SQLite 与附件、备份（不进版本库）
 ```
@@ -266,7 +272,8 @@ npm run dev
 - **关联一致性**：成员↔项目关联以 `projects.member_ids` 为真相源，所有写入路径同步 `users.project_ids`；正式项目编号前缀大小写不敏感唯一；个人空间按 `user_id` 严格隔离。
 - **会话**：httpOnly + SameSite=Lax Cookie，库中只存 token 的 SHA-256；`secure` 按实际请求协议自动判断（HTTPS 或 `X-Forwarded-Proto: https`）。登录连续失败 5 次锁定 5 分钟；企微 OAuth 的 `state` 一次性校验，token 缓存绑定当前 CorpID/Secret。
 - **资源隔离**：附件需登录访问；私信读写与已读标记校验会话成员；收件箱已读校验归属；个人任务仅创建者可见可改删。
-- **数据保护**：配置写入深合并 + 关键字段校验，企微 Secret 永不下发前端（掩码 `******` 表示不修改）；迁移与版本记录同事务；启动单实例锁防止并发写种子；每日 02:00 `VACUUM INTO` 备份到 `data/backup/`。
+- **数据保护**：配置深合并有深度/键名防护 + 字段校验（Webhook 仅允许企微官方域名，禁用重定向）；非管理员不接触企微凭据，`GET /api/config`、PATCH/导入导出响应统一脱敏（掩码 `******` 表示不修改）；上传先验权再按魔数落盘，附件统一 `nosniff`；任务字段、依赖归属与结项只读在服务端强制校验；迁移与版本记录同事务并校验 checksum。
+- **运行韧性**：`fs.openSync(..., 'wx')` 原子单实例锁；`SIGINT/SIGTERM` 触发 `wal_checkpoint(TRUNCATE)` 与关库释放锁；`journal_size_limit` 与定时 checkpoint 收敛 WAL；cron 任务 `noOverlap` + 失败写入 `wecom_sync_logs`；每日 02:00 在线备份（`db.backup` + 完整性校验 + 7 日/4 周/3 月轮转），03:00 清理过期会话与日志表。
 
 ## 待办
 
@@ -275,3 +282,4 @@ npm run dev
 - 企微 OAuth 真实凭据对接（当前默认演示扫码；需在设置页填入 CorpID/AgentID/Secret、配置 `PUBLIC_BASE_URL` 为公网域名并与企微后台可信域名一致；若仍失败，按服务端 `[wecom] getuserinfo failed` 日志中的 errcode/errmsg 排查）
 - 移动端拍照上传（手机/平板两套 UI 与底部导航已可用，拍照需真机调试）
 - 字段级权限（敏感任务可见范围，当前项目成员可见即可）
+- CI / 部署编排与备份恢复演练（当前提供 `npm run typecheck && npm test && npm run build` 与 `/api/health` 探针；异地备份与自动化流水线需按部署环境补齐）

@@ -24,6 +24,7 @@ export function ProjectsPage({ projects, users, meId, onChange, onRecord }: {
 }) {
   const [editing, setEditing] = useState<EditProject | null>(null);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const nameOf = (id: string) => users.find((u) => u.id === id)?.name ?? id;
 
   const openEdit = (p?: Project) => {
@@ -35,12 +36,13 @@ export function ProjectsPage({ projects, users, meId, onChange, onRecord }: {
   };
 
   const save = async () => {
-    if (!editing) return;
+    if (!editing || busy) return;
     if (!editing.name.trim() || !editing.codePrefix.trim()) { setError('名称与编号前缀必填'); return; }
     const old = projects.find((p) => p.id === editing.id);
     if (editing.visibility === 'public' && old?.visibility !== 'public') {
       if (!window.confirm('确认将该项目设为公开？公开后，其他用户可能看到项目名称、任务标题、描述及相关信息。如果项目中包含敏感内容，请谨慎操作。')) return;
     }
+    setBusy(true); setError('');
     try {
       if (editing.id) {
         await api.patch(`/projects/${editing.id}`, {
@@ -55,6 +57,7 @@ export function ProjectsPage({ projects, users, meId, onChange, onRecord }: {
       }
       setEditing(null); onChange();
     } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); }
+    finally { setBusy(false); }
   };
 
   const remove = async (p: Project) => {
@@ -131,11 +134,12 @@ export function ProjectsPage({ projects, users, meId, onChange, onRecord }: {
 type EditUser = { id?: string; name: string; role: 'admin' | 'member'; projectIds: string[]; wecomUserId: string; username: string; password: string };
 const emptyUser = (): EditUser => ({ name: '', role: 'member', projectIds: [], wecomUserId: '', username: '', password: '' });
 
-export function UsersPage({ users, projects, onChange }: {
-  users: User[]; projects: Project[]; onChange: () => void;
+export function UsersPage({ users, projects, meId, onChange }: {
+  users: User[]; projects: Project[]; meId: string; onChange: () => void;
 }) {
   const [editing, setEditing] = useState<EditUser | null>(null);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const nameOf = (id: string) => projects.find((p) => p.id === id)?.name ?? id;
 
   const openEdit = (u?: User) => {
@@ -147,8 +151,11 @@ export function UsersPage({ users, projects, onChange }: {
   };
 
   const save = async () => {
-    if (!editing) return;
+    if (!editing || busy) return;
     if (!editing.name.trim()) { setError('成员姓名必填'); return; }
+    if (editing.password && editing.password.length < 6) { setError('密码至少 6 位'); return; }
+    if (editing.id === meId && editing.role !== 'admin' && !window.confirm('将当前登录账号从管理员降权为普通成员后，你将失去管理入口，确认继续？')) return;
+    setBusy(true); setError('');
     try {
       const credentials = {
         ...(editing.username.trim() ? { username: editing.username.trim() } : {}),
@@ -167,6 +174,7 @@ export function UsersPage({ users, projects, onChange }: {
       }
       setEditing(null); onChange();
     } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); }
+    finally { setBusy(false); }
   };
 
   const remove = async (u: User) => {

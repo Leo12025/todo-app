@@ -147,7 +147,7 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
   );
 }
 
-export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: AppConfig) => void }) {
+export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: AppConfig) => void | Promise<void> }) {
   const [draft, setDraft] = useState<AppConfig>(structuredClone(config));
   const [saved, setSaved] = useState(false);
   const [wecomInfo, setWecomInfo] = useState('');
@@ -167,17 +167,19 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url; a.download = `todo-config-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-      URL.revokeObjectURL(url);
-      setConfigInfo('已导出配置（Secret 已脱敏）');
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setConfigInfo('已导出配置（凭据已脱敏）');
     } catch (e) { setConfigInfo(e instanceof Error ? e.message : '导出失败'); }
   };
   const importConfig = async (file: File) => {
+    if (!window.confirm('导入配置将覆盖当前系统设置，确认继续？')) return;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as AppConfig;
       const result = await api.post<AppConfig>('/config/import', { config: parsed });
       setDraft(result);
-      setConfigInfo('配置已导入并生效（Secret 保留当前值）');
+      onSave(result);
+      setConfigInfo('配置已导入并生效（凭据保留当前值）');
     } catch (e) { setConfigInfo(e instanceof Error ? `导入失败：${e.message}` : '导入失败'); }
   };
   const syncContacts = async () => {

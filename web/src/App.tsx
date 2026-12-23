@@ -16,6 +16,7 @@ import { EventRecordDialog } from './components/EventRecordDialog';
 
 type NavKey = 'home' | 'tasks' | 'personal' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'inbox', 'messages', 'activities', 'stats', 'projects', 'users', 'config'];
+const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
 // 轻量埋点：失败静默，不影响主流程
 function track(event: string, payload?: Record<string, unknown>) {
@@ -70,11 +71,15 @@ export default function App() {
   const [users, setUsers] = useState<User[]>([]);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [projectId, setProjectId] = useState('');
+  const projectIdRef = useRef('');
+  projectIdRef.current = projectId;
   // /tasks 为项目中心，/tasks/:id 为具体项目；空串表示停留在项目中心
   const [taskRouteId, setTaskRouteId] = useState('');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskSets, setTaskSets] = useState<TaskSet[]>([]);
   const [selectedId, setSelectedId] = useState('');
+  const selectedIdRef = useRef('');
+  selectedIdRef.current = selectedId;
   const [comments, setComments] = useState<Comment[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [tab, setTab] = useState<'comments' | 'activity'>('comments');
@@ -105,6 +110,8 @@ export default function App() {
   const [showNewTask, setShowNewTask] = useState(false);
   const [mobileMore, setMobileMore] = useState(false);
   const [me, setMe] = useState<MeUser | null>(null);
+  const meRef = useRef<MeUser | null>(null);
+  meRef.current = me;
   const [authChecked, setAuthChecked] = useState(false);
   const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
@@ -119,13 +126,17 @@ export default function App() {
   const selectedTagIdsRef = useRef<string[]>([]);
   selectedTagIdsRef.current = selectedTagIds;
 
+  const tasksReqRef = useRef(0);
   const loadTasks = async (id: string) => {
+    const token = ++tasksReqRef.current;
     const tf = selectedTagIdsRef.current;
     const qs = `sort=dueDate${tf.length ? `&tagIds=${tf.join(',')}` : ''}`;
     const [list, sets] = await Promise.all([
       api.get<Task[]>(`/projects/${id}/tasks?${qs}`),
       api.get<TaskSet[]>(`/projects/${id}/tasksets`),
     ]);
+    // 快速切换项目/筛选时，过期响应不得覆盖当前项目列表
+    if (token !== tasksReqRef.current) return list;
     setTasks(list); setTaskSets(sets);
     return list;
   };
@@ -149,6 +160,9 @@ export default function App() {
       setRoute(location.pathname);
       const seg = location.pathname.split('/').filter(Boolean);
       const key = (seg[0] || 'home') as NavKey;
+      if (ADMIN_NAV_KEYS.includes(key) && meRef.current?.role !== 'admin') {
+        setNav('tasks'); go('/tasks', true); return;
+      }
       if (NAV_KEYS.includes(key)) setNav(key);
       if (key === 'tasks') {
         setTaskRouteId(seg[1] ?? '');
@@ -157,7 +171,7 @@ export default function App() {
       }
     };
     window.addEventListener('popstate', onPop);
-    const onExpired = () => { setMe(null); setTaskRouteId(''); navigate('home'); go('/login', true); };
+    const onExpired = () => { setMe(null); setTaskRouteId(''); setSelectedId(''); go('/login', true); };
     window.addEventListener('auth:expired', onExpired);
     return () => {
       window.removeEventListener('popstate', onPop);
@@ -178,16 +192,19 @@ export default function App() {
     // 保留当前业务路径，刷新 /tasks/p-xxx 时仍停在对应项目
     const seg = location.pathname.split('/').filter(Boolean);
     const key = (seg[0] || 'home') as NavKey;
-    const valid = NAV_KEYS.includes(key);
+    const adminOnly = ADMIN_NAV_KEYS.includes(key);
+    const valid = NAV_KEYS.includes(key) && !(adminOnly && u.role !== 'admin');
     setMe(u); setError('');
     setNav(valid ? key : 'home');
     setTaskRouteId(key === 'tasks' ? (seg[1] ?? '') : '');
-    go(valid ? location.pathname : '/', replace);
+    if (adminOnly && u.role !== 'admin') setError('需要管理员权限');
+    go(valid ? location.pathname : (adminOnly ? '/tasks' : '/'), replace);
     setLoading(true);
     try {
       const p = await reloadBase();
       if (p.length) {
-        const saved = localStorage.getItem('todo_project');
+        let saved: string | null = null;
+        try { saved = localStorage.getItem('todo_project'); } catch { /* 隐私模式禁用存储 */ }
         const pid = p.find((x) => x.id === (key === 'tasks' ? seg[1] : ''))?.id
           ?? p.find((x) => x.id === saved)?.id ?? p[0].id;
         setProjectId(pid);
@@ -218,9 +235,12 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedId) return;
-    api.get<Comment[]>(`/tasks/${selectedId}/comments`).then(setComments).catch(() => setComments([]));
-    api.get<Attachment[]>(`/tasks/${selectedId}/attachments`).then(setAttachments).catch(() => setAttachments([]));
-    api.get<typeof activities>(`/tasks/${selectedId}/activities`).then(setActivities).catch(() => setActivities([]));
+    const id = selectedId;
+    let alive = true;
+    api.get<Comment[]>(`/tasks/${id}/comments`).then((v) => { if (alive) setComments(v); }).catch(() => { if (alive) setComments([]); });
+    api.get<Attachment[]>(`/tasks/${id}/attachments`).then((v) => { if (alive) setAttachments(v); }).catch(() => { if (alive) setAttachments([]); });
+    api.get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (alive) setActivities(v); }).catch(() => { if (alive) setActivities([]); });
+    return () => { alive = false; };
   }, [selectedId]);
 
   const filtered = useMemo(() => {
@@ -239,7 +259,7 @@ export default function App() {
 
   const switchProject = async (id: string, syncUrl = true) => {
     setProjectId(id); setSelectedId(''); setPicker(null);
-    localStorage.setItem('todo_project', id);
+    try { localStorage.setItem('todo_project', id); } catch { /* 隐私模式禁用存储 */ }
     if (syncUrl) { setNav('tasks'); setTaskRouteId(id); go(`/tasks/${id}`); }
     try { await loadTasks(id); }
     catch (e) {
@@ -258,7 +278,7 @@ export default function App() {
     try {
       const updated = await api.patch<Task>(`/tasks/${selected.id}`, patch);
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then(setActivities).catch(() => {});
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(() => {});
     } catch (e) {
       setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
       setError(e instanceof Error && e.message ? `${e.message}（已回滚）` : '更新失败，已回滚');
@@ -332,7 +352,7 @@ export default function App() {
     try {
       const saved = await api.post<Comment>(`/tasks/${selected.id}/comments`, { content: text });
       setComments((cs) => cs.map((c) => c.id === temp.id ? saved : c));
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then(setActivities).catch(() => {});
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(() => {});
     } catch {
       setComments((cs) => cs.filter((c) => c.id !== temp.id));
       setMessage(text);
@@ -342,8 +362,17 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setShowSearch(true); }
-      if (e.key === 'Escape') { setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowTaskSets(false); setShowArchive(false); setPicker(null); setSelectedId(''); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && meRef.current) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault(); setShowSearch(true);
+      }
+      if (e.key === 'Escape') {
+        setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowTaskSets(false);
+        setShowArchive(false); setShowNewTask(false); setShowDeps(false); setAiSuggestions(null);
+        setRecordProject(null); setDetailTagOpen(false); setTagFilterOpen(false); setToolsOpen(false);
+        setMobileMore(false); setPicker(null); setSelectedId('');
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -381,12 +410,10 @@ export default function App() {
     const form = new FormData();
     form.append('file', file);
     try {
-      const res = await fetch(`/api/tasks/${selected.id}/attachments`, { method: 'POST', body: form });
-      const json = await res.json();
-      if (json.code !== 0) throw new Error(json.message);
+      await api.upload(`/tasks/${selected.id}/attachments`, form);
       const list = await api.get<Attachment[]>(`/tasks/${selected.id}/attachments`);
       setAttachments(list);
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then(setActivities).catch(() => {});
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(() => {});
     } catch (e) { setError(e instanceof Error ? e.message : '上传失败'); }
   };
 
@@ -406,11 +433,16 @@ export default function App() {
   };
 
   const createTask = async (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => {
+    const pid = projectIdRef.current || projectId;
     try {
-      const task = await api.post<Task>('/tasks', { projectId, ...input });
-      await loadTasks(projectId);
+      const task = await api.post<Task>('/tasks', { projectId: pid, ...input });
+      await loadTasks(pid);
       setSelectedId(task.id);
-    } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '创建失败');
+      return false;
+    }
   };
 
   if (!authChecked) return <div className="app"><div className="detail-empty">加载中…</div></div>;
@@ -481,7 +513,7 @@ export default function App() {
       {isAdmin && nav === 'projects' && <ProjectsPage projects={projects} users={users} meId={me.id}
         onChange={() => { reloadBase().catch(() => {}); track('project_changed'); }}
         onRecord={(p) => { void openRecordDialog(p); }} />}
-      {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} onChange={() => { reloadBase().catch(() => {}); track('user_changed'); }} />}
+      {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} meId={me.id} onChange={() => { reloadBase().catch(() => {}); track('user_changed'); }} />}
       {isAdmin && nav === 'config' && config && <ConfigPage config={config} onSave={saveConfig} />}
 
       <div className={`workspace${selected ? ' detail-open' : ''}`} style={{ display: nav === 'tasks' && taskRouteId ? 'flex' : 'none' }}>
@@ -666,7 +698,7 @@ export default function App() {
                     </div>
                     {detailTagOpen && <div className="tag-detail-popover">
                       <TagPicker groups={tagGroups} tags={tags} selectedIds={selected.tagIds ?? []}
-                        onChange={saveTaskTags} onQuickCreate={quickCreateTag} />
+                        onChange={saveTaskTags} onQuickCreate={isAdmin ? quickCreateTag : undefined} />
                     </div>}
                   </div>
                 </div>
@@ -729,7 +761,7 @@ export default function App() {
                       <Avatar name={userName(a.actorId)} small />
                       <div className="comment-body">
                         <div className="comment-meta"><span className="name">{userName(a.actorId)}</span><span className="time">{timeOf(a.createdAt)}</span></div>
-                        <p>{describeActivity(a.type, a.payload)}</p>
+                        <p>{describeActivity(a.type, a.payload, users)}</p>
                       </div>
                     </div>
                   ))
@@ -761,7 +793,7 @@ export default function App() {
           </>}
         </div>}
       </nav>
-      {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then(setAttachments)} />}
+      {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then((v) => { if (selectedIdRef.current === selected.id) setAttachments(v); })} />}
       {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => loadTasks(projectId)} onClose={() => setShowTemplates(false)} />}
       {showTaskSets && <TaskSetsPanel projectId={projectId} sets={taskSets} onChange={() => loadTasks(projectId)} onClose={() => setShowTaskSets(false)} />}
       {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
@@ -803,7 +835,7 @@ export default function App() {
             return api.get<ProjectRecord[]>(`/projects/${recordProject.id}/records`);
           }).then(setRecordList).catch(() => {});
         }} />}
-      {error && <div onClick={() => setError('')} style={{ position: 'fixed', bottom: 20, right: 20, background: '#DC2626', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 99 }}>{error} · 点击关闭</div>}
+      {error && <div role="alert" aria-live="assertive" onClick={() => setError('')} style={{ position: 'fixed', bottom: 20, right: 20, background: '#DC2626', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 200 }}>{error} · 点击关闭</div>}
     </div>
   );
 }
@@ -838,12 +870,13 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
 });
 
 const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
-const PRIORITY_LABEL: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低' };
+const PRIORITY_LABEL: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低', URGENT: '紧急' };
 
-function describeActivity(type: string, payload: Record<string, unknown>) {
+function describeActivity(type: string, payload: Record<string, unknown>, users: User[] = []) {
+  const nameOf = (id: unknown) => users.find((u) => u.id === String(id))?.name ?? String(id ?? '未分配');
   switch (type) {
     case 'STATUS_CHANGED': return `将状态从 ${STATUS_LABEL[String(payload.from)] ?? String(payload.from)} 改为 ${STATUS_LABEL[String(payload.to)] ?? String(payload.to)}`;
-    case 'ASSIGNEE_CHANGED': return `将负责人从 ${String(payload.from ?? '未分配')} 改为 ${String(payload.to ?? '未分配')}`;
+    case 'ASSIGNEE_CHANGED': return `将负责人从 ${nameOf(payload.from)} 改为 ${nameOf(payload.to)}`;
     case 'COMMENT_ADDED': return `留言：${String(payload.content)}`;
     case 'TASK_CREATED': return `创建了任务 ${String(payload.code)}`;
     case 'TASK_DELETED': return `删除了任务 ${String(payload.code ?? '')}`;
@@ -854,6 +887,8 @@ function describeActivity(type: string, payload: Record<string, unknown>) {
     case 'BATCH_CHANGED': return '批量修改了任务';
     case 'CONFIG_CHANGED': return '更新了系统配置';
     case 'SUBTASK_CHANGED': return '更新了子任务';
+    case 'PROJECT_CLOSED': return '结项并生成事件折叠记录单';
+    case 'PROJECT_REOPENED': return '重新开放了项目';
     default: return type;
   }
 }

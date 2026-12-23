@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Project, ProjectCollection, ProjectVisibility, User } from '@shared/types';
 import { api } from '../api';
 
@@ -29,6 +29,14 @@ export function CollectionDialog({
   const [newProject, setNewProject] = useState({ name: '', codePrefix: '', description: '', visibility: 'private' as ProjectVisibility });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // 父级刷新后同步表单（只跟随集合身份与更新时间，不覆盖正在输入的内容）
+  useEffect(() => {
+    setForm({
+      name: collection?.name ?? '', code: collection?.code ?? '', description: collection?.description ?? '',
+      ownerId: collection?.ownerId ?? '', memberIds: [...(collection?.memberIds ?? [])],
+      visibility: collection?.visibility ?? 'private', color: collection?.color ?? '#2563EB', sortOrder: collection?.sortOrder ?? 100,
+    });
+  }, [collection?.id, collection?.updatedAt]);
   const nameOf = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const canManage = isNew ? isAdmin : !!collection?.canManage;
   const canCreateProject = !isNew && !!collection?.canCreateProject;
@@ -91,6 +99,7 @@ export function CollectionDialog({
 
   const toggleArchive = () => {
     if (!collection) return;
+    if (!collection.archivedAt && !window.confirm(`确认归档合集「${collection.name}」？归档后仅可查看。`)) return;
     void run(() => api.patch(`/collections/${collection.id}`, {
       archivedAt: collection.archivedAt ? null : new Date().toISOString(),
     }));
@@ -98,7 +107,7 @@ export function CollectionDialog({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal collection-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal collection-modal" role="dialog" aria-modal="true" aria-label="项目合集" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{isNew ? '新建项目合集' : `项目合集 · ${collection!.name}`}</h3>
           <button onClick={onClose}>✕</button>

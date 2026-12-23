@@ -85,11 +85,11 @@ export function BatchBar({ count, users, sets, onApply, onClear }: {
         <option value={UNGROUPED_KEY}>移到未分组</option>
       </select>
       <input type="date" value={due} onChange={(e) => setDue(e.target.value)} />
-      <button className="primary" onClick={() => onApply({
+      <button className="primary" disabled={!status && !assignee && !due && !taskSet} onClick={() => onApply({
         status: status || undefined, assigneeId: assignee || undefined, dueDate: due || undefined,
         ...(taskSet ? { taskSetId: taskSet === UNGROUPED_KEY ? null : taskSet } : {}),
       })}>应用</button>
-      <button onClick={() => onApply({ archive: true })}>归档</button>
+      <button onClick={() => { if (window.confirm(`确定归档选中的 ${count} 条任务？`)) onApply({ archive: true }); }}>归档</button>
       <button onClick={onClear}>取消</button>
     </div>
   );
@@ -158,12 +158,17 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
   const [result, setResult] = useState<{ tasks: Task[]; comments: { taskId: string; code: string; title: string; content: string; createdAt: string }[] } | null>(null);
   useEffect(() => {
     if (!q.trim()) { setResult(null); return; }
-    const timer = setTimeout(() => { api.get<typeof result>(`/search?q=${encodeURIComponent(q)}`).then(setResult).catch(() => {}); }, 200);
-    return () => clearTimeout(timer);
+    let alive = true;
+    const timer = setTimeout(() => {
+      api.get<typeof result>(`/search?q=${encodeURIComponent(q)}`)
+        .then((v) => { if (alive) setResult(v); })
+        .catch(() => { if (alive) setResult(null); });
+    }, 200);
+    return () => { alive = false; clearTimeout(timer); };
   }, [q]);
   return (
     <div className="modal-backdrop search-backdrop" onClick={onClose}>
-      <div className="modal search-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal search-modal" role="dialog" aria-modal="true" aria-label="全局搜索" onClick={(e) => e.stopPropagation()}>
         <input autoFocus placeholder="搜索任务、编号、留言内容…" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="search-results">
           {result?.tasks.map((t) => <div key={t.id} className="search-row" onClick={() => { onOpenTask(t.id); onClose(); }}><span className="badge">{t.code}</span><strong>{t.title}</strong><small>{projects.find((p) => p.id === t.projectId)?.name}</small></div>)}
@@ -179,7 +184,7 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 // 新建任务弹窗：替代 window.prompt，可同时指定负责人、分组与截止日期
 export function NewTaskDialog({ users, sets, onCreate, onClose }: {
   users: User[]; sets: TaskSet[];
-  onCreate: (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => Promise<void>;
+  onCreate: (input: { title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null }) => Promise<boolean | void>;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState('');
@@ -191,16 +196,16 @@ export function NewTaskDialog({ users, sets, onCreate, onClose }: {
     if (!title.trim() || busy) return;
     setBusy(true);
     try {
-      await onCreate({
+      const ok = await onCreate({
         title: title.trim(), assigneeId: assigneeId || undefined,
         dueDate: dueDate || undefined, taskSetId: taskSetId || null,
       });
-      onClose();
+      if (ok !== false) onClose();
     } finally { setBusy(false); }
   };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 'min(420px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="新建任务" style={{ width: 'min(420px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3>新建任务</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：评审首页视觉稿"
@@ -261,7 +266,7 @@ export function TaskSetsPanel({ projectId, sets, onChange, onClose }: {
   };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" style={{ width: 'min(480px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="任务分组" style={{ width: 'min(480px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3>任务分组</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <div className="rec-notice">每条任务只归属一个分组；看板可切换「按分组」展示，拖动卡片只调整分组、不改变状态。</div>
@@ -280,7 +285,10 @@ export function TaskSetsPanel({ projectId, sets, onChange, onClose }: {
               <div key={s.id} className="task-set-row">
                 {editingId === s.id ? (
                   <input autoFocus value={editingName} onChange={(e) => setEditingName(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') rename(s.id); if (e.key === 'Escape') setEditingId(''); }} />
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') rename(s.id);
+                      if (e.key === 'Escape') { e.stopPropagation(); setEditingId(''); }
+                    }} />
                 ) : <span><strong>{s.name}</strong><small>{s.taskCount ?? 0} 条任务</small></span>}
                 <div className="task-set-actions">
                   {editingId === s.id ? <>

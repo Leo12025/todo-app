@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { EventRecordPayload, Project, ProjectRecord } from '@shared/types';
 import { api } from '../api';
 
@@ -156,6 +156,10 @@ export function EventRecordDialog({
   const [viewing, setViewing] = useState<ProjectRecord | null>(
     project.status === 'CLOSED' ? existingRecords[0] ?? null : null,
   );
+  useEffect(() => {
+    setRecords(existingRecords);
+    setViewing(project.status === 'CLOSED' ? existingRecords[0] ?? null : null);
+  }, [project.id, project.status, existingRecords]);
   const set = (k: string, v: string) => setMeta((m) => ({ ...m, [k]: v }));
   const isClosed = project.status === 'CLOSED';
 
@@ -170,6 +174,7 @@ export function EventRecordDialog({
   };
 
   const submit = async () => {
+    if (!window.confirm('结项后项目将变为只读并生成记录单，确认结项？')) return;
     setBusy(true); setError('');
     try {
       const rec = await api.post<ProjectRecord>(`/projects/${project.id}/close`, meta);
@@ -181,17 +186,19 @@ export function EventRecordDialog({
   };
 
   const reopen = async () => {
-    if (!window.confirm('重新开放后项目可继续编辑，已生成的记录单会保留。确认继续？')) return;
+    if (busy || !window.confirm('重新开放后项目可继续编辑，已生成的记录单会保留。确认继续？')) return;
+    setBusy(true); setError('');
     try {
       await api.post(`/projects/${project.id}/reopen`, {});
       setViewing(null);
       onClosed();
     } catch (e) { setError(e instanceof Error ? e.message : '重新开放失败'); }
+    finally { setBusy(false); }
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal record-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="modal record-modal" role="dialog" aria-modal="true" aria-label="结项记录单" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{viewing ? `事件折叠记录单 · ${project.name}（v${viewing.version}）` : `项目结项 · ${project.name}`}</h3>
           <button onClick={onClose}>×</button>

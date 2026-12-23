@@ -22,10 +22,14 @@ export function ProjectHubPage({
   onBack: () => void;
   onChange: () => void;
 }) {
-  const mine = projects.filter((p) => p.memberIds.includes(meId) || p.visibility === 'public');
+  // 服务端已按可见性过滤，前端不再二次收窄（合集负责人/项目所有者也需看到自己有权的项目）
+  const mine = projects;
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const [view, setView] = useState<'all' | 'grouped'>(collections.length ? 'grouped' : 'all');
   const [activeCollectionId, setActiveCollectionId] = useState('');
+  useEffect(() => {
+    if (activeCollectionId && !collections.some((c) => c.id === activeCollectionId)) setActiveCollectionId('');
+  }, [collections, activeCollectionId]);
   const [dialog, setDialog] = useState<ProjectCollection | null | undefined>(undefined);
   const [filterOpen, setFilterOpen] = useState(false);
   const [tagIds, setTagIds] = useState<string[]>([]);
