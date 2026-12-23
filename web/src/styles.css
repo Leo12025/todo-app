@@ -223,7 +223,8 @@ button { cursor: pointer; }
 .add-attachment:hover { border-color: var(--primary); color: var(--primary); }
 
 /* ===== 通用页面 ===== */
-.page { flex: 1; overflow: auto; padding: 28px; max-width: 980px; width: 100%; margin: 0 auto; }
+/* 滚动容器铺满可用宽度，用水平 padding 实现内容居中，保证滚动条始终贴屏幕右边缘 */
+.page { flex: 1; overflow: auto; padding: 28px max(28px, calc((100% - 980px) / 2)); width: 100%; max-width: none; margin: 0; }
 .page-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 20px; }
 .page-card-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border); }
 .page-card-head h2 { margin: 0; font-size: 16px; }
@@ -540,7 +541,7 @@ button.danger:hover { background: #FEE2E2; }
 .mobile-more button:hover { background: var(--bg); }
 
 /* ===== 工作台主页 ===== */
-.home-page { max-width: 1280px; padding: 28px 28px 48px; }
+.home-page { padding: 28px max(28px, calc((100% - 1280px) / 2)) 48px; }
 .home-hero { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
 .home-greeting { color: var(--primary); font-size: 13px; font-weight: 500; margin-bottom: 6px; }
 .home-hero h1 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -.3px; }
@@ -601,7 +602,7 @@ button.danger:hover { background: #FEE2E2; }
 }
 
 /* ===== 项目中心（我参与的项目） ===== */
-.hub-page { max-width: 1280px; padding: 28px 28px 48px; }
+.hub-page { padding: 28px max(28px, calc((100% - 1280px) / 2)) 48px; }
 .hub-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 .hub-head h1 { margin: 0; font-size: 26px; }
 .hub-head p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
