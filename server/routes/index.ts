@@ -701,8 +701,10 @@ api.get('/inbox', (req, res) => {
   // 项目转私密或成员被移出后，历史通知不得继续泄露任务标题与编号
   const vis = visibleTaskProjectWhere(req.authUser!, 't');
   const visCond = vis.sql.replace(/^\s*AND\s+/, '');
+  // 管理员的可见性条件为空，不能拼出空的 OR () 子句
+  const extra = visCond ? ` AND (i.task_id IS NULL OR i.task_id='' OR (${visCond}))` : '';
   const rows = db.prepare(`SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id
-    WHERE i.user_id=? AND (i.task_id IS NULL OR i.task_id='' OR (${visCond}))
+    WHERE i.user_id=?${extra}
     ORDER BY i.created_at DESC LIMIT 100`).all(currentActor(req), ...vis.params) as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({
     id: r.id, userId: r.user_id, type: r.type, taskId: r.task_id,
