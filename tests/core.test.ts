@@ -6,6 +6,7 @@ import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, i
   DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
+import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '../server/passwordCode.ts';
 import { db } from '../server/db.ts';
 
 test('业务时区自然日与去重起点一致', () => {
@@ -152,4 +153,34 @@ test('企微工作台关键数据配置校验与按用户可见性统计', () =>
   db.prepare('DELETE FROM tasks WHERE id=?').run('t-wb');
   db.prepare('DELETE FROM projects WHERE id=?').run('p-wb');
   db.prepare('DELETE FROM users WHERE id=?').run('u-wb');
+});
+
+test('企微验证码改密：哈希存储、一次性校验与限流', async () => {
+  assert.equal(hashResetCode('u-1', '123456'), hashResetCode('u-1', '123456'));
+  assert.notEqual(hashResetCode('u-1', '123456'), hashResetCode('u-2', '123456'));
+  const ts = new Date().toISOString();
+  db.prepare('DELETE FROM password_reset_codes WHERE user_id=?').run('u-code');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-code');
+  db.prepare('INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at,wecom_user_id) VALUES (?,?,?,?,?,?,?,?)')
+    .run('u-code', '验证码用户', 'code_user', 'member', null, '[]', ts, 'ww-code-user');
+
+  const unbound = await sendPasswordResetCode('u-admin', async () => ({ ok: true }));
+  assert.equal(unbound.ok, false);
+
+  let sentCode = '';
+  const r1 = await sendPasswordResetCode('u-code', async (_wecomUserId, code) => { sentCode = code; return { ok: true }; });
+  assert.equal(r1.ok, true);
+  assert.match(sentCode, /^\d{6}$/);
+  const stored = db.prepare('SELECT code_hash FROM password_reset_codes WHERE user_id=?').get('u-code') as { code_hash: string };
+  assert.equal(stored.code_hash, hashResetCode('u-code', sentCode));
+  assert.equal(stored.code_hash.includes(sentCode), false); // 明文不入库
+
+  const r2 = await sendPasswordResetCode('u-code', async () => ({ ok: true }));
+  assert.equal(r2.ok, false); // 60 秒冷却
+  assert.equal(verifyPasswordResetCode('u-code', '000000').ok, false);
+  assert.equal(verifyPasswordResetCode('u-code', sentCode).ok, true);
+  assert.equal(verifyPasswordResetCode('u-code', sentCode).ok, false); // 一次性
+
+  db.prepare('DELETE FROM password_reset_codes WHERE user_id=?').run('u-code');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-code');
 });

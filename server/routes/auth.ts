@@ -5,12 +5,13 @@ import { getConfig } from '../config.js';
 import { PUBLIC_BASE_URL } from '../env.js';
 import { getWeComToken, getWeComUserName } from '../wecomApi.js';
 import {
-  verifyPassword, createSession, destroySession,
+  verifyPassword, hashPassword, createSession, destroySession,
   createBindTicket, readBindTicket, currentUserPayload,
   createOAuthState, consumeOAuthState,
-  loginBlocked, loginFailed, loginSucceeded,
+  loginBlocked, loginFailed, loginSucceeded, currentSessionTokenHash,
   DEMO_MODE, DEMO_IDENTITIES, asyncRoute, requireAuth,
 } from '../auth.js';
+import { sendPasswordResetCode, verifyPasswordResetCode } from '../passwordCode.js';
 import type { AppConfig, ApiResponse } from '@shared/types';
 
 export const authRoutes = Router();
@@ -267,6 +268,80 @@ authRoutes.post('/bind', asyncRoute(async (req, res) => {
   createSession(req, res, row.id as string);
   const updated = db.prepare('SELECT * FROM users WHERE id=?').get(row.id) as Record<string, unknown>;
   res.json(ok(publicUser(updated), '绑定成功，已登录'));
+}));
+
+// 企微扫码后注册新账号：必须持有有效 bind ticket，角色固定 member，用户名默认企微 UserID
+authRoutes.post('/bind/register', asyncRoute(async (req, res) => {
+  const { ticket, username, name, password } = req.body as {
+    ticket?: string; username?: string; name?: string; password?: string;
+  };
+  const pending = ticket ? readBindTicket(ticket) : undefined;
+  if (!pending) return res.status(400).json(fail('绑定链接已失效，请重新扫码', 400));
+  if (DEMO_IDENTITIES.has(pending.wecom_user_id)) {
+    return res.status(403).json(fail('演示身份不能注册新账号，请绑定已有账号', 403));
+  }
+  const key = loginKey(req, `register:${pending.wecom_user_id}`);
+  const blocked = loginBlocked(key);
+  if (blocked) return res.status(429).json(fail(`操作过于频繁，请 ${blocked} 秒后再试`, 429));
+
+  const uname = (username ?? '').trim();
+  const displayName = (name ?? pending.wecom_name).trim();
+  if (!/^[A-Za-z0-9._-]{3,32}$/.test(uname)) {
+    loginFailed(key);
+    return res.status(400).json(fail('用户名须为 3–32 位字母、数字、点、下划线或连字符', 400));
+  }
+  if (!displayName || displayName.length > 60) return res.status(400).json(fail('姓名须为 1–60 个字符', 400));
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    return res.status(400).json(fail('密码须为 8–128 位', 400));
+  }
+  if (userByUsername(uname)) return res.status(400).json(fail('用户名已存在，请更换或直接绑定该账号', 400));
+  if (userByWeCom(pending.wecom_user_id)) return res.status(400).json(fail('该企微身份已绑定内部账号', 400));
+
+  const hash = await hashPassword(password);
+  const id = `u-${globalThis.crypto.randomUUID().slice(0, 12)}`;
+  const ts = now();
+  db.transaction(() => {
+    db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at,wecom_user_id)
+      VALUES (?,?,?,?,?,?,?,?)`).run(id, displayName, uname, 'member', hash, '[]', ts, pending.wecom_user_id);
+    db.prepare('UPDATE wecom_bind_tickets SET bound_user_id=?, created_at=? WHERE ticket=?').run(id, ts, pending.ticket);
+    db.prepare(`INSERT INTO wecom_contacts (wecom_user_id,name,synced_at,bound_user_id) VALUES (?,?,?,?)
+      ON CONFLICT(wecom_user_id) DO UPDATE SET bound_user_id=excluded.bound_user_id, name=excluded.name`)
+      .run(pending.wecom_user_id, displayName, ts, id);
+  })();
+  loginSucceeded(key);
+  createSession(req, res, id);
+  const created = db.prepare('SELECT * FROM users WHERE id=?').get(id) as Record<string, unknown>;
+  res.json(ok(publicUser(created), '注册成功，已登录；请联系管理员分配项目'));
+}));
+
+// 已登录用户请求企微应用消息验证码（验证绑定的企微身份）
+authRoutes.post('/password/code', requireAuth, asyncRoute(async (req, res) => {
+  const user = currentUserPayload(req);
+  if (!user) return res.status(401).json(fail('请先登录', 401));
+  const result = await sendPasswordResetCode(user.id);
+  if (!result.ok) return res.status(result.status ?? 400).json(fail(result.message, result.status ?? 400));
+  res.json(ok({ cooldownSeconds: result.cooldownSeconds, expiresIn: 300 }, '验证码已发送至企业微信'));
+}));
+
+// 凭企微验证码修改登录密码，成功后使其他会话失效
+authRoutes.post('/password', requireAuth, asyncRoute(async (req, res) => {
+  const user = currentUserPayload(req);
+  if (!user) return res.status(401).json(fail('请先登录', 401));
+  const { code, newPassword } = req.body as { code?: string; newPassword?: string };
+  if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return res.status(400).json(fail('请输入 6 位数字验证码', 400));
+  if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128) {
+    return res.status(400).json(fail('新密码须为 8–128 位', 400));
+  }
+  const verified = verifyPasswordResetCode(user.id, code);
+  if (!verified.ok) return res.status(400).json(fail(verified.message, 400));
+  const hash = await hashPassword(newPassword);
+  const sessionHash = currentSessionTokenHash(req);
+  db.transaction(() => {
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, user.id);
+    if (sessionHash) db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(user.id, sessionHash);
+    else db.prepare('DELETE FROM sessions WHERE user_id=?').run(user.id);
+  })();
+  res.json(ok({ ok: true }, '密码已修改，其他设备的登录会话已退出'));
 }));
 
 // 已登录用户主动解绑

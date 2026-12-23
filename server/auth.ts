@@ -88,6 +88,10 @@ export function destroySession(req: Request, res: Response) {
   if (token) db.prepare('DELETE FROM sessions WHERE token=?').run(hashToken(token));
   res.clearCookie(COOKIE_NAME, { path: '/', sameSite: 'lax' });
 }
+export function currentSessionTokenHash(req: Request): string | null {
+  const token = readCookie(req, COOKIE_NAME);
+  return token ? hashToken(token) : null;
+}
 
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
   const user = getAuthUser(req);

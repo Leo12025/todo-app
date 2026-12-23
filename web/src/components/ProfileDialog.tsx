@@ -11,8 +11,20 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [code, setCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [countdown, setCountdown] = useState(0);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwInfo, setPwInfo] = useState('');
 
   useEffect(() => { setName(me.name); }, [me.name]);
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [countdown]);
 
   const saveName = async () => {
     if (busy || !name.trim()) return;
@@ -36,7 +48,7 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
   };
 
   const unbindWecom = async () => {
-    if (busy || !window.confirm('确定取消企业微信绑定？之后需使用账号密码登录。')) return;
+    if (busy || !window.confirm('确定取消企业微信绑定？之后需使用账号密码登录且无法用验证码改密。')) return;
     setBusy(true); setError(''); setInfo('');
     try {
       await api.post('/auth/wecom/unbind', {});
@@ -44,6 +56,30 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
       setInfo('已取消企业微信绑定');
     } catch (e) { setError(e instanceof Error ? e.message : '解绑失败'); }
     finally { setBusy(false); }
+  };
+
+  const sendCode = async () => {
+    if (pwBusy || countdown > 0) return;
+    setPwBusy(true); setPwError(''); setPwInfo('');
+    try {
+      const r = await api.post<{ cooldownSeconds: number }>('/auth/password/code', {});
+      setCountdown(r.cooldownSeconds);
+      setPwInfo('验证码已发送至企业微信，5 分钟内有效');
+    } catch (e) { setPwError(e instanceof Error ? e.message : '发送失败'); }
+    finally { setPwBusy(false); }
+  };
+
+  const changePassword = async () => {
+    if (pwBusy) return;
+    if (newPassword.length < 8) { setPwError('新密码至少 8 位'); return; }
+    if (newPassword !== confirmPassword) { setPwError('两次输入的密码不一致'); return; }
+    setPwBusy(true); setPwError(''); setPwInfo('');
+    try {
+      await api.post('/auth/password', { code: code.trim(), newPassword });
+      setCode(''); setNewPassword(''); setConfirmPassword('');
+      setPwInfo('密码已修改，其他设备的登录会话已退出');
+    } catch (e) { setPwError(e instanceof Error ? e.message : '修改失败'); }
+    finally { setPwBusy(false); }
   };
 
   return (
@@ -63,6 +99,30 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
             {me.wecomUserId
               ? <button className="danger" disabled={busy} onClick={unbindWecom}>取消绑定</button>
               : <button className="primary" disabled={busy} onClick={bindWecom}>{busy ? '跳转中…' : '绑定企业微信'}</button>}
+          </div>
+          <div className="tool-group" style={{ marginTop: 16 }}>
+            <strong>修改登录密码</strong>
+            {me.wecomUserId ? (
+              <>
+                <div className="rec-notice" style={{ marginBottom: 10 }}>验证码将通过企业微信应用消息发送到你绑定的企微账号。</div>
+                <div className="task-set-add" style={{ marginBottom: 10 }}>
+                  <input value={code} maxLength={6} inputMode="numeric" placeholder="6 位验证码"
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} />
+                  <button disabled={pwBusy || countdown > 0} onClick={sendCode}>
+                    {countdown > 0 ? `${countdown}s 后重发` : '发送验证码'}
+                  </button>
+                </div>
+                <label className="field"><span>新密码（至少 8 位）</span>
+                  <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></label>
+                <label className="field"><span>确认新密码</span>
+                  <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} /></label>
+                <button className="primary" disabled={pwBusy || !code || !newPassword || !confirmPassword} onClick={changePassword}>
+                  {pwBusy ? '提交中…' : '确认修改密码'}
+                </button>
+              </>
+            ) : <div className="rec-notice">请先绑定企业微信，通过企微验证码验证身份后才能修改密码。</div>}
+            {pwError && <div className="inline-error">{pwError}</div>}
+            {pwInfo && <div className="saved-tip">{pwInfo}</div>}
           </div>
           {error && <div className="inline-error">{error}</div>}
           {info && <div className="saved-tip">{info}</div>}

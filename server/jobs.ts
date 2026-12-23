@@ -183,6 +183,7 @@ schedule('prune', '0 3 * * *', () => {
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(cutoff);
   db.prepare('DELETE FROM oauth_states WHERE expires_at < ?').run(cutoff);
   db.prepare('DELETE FROM wecom_bind_tickets WHERE expires_at < ?').run(cutoff);
+  db.prepare('DELETE FROM password_reset_codes WHERE expires_at < ?').run(cutoff);
   for (const [table, days] of Object.entries(RETENTION_DAYS)) {
     db.prepare(`DELETE FROM ${table} WHERE created_at < ?`).run(new Date(Date.now() - days * 86400000).toISOString());
   }

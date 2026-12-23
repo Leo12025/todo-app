@@ -129,38 +129,60 @@ export function BindPage({ onBound }: { onBound: (u: MeUser) => void }) {
   const ticket = params.get('ticket') ?? '';
   const [identity, setIdentity] = useState<{ wecomUserId: string; wecomName: string } | null>(null);
   const [error, setError] = useState('');
+  const [tab, setTab] = useState<'bind' | 'register'>('bind');
   const [username, setUsername] = useState('');
+  const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     api.get<typeof brandFallback>('/auth/brand').then(setBrand).catch(() => {});
     if (!ticket) { setError('缺少绑定票据'); return; }
     api.get<{ wecomUserId: string; wecomName: string }>(`/auth/wecom/ticket/${encodeURIComponent(ticket)}`)
-      .then(setIdentity).catch((e) => setError(e instanceof Error ? e.message : '绑定链接无效'));
+      .then((r) => { setIdentity(r); setUsername(r.wecomUserId); setName(r.wecomName); })
+      .catch((e) => setError(e instanceof Error ? e.message : '绑定链接无效'));
   }, [ticket]);
 
   const submit = async (e: React.FormEvent) => {
-    e.preventDefault(); setError(''); setBusy(true);
-    try { onBound(await raw<MeUser>('/bind', { ticket, username, password })); }
-    catch (e) { setError(e instanceof Error ? e.message : '绑定失败'); }
+    e.preventDefault(); setError('');
+    if (tab === 'register' && password !== confirm) { setError('两次输入的密码不一致'); return; }
+    setBusy(true);
+    try {
+      const user = tab === 'register'
+        ? await raw<MeUser>('/bind/register', { ticket, username, name, password })
+        : await raw<MeUser>('/bind', { ticket, username, password });
+      onBound(user);
+    } catch (e) { setError(e instanceof Error ? e.message : (tab === 'register' ? '注册失败' : '绑定失败')); }
     finally { setBusy(false); }
   };
 
+  const isDemo = identity?.wecomUserId?.startsWith('demo-');
   return (
-    <AuthShell subtitle="首次使用企业微信登录，请将企微身份绑定到一个内部账号。" brand={brand}>
+    <AuthShell subtitle="首次使用企业微信登录，可绑定已有账号或注册新账号。" brand={brand}>
       <div className="auth-card">
-        <h2>绑定企业微信</h2>
-        <p className="auth-hint">绑定后，下次扫码将直接进入首页</p>
+        <h2>{tab === 'register' ? '注册新账号' : '绑定企业微信'}</h2>
+        <p className="auth-hint">{tab === 'register' ? '新账号默认无项目权限，注册后请联系管理员分配' : '绑定后，下次扫码将直接进入首页'}</p>
         <div className="bind-identity">
           <span className="wecom-icon">微</span>
           <div><b>{identity?.wecomName ?? '正在读取企微身份…'}</b><small>{identity?.wecomUserId ?? ticket}</small></div>
         </div>
+        <div className="segmented auth-tabs">
+          <button type="button" className={tab === 'bind' ? 'on' : ''} onClick={() => { setTab('bind'); setError(''); }}>绑定已有账号</button>
+          <button type="button" className={tab === 'register' ? 'on' : ''} onClick={() => { setTab('register'); setError(''); }}>注册新账号</button>
+        </div>
         <form onSubmit={submit} className="auth-form">
-          <label>内部用户名<input autoFocus value={username} onChange={(e) => setUsername(e.target.value)} placeholder="如 admin" /></label>
-          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="验证账号所有权" /></label>
+          {tab === 'register' && <label>姓名<input value={name} onChange={(e) => setName(e.target.value)} placeholder="企微通讯录姓名" /></label>}
+          <label>用户名<input autoFocus value={username} onChange={(e) => setUsername(e.target.value)}
+            placeholder={tab === 'register' ? '默认企微 UserID，可修改' : '如 admin'} /></label>
+          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+            placeholder={tab === 'register' ? '至少 8 位' : '验证账号所有权'} /></label>
+          {tab === 'register' && <label>确认密码<input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="再次输入密码" /></label>}
+          {tab === 'register' && isDemo && <div className="auth-error">演示身份不支持注册新账号，请绑定已有账号</div>}
           {error && <div className="auth-error">{error}</div>}
-          <button className="auth-submit" disabled={busy || !identity}>{busy ? '绑定中…' : '确认绑定并登录'}</button>
+          <button className="auth-submit" disabled={busy || !identity || (tab === 'register' && isDemo)}>
+            {busy ? '处理中…' : (tab === 'register' ? '注册并登录' : '确认绑定并登录')}
+          </button>
         </form>
         <button className="auth-back" onClick={() => { location.href = '/login'; }}>← 返回登录</button>
       </div>

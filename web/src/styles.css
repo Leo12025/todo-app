@@ -512,6 +512,8 @@ button.danger:hover { background: #FEE2E2; }
 .auth-card { width: 100%; max-width: 380px; }
 .auth-card h2 { font-size: 26px; margin: 0 0 6px; }
 .auth-hint { color: var(--muted); font-size: 13px; margin: 0 0 28px; }
+.auth-tabs { display: flex; width: 100%; margin-bottom: 18px; }
+.auth-tabs button { flex: 1; padding: 9px 8px; font-size: 13px; }
 .auth-form { display: flex; flex-direction: column; gap: 16px; }
 .auth-form label { display: flex; flex-direction: column; gap: 7px; font-size: 13px; font-weight: 500; color: var(--text); }
 .auth-form input { height: 42px; border: 1px solid var(--border); border-radius: 8px; padding: 0 12px; font: inherit; font-size: 14px; outline: none; background: #fff; }
