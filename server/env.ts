@@ -130,6 +130,13 @@ export function businessToday(at: Date = new Date()): string {
   return dayFormat.format(at);
 }
 
+/** 业务时区下的当前时刻 HH:mm（00:00–23:59） */
+export function businessClock(at: Date = new Date()): string {
+  const parts = partsFormat.formatToParts(at);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+  return `${get('hour')}:${get('minute')}`;
+}
+
 /** 业务时区下今天 00:00 对应的 UTC ISO 时间戳，用于按自然日去重 */
 export function businessDayStartIso(at: Date = new Date()): string {
   const parts = partsFormat.formatToParts(at);

@@ -288,6 +288,7 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <label className="field"><span>EncodingAESKey</span><input type="password" value={draft.notification.wecomCallbackAesKey ?? ''} onChange={(e) => set(['notification', 'wecomCallbackAesKey'], e.target.value)} /><small>企微应用「接收消息 → API 接收」中设置的 43 位 EncodingAESKey</small></label>
         <div className="field row"><span style={{ width: 140 }}>回调 URL</span><code>{window.location.origin}/api/wecom/callback</code><button onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/wecom/callback`)}>复制</button></div>
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
+        <label className="field"><span>今日到期提醒时点</span><input type="time" value={draft.notification.dueTodayRemindTime ?? '09:00'} onChange={(e) => set(['notification', 'dueTodayRemindTime'], e.target.value)} /><small>今天到期的任务在该时点后才提醒（含企微推送），逾期与提前到期提醒不受影响</small></label>
         <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button>
           <select value={testMsgType} onChange={(e) => setTestMsgType(e.target.value as typeof testMsgType)} aria-label="测试推送消息类型">
             <option value="text">text</option><option value="markdown">markdown</option><option value="textcard">textcard</option>

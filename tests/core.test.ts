@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { businessToday, businessDayStartIso, portOf, BUSINESS_TZ } from '../server/env.ts';
+import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
+import { parseDatePhrases, applyDatePhrase } from '@shared/datePhrase';
 import { validDate, validateTaskFields } from '../server/validation.ts';
-import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey,
+import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
   DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
@@ -220,6 +221,54 @@ test('项目编号前缀格式校验、原子查重与名称建议', () => {
   assert.ok(suggestions.length > 0);
   assert.ok(suggestions.every((s) => PROJECT_PREFIX_RE.test(s)));
   db.prepare('DELETE FROM projects WHERE id=?').run('p-prefix-test');
+});
+
+test('今日到期提醒时点：业务时区时刻与配置校验', () => {
+  const cfg = getConfig();
+  assert.equal(cfg.notification.dueTodayRemindTime, '09:00');
+  assert.match(businessClock(), /^([01]\d|2[0-3]):[0-5]\d$/);
+  assert.equal(isValidClock('00:00'), true);
+  assert.equal(isValidClock('14:30'), true);
+  assert.equal(isValidClock('24:00'), false);
+  assert.equal(isValidClock('9:00'), false);
+  const bad = structuredClone(cfg);
+  bad.notification.dueTodayRemindTime = '25:00';
+  assert.ok(validateConfig(bad));
+  bad.notification.dueTodayRemindTime = '14:00';
+  assert.equal(validateConfig(bad), null);
+});
+
+test('标题日期短语解析、重叠消解与点击清除文字', () => {
+  const today = '2026-12-24'; // 周四
+  const expectFirst = (title: string, date: string) => {
+    const list = parseDatePhrases(title, today);
+    assert.equal(list[0]?.date, date, `${title} 应解析为 ${date}`);
+    return list;
+  };
+  expectFirst('今天交周报', '2026-12-24');
+  expectFirst('明天评审', '2026-12-25');
+  expectFirst('后天上线', '2026-12-26');
+  expectFirst('大后天复盘', '2026-12-27');
+  expectFirst('下周六团建', '2027-01-02');
+  expectFirst('3天后交稿', '2026-12-27');
+  expectFirst('12月26日聚餐', '2026-12-26');
+  expectFirst('12/28 提交', '2026-12-28');
+  assert.equal(parseDatePhrases('2月30日无效', today).length, 0); // 非法日期不产生短语
+
+  const nextWeek = parseDatePhrases('下周安排评审', today);
+  assert.equal(nextWeek.length, 2);
+  assert.deepEqual(nextWeek.map((p) => p.date), ['2026-12-28', '2027-01-01']);
+  assert.ok(nextWeek.every((p) => p.ambiguous));
+
+  const fewDays = parseDatePhrases('几天后回访', today);
+  assert.equal(fewDays.length, 3);
+  assert.ok(fewDays.every((p) => p.ambiguous));
+
+  const phrase = parseDatePhrases('明天下午评审首页', today)[0];
+  assert.deepEqual(applyDatePhrase('明天下午评审首页', phrase), { title: '下午评审首页', dueDate: '2026-12-25' });
+  assert.deepEqual(applyDatePhrase('评审（12月26日）', parseDatePhrases('评审（12月26日）', today)[0]),
+    { title: '评审', dueDate: '2026-12-26' });
+  assert.equal(applyDatePhrase('明天', parseDatePhrases('明天', today)[0]), null); // 清空标题时拒绝
 });
 
 test('企微多消息类型构建与配置校验', () => {

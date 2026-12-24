@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { db } from '../db.js';
 import { getConfig } from '../config.js';
-import { PUBLIC_BASE_URL } from '../env.js';
+import { PUBLIC_BASE_URL, businessToday } from '../env.js';
 import { getWeComToken, getWeComUserName } from '../wecomApi.js';
 import {
   verifyPassword, hashPassword, createSession, destroySession,
@@ -49,7 +49,7 @@ authRoutes.get('/me', (req, res) => {
 
 authRoutes.get('/brand', (_req, res) => {
   const brand = getConfig().brand;
-  res.json(ok({ name: brand.name, primaryColor: brand.primaryColor, fontFamily: brand.fontFamily }));
+  res.json(ok({ name: brand.name, primaryColor: brand.primaryColor, fontFamily: brand.fontFamily, today: businessToday() }));
 });
 
 // ---------- 用户名密码 ----------

@@ -143,6 +143,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
     events: { ASSIGNED: true, STATUS_CHANGED: true, COMMENT_ADDED: true, DUE_SOON: true, OVERDUE: true },
     remindBeforeDays: 1,
+    dueTodayRemindTime: '09:00',
   },
   updatedAt: new Date().toISOString(),
   updatedBy: 'system',

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { DatePhraseChips, useBusinessToday } from '../components/Views';
 
 type PersonalStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
 type PersonalTask = {
@@ -13,13 +14,17 @@ export function PersonalPage() {
   const [tasks, setTasks] = useState<PersonalTask[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const today = useBusinessToday();
   const [dueDate, setDueDate] = useState('');
+  const [dateTouched, setDateTouched] = useState(false);
+  const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [editing, setEditing] = useState<PersonalTask | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = async () => setTasks(await api.get<PersonalTask[]>('/personal/tasks'));
   useEffect(() => { load().catch((e) => setError(e instanceof Error ? e.message : '加载失败')); }, []);
+  useEffect(() => { if (!dateTouched && today) setDueDate(today); }, [today, dateTouched]);
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,7 +32,7 @@ export function PersonalPage() {
     setBusy(true); setError('');
     try {
       await api.post('/personal/tasks', { title: title.trim(), description: description.trim(), dueDate: dueDate || null });
-      setTitle(''); setDescription(''); setDueDate('');
+      setTitle(''); setDescription(''); setDueDate(today); setDateTouched(false); setUndoDate(null);
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
     finally { setBusy(false); }
@@ -72,11 +77,17 @@ export function PersonalPage() {
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
           <form className="personal-form" onSubmit={create}>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="记下一件自己的事…" />
+            <input value={title} onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} placeholder="记下一件自己的事…" />
             <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="备注（选填）" />
-            <input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} title="截止日期" />
+            <input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} title="截止日期" />
             <button className="primary small" disabled={busy}>添加</button>
           </form>
+          <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
+            onUndo={() => { if (undoDate) { setTitle(undoDate.title); setDueDate(undoDate.dueDate); setUndoDate(null); } }}
+            onApply={(nextTitle, date) => {
+              setUndoDate({ title, dueDate });
+              setTitle(nextTitle); setDueDate(date); setDateTouched(true);
+            }} />
           <div className="personal-summary">未完成 {open} · 已完成 {done}</div>
           {tasks.length === 0 ? <div className="empty">暂无个人任务，从上面添加一条吧。</div> : (
             <div className="personal-list">

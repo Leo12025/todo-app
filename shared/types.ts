@@ -284,6 +284,7 @@ export interface AppConfig {
     groupRobotWebhook?: string;
     events: Record<string, boolean>;
     remindBeforeDays: number;
+    dueTodayRemindTime?: string;
   };
   home?: HomeLayout;
   updatedAt: string;

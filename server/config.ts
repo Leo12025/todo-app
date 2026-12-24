@@ -20,6 +20,8 @@ export function getConfig(): AppConfig {
           ? parsed.notification!.wecomMessageType : 'text',
         wecomAutoLogin: parsed.notification?.wecomAutoLogin ?? true,
         wecomCardEnabled: parsed.notification?.wecomCardEnabled ?? true,
+        dueTodayRemindTime: isValidClock(parsed.notification?.dueTodayRemindTime)
+          ? parsed.notification!.dueTodayRemindTime : '09:00',
       },
     };
   }
@@ -173,6 +175,9 @@ export function validateConfig(c: AppConfig): string | null {
   }
   const days = c.notification?.remindBeforeDays;
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 30) return '提前提醒天数应为 0–30 的整数';
+  if (c.notification?.dueTodayRemindTime !== undefined && !isValidClock(c.notification.dueTodayRemindTime)) {
+    return '今日到期提醒时点应为 HH:mm 格式（00:00–23:59）';
+  }
   if (c.notification?.events && typeof c.notification.events !== 'object') return '通知事件配置无效';
   const token = c.notification?.wecomCallbackToken;
   if (token && token !== '******' && (token.length < 3 || token.length > 32 || !/^[\x21-\x7e]+$/.test(token))) {
@@ -221,6 +226,10 @@ export function validateConfig(c: AppConfig): string | null {
     if (ai.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ai.apiKeyEnv)) return 'AI 密钥环境变量名无效';
   }
   return null;
+}
+
+export function isValidClock(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw);
 }
 
 export function isValidAesKey(raw: string): boolean {

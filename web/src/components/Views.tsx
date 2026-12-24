@@ -1,7 +1,45 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Project, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig } from '@shared/types';
+import { applyDatePhrase, parseDatePhrases } from '@shared/datePhrase';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
+
+/** 业务时区「今天」（YYYY-MM-DD），用于新建任务默认截止日期与标题日期解析 */
+export function useBusinessToday(): string {
+  const [today, setToday] = useState('');
+  useEffect(() => {
+    let alive = true;
+    api.get<{ today: string }>('/auth/brand')
+      .then((r) => { if (alive && r.today) setToday(r.today); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  return today;
+}
+
+/** 标题日期短语识别 chip：点击后写入截止日期并清除标题中对应文字，可撤销 */
+export function DatePhraseChips({ title, today, onApply, canUndo, onUndo }: {
+  title: string; today: string;
+  onApply: (nextTitle: string, dueDate: string) => void;
+  canUndo?: boolean; onUndo?: () => void;
+}) {
+  const phrases = useMemo(() => parseDatePhrases(title, today), [title, today]);
+  if (!phrases.length && !canUndo) return null;
+  return (
+    <div className="recommended-tags">
+      <small>标题含日期，点击可设为截止日期并清除对应文字：</small>
+      <div className="tag-options">
+        {phrases.map((p) => (
+          <button key={`${p.start}-${p.end}-${p.date}`} type="button" className="tag-option"
+            onClick={() => { const r = applyDatePhrase(title, p); if (r) onApply(r.title, r.dueDate); }}>
+            {p.label}
+          </button>
+        ))}
+        {canUndo && <button type="button" className="tag-option add" onClick={onUndo}>撤销日期清除</button>}
+      </div>
+    </div>
+  );
+}
 
 export function Avatar({ name, small }: { name?: string; small?: boolean }) {
   return <div className={`avatar${small ? ' sm' : ''}`}>{name?.slice(0, 1) ?? '?'}</div>;
@@ -196,7 +234,10 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [assigneeId, setAssigneeId] = useState('');
+  const today = useBusinessToday();
   const [dueDate, setDueDate] = useState('');
+  const [dateTouched, setDateTouched] = useState(false);
+  const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
   const [taskSetId, setTaskSetId] = useState('');
   const [tagIds, setTagIds] = useState<string[]>([]);
@@ -205,6 +246,10 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [projectSets, setProjectSets] = useState<TaskSet[]>(sets);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!dateTouched && today) setDueDate(today);
+  }, [today, dateTouched]);
 
   useEffect(() => {
     if (target !== 'project' || !projectId || projectId === defaultProjectId) {
@@ -252,13 +297,19 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
             <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => setTarget('personal')}>个人空间</button>
             <button type="button" className={target === 'project' ? 'on' : ''} onClick={() => setTarget('project')}>项目任务</button>
           </div>
-          <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：评审首页视觉稿"
-            onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
+          <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：明天下午评审首页视觉稿"
+            onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
+          <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
+            onUndo={() => { if (undoDate) { setTitle(undoDate.title); setDueDate(undoDate.dueDate); setUndoDate(null); } }}
+            onApply={(nextTitle, date) => {
+              setUndoDate({ title, dueDate });
+              setTitle(nextTitle); setDueDate(date); setDateTouched(true);
+            }} />
           {target === 'personal' ? (
             <>
               <label className="field"><span>备注（选填）</span><textarea value={description} placeholder="补充想法或背景"
                 onChange={(e) => setDescription(e.target.value)} /></label>
-              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
+              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
               <div className="rec-notice">个人空间任务仅自己可见，不占用项目编号，也不进入项目统计与合集。</div>
             </>
           ) : (
@@ -272,7 +323,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
               <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
                 <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
               </select></label>
-              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
+              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
               <div className="tool-group">
                 <strong>标签</strong>
                 {tagIds.length > 0 && <div className="tag-options" style={{ margin: '6px 0' }}>

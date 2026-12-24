@@ -4,7 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { db, DATA_DIR } from './db.js';
 import { getConfig } from './config.js';
-import { BUSINESS_TZ, PUBLIC_BASE_URL, businessDayStartIso, businessToday } from './env.js';
+import { BUSINESS_TZ, PUBLIC_BASE_URL, businessClock, businessDayStartIso, businessToday } from './env.js';
 import { sendWeComAppMessage } from './wecomApi.js';
 import { buildWeComWebhookMessage } from './wecomMessages.js';
 import { syncWorkbenchAll } from './wecomWorkbench.js';
@@ -87,27 +87,49 @@ async function pushWecom(text: string, ctx: { title?: string; url?: string } = {
 }
 
 // 每 10 分钟扫描到期 / 逾期任务，生成站内收件箱消息（按业务自然日去重）
-schedule('remind', '*/10 * * * *', () => {
+// 今日到期任务需到达设置页「今日到期提醒时点」后才提醒，并在该时点推送一次企微提醒
+schedule('remind', '*/10 * * * *', async () => {
   const config = getConfig();
   const days = config.notification.remindBeforeDays as number;
   const today = businessToday();
   const todayStart = new Date(`${today}T00:00:00`).getTime();
   const since = businessDayStartIso();
+  const atTime = config.notification.dueTodayRemindTime ?? '09:00';
+  const todayDueReady = businessClock() >= atTime;
   const tasks = db.prepare(`SELECT t.id, t.title, t.due_date, t.assignee_id, t.status
     FROM tasks t WHERE t.archived=0 AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
     id: string; title: string; due_date: string; assignee_id: string; status: string;
   }[];
   const existsStmt = db.prepare('SELECT id FROM inbox WHERE user_id=? AND type=? AND task_id=? AND created_at>=?');
   const insertStmt = db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)');
+  const todayDueTitles: string[] = [];
   db.transaction(() => {
     for (const task of tasks) {
       const diff = Math.round((new Date(`${task.due_date}T00:00:00`).getTime() - todayStart) / 86400000);
+      if (diff === 0) {
+        if (!todayDueReady) continue;
+        todayDueTitles.push(task.title);
+      }
       const type = diff < 0 ? 'OVERDUE' : diff <= days ? 'DUE_SOON' : null;
       if (!type || !config.notification.events[type]) continue;
       if (existsStmt.get(task.assignee_id, type, task.id, since)) continue;
       insertStmt.run(uid(), task.assignee_id, type, task.id, JSON.stringify({ title: task.title, dueDate: task.due_date, diff }), now());
     }
   })();
+  if (todayDueReady && todayDueTitles.length && config.notification.events.DUE_SOON) {
+    const key = `due-today:${today}`;
+    const already = db.prepare('SELECT id FROM wecom_sync_logs WHERE target=? AND target_id=? AND created_at>=?')
+      .get('REMINDER', key, since);
+    if (!already) {
+      const preview = todayDueTitles.slice(0, 5).join('、');
+      const more = todayDueTitles.length > 5 ? ` 等 ${todayDueTitles.length} 项` : '';
+      await pushWecom(`【今日到期提醒】今天到期 ${todayDueTitles.length} 项：${preview}${more}`, {
+        title: '今日到期提醒', url: `${PUBLIC_BASE_URL}/?filter=dueSoon`,
+      });
+      db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
+        VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', key, 'OUTBOUND', 'SUCCESS', null, now());
+    }
+  }
 });
 
 // 每 10 分钟同步企微工作台自定义展示的关键数据（每用户每应用限 10 次/分钟，此处远低于限额）
