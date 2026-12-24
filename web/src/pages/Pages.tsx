@@ -220,11 +220,20 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
       if (action === '/normal') set(['notification', 'wecomWorkbenchEnabled'], false);
     } catch (e) { setWorkbenchInfo(e instanceof Error ? e.message : '操作失败'); }
   };
+  const [testMsgType, setTestMsgType] = useState<'text' | 'markdown' | 'textcard' | 'news' | 'template_card'>('text');
   const testPush = async () => {
     try {
-      const r = await api.post<{ toUser: string }>('/wecom/test-push', {});
-      setWecomInfo(`测试消息已推送给 ${r.toUser}`);
+      const r = await api.post<{ toUser: string; msgType: string }>('/wecom/test-push', { msgType: testMsgType });
+      setWecomInfo(`测试消息（${r.msgType}）已推送给 ${r.toUser}`);
     } catch (e) { setWecomInfo(e instanceof Error ? e.message : '推送失败'); }
+  };
+  const showSyncLogs = async () => {
+    try {
+      const rows = await api.get<{ status: string; target: string; error?: string; createdAt: string }[]>('/wecom/sync-logs?limit=8');
+      setWecomInfo(rows.length
+        ? `最近 ${rows.length} 条：${rows.map((r) => `${r.target}/${r.status}${r.error ? `(${r.error.slice(0, 30)})` : ''}`).join('；')}`
+        : '暂无同步日志');
+    } catch (e) { setWecomInfo(e instanceof Error ? e.message : '读取日志失败'); }
   };
   const wecomLogin = async () => {
     try {
@@ -266,11 +275,27 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <label className="field"><span>AgentID</span><input value={draft.notification.wecomAgentId} onChange={(e) => set(['notification', 'wecomAgentId'], e.target.value)} /></label>
         <label className="field"><span>Secret</span><input type="password" value={draft.notification.wecomSecret} onChange={(e) => set(['notification', 'wecomSecret'], e.target.value)} /></label>
         <label className="field"><span>群机器人 Webhook</span><input value={draft.notification.groupRobotWebhook ?? ''} onChange={(e) => set(['notification', 'groupRobotWebhook'], e.target.value)} /></label>
+        <label className="field"><span>消息推送类型</span><select value={draft.notification.wecomMessageType ?? 'text'} onChange={(e) => set(['notification', 'wecomMessageType'], e.target.value)}>
+          <option value="text">文本（text）</option>
+          <option value="markdown">Markdown（markdown）</option>
+          <option value="textcard">文本卡片（textcard）</option>
+          <option value="news">图文（news）</option>
+          <option value="template_card">模板卡片（template_card）</option>
+        </select><small>应用消息与群机器人定时推送默认类型</small></label>
+        <label className="field"><span>企微内自动登录</span><input type="checkbox" checked={draft.notification.wecomAutoLogin !== false} onChange={(e) => set(['notification', 'wecomAutoLogin'], e.target.checked)} /><small>在企微内置浏览器打开时走 snsapi_base 静默授权，免点击直达首页</small></label>
+        <label className="field"><span>卡片点选完成回调</span><input type="checkbox" checked={draft.notification.wecomCardEnabled !== false} onChange={(e) => set(['notification', 'wecomCardEnabled'], e.target.checked)} /><small>接收 template_card_event，按签名与权限把任务标记为已完成</small></label>
         <label className="field"><span>回调 Token</span><input type="password" value={draft.notification.wecomCallbackToken ?? ''} onChange={(e) => set(['notification', 'wecomCallbackToken'], e.target.value)} /><small>企微应用「接收消息 → API 接收」中设置的 Token</small></label>
         <label className="field"><span>EncodingAESKey</span><input type="password" value={draft.notification.wecomCallbackAesKey ?? ''} onChange={(e) => set(['notification', 'wecomCallbackAesKey'], e.target.value)} /><small>企微应用「接收消息 → API 接收」中设置的 43 位 EncodingAESKey</small></label>
         <div className="field row"><span style={{ width: 140 }}>回调 URL</span><code>{window.location.origin}/api/wecom/callback</code><button onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/wecom/callback`)}>复制</button></div>
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
-        <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button><button onClick={testPush}>测试应用推送</button>{wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}</div>
+        <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button>
+          <select value={testMsgType} onChange={(e) => setTestMsgType(e.target.value as typeof testMsgType)} aria-label="测试推送消息类型">
+            <option value="text">text</option><option value="markdown">markdown</option><option value="textcard">textcard</option>
+            <option value="news">news</option><option value="template_card">template_card</option>
+          </select>
+          <button onClick={testPush}>测试应用推送</button><button onClick={showSyncLogs}>同步日志</button>
+          {wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}
+        </div>
       </Card>
       <Card title="企微工作台自定义展示（关键数据型）">
         <div className="rec-notice">需先在企微管理后台「应用管理 → 该应用 → 工作台自定义展示」启用，并点击「设置模板」；之后每 10 分钟自动同步每个已绑定成员的关键数据。回调地址 <code>{window.location.origin}/api/wecom/callback</code> 会接收开关事件自动启停同步。</div>

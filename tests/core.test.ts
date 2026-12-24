@@ -6,6 +6,8 @@ import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, i
   DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
+import { buildWeComAppMessage, buildWeComWebhookMessage } from '../server/wecomMessages.ts';
+import { makeCardEventKey, parseCardEventKey, handleTemplateCardEvent } from '../server/wecomCard.ts';
 import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '../server/passwordCode.ts';
 import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
@@ -218,4 +220,74 @@ test('项目编号前缀格式校验、原子查重与名称建议', () => {
   assert.ok(suggestions.length > 0);
   assert.ok(suggestions.every((s) => PROJECT_PREFIX_RE.test(s)));
   db.prepare('DELETE FROM projects WHERE id=?').run('p-prefix-test');
+});
+
+test('企微多消息类型构建与配置校验', () => {
+  const cfg = getConfig();
+  assert.equal(cfg.notification.wecomMessageType, 'text');
+  assert.equal(cfg.notification.wecomAutoLogin, true);
+  assert.equal(cfg.notification.wecomCardEnabled, true);
+  for (const msgType of ['text', 'markdown', 'textcard', 'news', 'template_card'] as const) {
+    const body = buildWeComAppMessage(cfg, '提醒内容', { msgType, title: '日报', url: 'https://example.com/' });
+    assert.equal(body.msgtype, msgType);
+    const hook = buildWeComWebhookMessage(cfg, '提醒内容', { msgType, title: '日报' });
+    assert.equal(hook.msgtype, msgType);
+  }
+  assert.equal(buildWeComAppMessage(cfg, '内容', { msgType: 'markdown' }).markdown?.content.includes('##'), true);
+  assert.equal(buildWeComWebhookMessage(cfg, '内容', { msgType: 'template_card' }).template_card?.card_type, 'text_notice');
+  const bad = structuredClone(cfg);
+  bad.notification.wecomMessageType = 'video' as never;
+  assert.ok(validateConfig(bad));
+  bad.notification.wecomMessageType = 'markdown';
+  bad.notification.wecomAutoLogin = 'yes' as never;
+  assert.ok(validateConfig(bad));
+});
+
+test('企微互动卡片按钮签名与点选完成回调', async () => {
+  const cfg = getConfig();
+  const key = makeCardEventKey(cfg, 'ww-card-user', 't-card-main');
+  assert.match(key, /^done:t-card-main:[0-9a-f]{16}$/);
+  assert.deepEqual(parseCardEventKey(cfg, 'ww-card-user', key), { taskId: 't-card-main' });
+  assert.equal(parseCardEventKey(cfg, 'ww-other-user', key), null);
+  assert.equal(parseCardEventKey(cfg, 'ww-card-user', key.slice(0, -1) + (key.endsWith('0') ? '1' : '0')), null);
+
+  const ts = new Date().toISOString();
+  for (const id of ['t-card-main', 't-card-dep', 'p-card', 'u-card']) {
+    db.prepare('DELETE FROM activities WHERE task_id=?').run(id);
+    db.prepare('DELETE FROM inbox WHERE task_id=?').run(id);
+  }
+  db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-card-main', 't-card-dep');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-card');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-card');
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at,wecom_user_id) VALUES (?,?,?,?,?,?,?,?)`)
+    .run('u-card', '卡片成员', 'card_user', 'admin', null, '[]', ts, 'ww-card-user');
+  db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('p-card', '卡片项目', 'CARD', 1, 'u-card', '["u-card"]', 'private', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,depends_on,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-card-dep', 'CARD-1', 'p-card', '前置', 'TODO', 'u-card', '[]', 0, 'u-card', ts, ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,depends_on,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-card-main', 'CARD-2', 'p-card', '主任务', 'TODO', 'u-card', '["t-card-dep"]', 1, 'u-card', ts, ts);
+
+  const blocked = await handleTemplateCardEvent({ wecomUserId: 'ww-card-user', eventKey: key, config: cfg });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error ?? '', /前置任务未完成/);
+
+  db.prepare(`UPDATE tasks SET status='DONE' WHERE id='t-card-dep'`).run();
+  const done = await handleTemplateCardEvent({ wecomUserId: 'ww-card-user', eventKey: key, config: cfg });
+  assert.equal(done.ok, true);
+  assert.equal(done.alreadyDone, false);
+  const row = db.prepare('SELECT status, completed_at FROM tasks WHERE id=?').get('t-card-main') as { status: string; completed_at: string | null };
+  assert.equal(row.status, 'DONE');
+  assert.ok(row.completed_at);
+  const act = db.prepare(`SELECT payload FROM activities WHERE task_id='t-card-main' AND type='STATUS_CHANGED'`).get() as { payload: string };
+  assert.equal(JSON.parse(act.payload).via, 'wecom_card');
+  const repeated = await handleTemplateCardEvent({ wecomUserId: 'ww-card-user', eventKey: key, config: cfg });
+  assert.equal(repeated.ok, true);
+  assert.equal(repeated.alreadyDone, true);
+
+  db.prepare('DELETE FROM activities WHERE task_id IN (?,?)').run('t-card-main', 't-card-dep');
+  db.prepare('DELETE FROM inbox WHERE task_id IN (?,?)').run('t-card-main', 't-card-dep');
+  db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-card-main', 't-card-dep');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-card');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-card');
 });

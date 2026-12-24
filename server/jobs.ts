@@ -4,8 +4,9 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { db, DATA_DIR } from './db.js';
 import { getConfig } from './config.js';
-import { BUSINESS_TZ, businessDayStartIso, businessToday } from './env.js';
+import { BUSINESS_TZ, PUBLIC_BASE_URL, businessDayStartIso, businessToday } from './env.js';
 import { sendWeComAppMessage } from './wecomApi.js';
+import { buildWeComWebhookMessage } from './wecomMessages.js';
 import { syncWorkbenchAll } from './wecomWorkbench.js';
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backup');
@@ -42,7 +43,7 @@ function schedule(name: string, expression: string, fn: () => void | Promise<voi
   }, { ...OPTIONS, name });
 }
 
-async function pushWecom(text: string) {
+async function pushWecom(text: string, ctx: { title?: string; url?: string } = {}) {
   const config = getConfig();
   if (!config.notification.wecomEnabled) return false;
   let sent = false;
@@ -52,7 +53,7 @@ async function pushWecom(text: string) {
   if (n.wecomCorpId && n.wecomAgentId && n.wecomSecret && n.wecomSecret !== '******') {
     const users = (db.prepare(`SELECT wecom_user_id FROM users WHERE wecom_user_id IS NOT NULL AND wecom_user_id<>''`).all() as { wecom_user_id: string }[]).map((r) => r.wecom_user_id);
     if (users.length) {
-      const result = await sendWeComAppMessage(config, users.join('|'), text);
+      const result = await sendWeComAppMessage(config, users.join('|'), text, ctx);
       log('REMINDER', 'app', result.ok ? 'SUCCESS' : 'FAILED', result.ok ? undefined : result.errmsg ?? `errcode ${result.errcode ?? 'unknown'}`);
       sent = sent || result.ok;
     }
@@ -70,7 +71,7 @@ async function pushWecom(text: string) {
         const res = await fetch(webhook, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ msgtype: 'text', text: { content: text } }),
+          body: JSON.stringify(buildWeComWebhookMessage(config, text, ctx)),
           redirect: 'manual',
           signal: AbortSignal.timeout(5000),
         });
@@ -124,7 +125,9 @@ schedule('daily', '0 9 * * *', async () => {
       SUM(CASE WHEN status<>'DONE' AND due_date < ? THEN 1 ELSE 0 END) AS overdue,
       SUM(CASE WHEN status<>'DONE' AND due_date = ? THEN 1 ELSE 0 END) AS today
     FROM tasks WHERE archived=0`).get(today, today) as { undone: number; overdue: number; today: number };
-  await pushWecom(`【任务进度日报】未完成 ${row.undone ?? 0} / 逾期 ${row.overdue ?? 0} / 今日到期 ${row.today ?? 0}`);
+  await pushWecom(`【任务进度日报】未完成 ${row.undone ?? 0} / 逾期 ${row.overdue ?? 0} / 今日到期 ${row.today ?? 0}`, {
+    title: '任务进度日报', url: `${PUBLIC_BASE_URL}/stats`,
+  });
 });
 
 // 每天 02:00 SQLite 在线备份（db.backup 避免 SQL 拼接与长阻塞）+ 保留轮转 + WAL checkpoint

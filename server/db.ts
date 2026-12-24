@@ -132,6 +132,9 @@ export const DEFAULT_CONFIG: AppConfig = {
     wecomCallbackToken: '',
     wecomCallbackAesKey: '',
     wecomWorkbenchEnabled: false,
+    wecomMessageType: 'text',
+    wecomAutoLogin: true,
+    wecomCardEnabled: true,
     wecomWorkbenchItems: [
       { key: '我的待办', metric: 'mine' },
       { key: '已逾期', metric: 'overdue' },

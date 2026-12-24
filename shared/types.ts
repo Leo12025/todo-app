@@ -251,6 +251,8 @@ export interface ProjectRecord {
 
 export type WecomWorkbenchMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread';
 export interface WecomWorkbenchItem { key: string; metric: WecomWorkbenchMetric; }
+export type WecomMessageType = 'text' | 'markdown' | 'textcard' | 'news' | 'template_card';
+export const WECOM_MESSAGE_TYPES: readonly WecomMessageType[] = ['text', 'markdown', 'textcard', 'news', 'template_card'];
 
 export interface AppConfig {
   id: 'default';
@@ -276,6 +278,9 @@ export interface AppConfig {
     wecomCallbackAesKey?: string;
     wecomWorkbenchEnabled?: boolean;
     wecomWorkbenchItems?: WecomWorkbenchItem[];
+    wecomMessageType?: WecomMessageType;
+    wecomAutoLogin?: boolean;
+    wecomCardEnabled?: boolean;
     groupRobotWebhook?: string;
     events: Record<string, boolean>;
     remindBeforeDays: number;

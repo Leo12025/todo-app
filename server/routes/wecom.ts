@@ -2,11 +2,12 @@ import express, { Router, type Request, type Response } from 'express';
 import { db } from '../db.js';
 import { getConfig, saveConfig } from '../config.js';
 import { PUBLIC_BASE_URL } from '../env.js';
-import { requireAuth, requireAdmin, actor as currentActor } from '../auth.js';
+import { requireAuth, requireAdmin, actor as currentActor, asyncRoute } from '../auth.js';
 import { decryptWecomMessage, encryptWecomMessage, verifyWecomSignature, wecomSignature } from '../wecomCrypto.js';
 import { getWeComUserName, sendWeComAppMessage, getWorkbenchTemplate, setWorkbenchTemplate } from '../wecomApi.js';
 import { applyWorkbenchTemplate, handleWorkbenchModeSwitch, syncWorkbenchAll } from '../wecomWorkbench.js';
-import type { ApiResponse } from '@shared/types';
+import { handleTemplateCardEvent, sendTaskConfirmCard } from '../wecomCard.js';
+import { WECOM_MESSAGE_TYPES, type ApiResponse, type WecomMessageType } from '@shared/types';
 
 // 企微「设置 API 接收」回调：必须挂载在 /api requireAuth 之前，供企微服务器无 Cookie 访问
 export const wecomRoutes = Router();
@@ -84,9 +85,16 @@ wecomRoutes.post('/callback', express.text({ type: ['text/xml', 'application/xml
   const event = xmlField(plain, 'Event');
   const content = xmlField(plain, 'Content');
   const eventKey = xmlField(plain, 'EventKey');
+  const responseCode = xmlField(plain, 'ResponseCode');
+  const taskId = xmlField(plain, 'TaskId');
   const targetId = from || msgType || event || 'callback';
 
   try {
+    if (event === 'template_card_event') {
+      const result = await handleTemplateCardEvent({ wecomUserId: from, eventKey, responseCode, config: cred.config });
+      logCallback(result.ok ? 'SUCCESS' : 'FAILED', result.error, `template_card_event:${result.taskId ?? taskId ?? eventKey}:${from}`);
+      return res.type('text/plain').send('success');
+    }
     if (event === 'switch_workbench_mode') {
       const mode = Number(xmlField(plain, 'Mode')) === 1 ? 1 : 0;
       logCallback('SUCCESS', undefined, `switch_workbench_mode:${mode}`);
@@ -172,16 +180,40 @@ wecomRoutes.post('/workbench/sync', requireAuth, requireAdmin, async (_req, res)
   res.json(ok(result, '工作台数据已同步'));
 });
 
-// 管理员主动测试企微应用推送，便于验证 CorpID/Secret/AgentID 与成员绑定
+// 管理员主动测试企微应用推送，便于验证 CorpID/Secret/AgentID、消息类型与成员绑定
 wecomRoutes.post('/test-push', requireAuth, requireAdmin, async (req, res) => {
   const config = getConfig();
+  const body = (req.body ?? {}) as { msgType?: WecomMessageType };
+  const msgType = body.msgType ?? config.notification.wecomMessageType;
+  if (msgType && !WECOM_MESSAGE_TYPES.includes(msgType)) return res.status(400).json(fail('企微消息推送类型无效', 400));
   const target = (db.prepare('SELECT wecom_user_id FROM users WHERE id=?').get(req.authUser!.id) as { wecom_user_id: string | null } | undefined)?.wecom_user_id;
   const users = (db.prepare('SELECT wecom_user_id FROM users WHERE wecom_user_id IS NOT NULL AND wecom_user_id<>\'\'').all() as { wecom_user_id: string }[]).map((r) => r.wecom_user_id);
   const toUser = target || users.join('|');
   if (!toUser) return res.status(400).json(fail('当前没有已绑定企微的成员，无法发送应用消息测试', 400));
-  const result = await sendWeComAppMessage(config, toUser, '【序点】企业微信推送连通性测试');
+  const result = await sendWeComAppMessage(config, toUser, '【序点】企业微信推送连通性测试', {
+    msgType, title: '企微推送连通性测试', url: `${PUBLIC_BASE_URL}/`,
+  });
   db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
-    VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', 'test-push', 'OUTBOUND', result.ok ? 'SUCCESS' : 'FAILED', result.errmsg ?? null, now());
+    VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', `test-push:${msgType}`, 'OUTBOUND', result.ok ? 'SUCCESS' : 'FAILED', result.errmsg ?? null, now());
   if (!result.ok) return res.status(400).json(fail(result.errmsg || `企微推送失败（errcode ${result.errcode ?? '未知'}）`, 400));
-  res.json(ok({ toUser, callbackUrl: `${PUBLIC_BASE_URL}/api/wecom/callback` }, '测试推送已发送'));
+  res.json(ok({ toUser, msgType, callbackUrl: `${PUBLIC_BASE_URL}/api/wecom/callback` }, '测试推送已发送'));
+});
+
+// 向任务负责人推送带「标记完成」按钮的互动卡片；任务权限在 sendTaskConfirmCard 内校验
+wecomRoutes.post('/task-card', requireAuth, asyncRoute(async (req, res) => {
+  const taskId = String((req.body as { taskId?: unknown })?.taskId ?? '');
+  if (!taskId) return res.status(400).json(fail('缺少任务 ID', 400));
+  const result = await sendTaskConfirmCard(taskId, req.authUser!);
+  if (!result.ok) return res.status(400).json(fail(result.message ?? '卡片推送失败', 400));
+  res.json(ok(result, '企微确认卡片已推送'));
+}));
+
+// 企微同步/回调日志（管理员）
+wecomRoutes.get('/sync-logs', requireAuth, requireAdmin, (req, res) => {
+  const limit = Math.min(200, Math.max(1, Number((req.query as { limit?: string }).limit) || 50));
+  const rows = db.prepare('SELECT * FROM wecom_sync_logs ORDER BY created_at DESC LIMIT ?').all(limit) as Record<string, unknown>[];
+  res.json(ok(rows.map((r) => ({
+    id: r.id, target: r.target, targetId: r.target_id, direction: r.direction,
+    status: r.status, error: r.error, retryCount: r.retry_count, createdAt: r.created_at,
+  }))));
 });

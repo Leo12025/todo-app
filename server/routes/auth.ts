@@ -135,6 +135,9 @@ authRoutes.get('/wecom/config', (_req, res) => {
   res.json(ok({
     enabled: c.notification.wecomEnabled,
     real,
+    autoLogin: real && c.notification.wecomAutoLogin !== false,
+    cardEnabled: c.notification.wecomCardEnabled !== false,
+    messageType: c.notification.wecomMessageType ?? 'text',
     demoMode: DEMO_MODE,
     corpId: c.notification.wecomCorpId || '',
     agentId: c.notification.wecomAgentId || '',
@@ -148,10 +151,27 @@ function wecomQrUrl(c: AppConfig, state: string) {
   return `https://open.work.weixin.qq.com/wwopen/sso/qrConnect?appid=${encodeURIComponent(c.notification.wecomCorpId)}&agentid=${encodeURIComponent(c.notification.wecomAgentId)}&redirect_uri=${redirect}&state=${state}`;
 }
 
+/** 企微内置浏览器静默授权：snsapi_base 直接 302 回跳，无需用户点击授权按钮 */
+function wecomSilentAuthUrl(c: AppConfig, state: string) {
+  const redirect = encodeURIComponent(`${PUBLIC_BASE_URL}/api/auth/wecom/callback`);
+  return `https://open.weixin.qq.com/connect/oauth2/authorize?appid=${encodeURIComponent(c.notification.wecomCorpId)}`
+    + `&redirect_uri=${redirect}&response_type=code&scope=snsapi_base`
+    + `&state=${encodeURIComponent(state)}&agentid=${encodeURIComponent(c.notification.wecomAgentId)}#wechat_redirect`;
+}
+
 authRoutes.get('/wecom/url', (_req, res) => {
   const c = getConfig();
   if (!weComRealReady(c)) return res.json(ok({ url: '', real: false }));
   res.json(ok({ url: wecomQrUrl(c, createOAuthState()), real: true }));
+});
+
+// 在企微内打开页面时前端调用，拿静默授权链接直接完成登录
+authRoutes.get('/wecom/auto-login/url', (_req, res) => {
+  const c = getConfig();
+  if (!weComRealReady(c) || c.notification.wecomAutoLogin === false) {
+    return res.json(ok({ url: '', enabled: false }));
+  }
+  res.json(ok({ url: wecomSilentAuthUrl(c, createOAuthState()), enabled: true }));
 });
 
 // 已登录状态下主动发起企微绑定：state 绑定当前用户 ID，回调无需再输账号密码

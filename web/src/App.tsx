@@ -52,6 +52,32 @@ function isOverdue(date: string | null, status: TaskStatus) {
   return new Date(`${date}T23:59:59`).getTime() < Date.now();
 }
 
+// 企业微信内置浏览器（桌面端 / 移动端 UA 均含 wxwork）
+function isWeComBrowser() {
+  return /wxwork/i.test(navigator.userAgent);
+}
+
+function autoLoginFlags() {
+  try {
+    return {
+      skip: sessionStorage.getItem('wecom_auto_skip') === '1',
+      attempted: sessionStorage.getItem('wecom_auto_attempted') === '1',
+      setSkip: (v: boolean) => v ? sessionStorage.setItem('wecom_auto_skip', '1') : sessionStorage.removeItem('wecom_auto_skip'),
+      setAttempted: (v: boolean) => v ? sessionStorage.setItem('wecom_auto_attempted', '1') : sessionStorage.removeItem('wecom_auto_attempted'),
+    };
+  } catch {
+    return { skip: false, attempted: false, setSkip: () => {}, setAttempted: () => {} };
+  }
+}
+
+function shouldTryWeComAutoLogin() {
+  if (!isWeComBrowser()) return false;
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('error') || qs.has('logout') || qs.get('auto') === '0') return false;
+  const flags = autoLoginFlags();
+  return !flags.skip && !flags.attempted;
+}
+
 // 距今天数内的未完成任务（不含已逾期）
 function isDueWithin(date: string | null, status: TaskStatus, days: number) {
   if (!date || status === 'DONE') return false;
@@ -116,6 +142,8 @@ export default function App() {
   const meRef = useRef<MeUser | null>(null);
   meRef.current = me;
   const [authChecked, setAuthChecked] = useState(false);
+  const [autoLoginPending, setAutoLoginPending] = useState(false);
+  const [cardBusy, setCardBusy] = useState(false);
   const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
@@ -198,9 +226,12 @@ export default function App() {
     const adminOnly = ADMIN_NAV_KEYS.includes(key);
     const valid = NAV_KEYS.includes(key) && !(adminOnly && u.role !== 'admin');
     const qs = new URLSearchParams(location.search);
-    if (qs.get('error')) setError(qs.get('error')!);
+    if (qs.get('error')) { setError(qs.get('error')!); autoLoginFlags().setSkip(true); }
     if (qs.get('ok')) setNotice(qs.get('ok')!);
     if (qs.has('error') || qs.has('ok')) history.replaceState({}, '', location.pathname);
+    const flags = autoLoginFlags();
+    flags.setAttempted(false);
+    if (!qs.get('error')) flags.setSkip(false);
     setMe(u);
     setNav(valid ? key : 'home');
     setTaskRouteId(key === 'tasks' ? (seg[1] ?? '') : '');
@@ -217,6 +248,11 @@ export default function App() {
         setProjectId(pid);
         await loadTasks(pid);
       }
+      const taskParam = qs.get('task');
+      if (taskParam) {
+        history.replaceState({}, '', location.pathname);
+        await openTaskById(taskParam);
+      }
       // 默认不打开任务详情，进入时只显示列表
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败');
@@ -229,7 +265,22 @@ export default function App() {
     (async () => {
       try {
         const u = await api.get<MeUser | null>('/auth/me');
-        if (!u) { setMe(null); setAuthChecked(true); setLoading(false); return; }
+        if (!u) {
+          // 企微内打开且未登录：直接走 snsapi_base 静默授权，无需用户点击按钮
+          if (shouldTryWeComAutoLogin()) {
+            const cfg = await api.get<{ autoLogin?: boolean }>('/auth/wecom/config');
+            if (cfg.autoLogin) {
+              const silent = await api.get<{ url: string; enabled: boolean }>('/auth/wecom/auto-login/url');
+              if (silent.enabled && silent.url) {
+                autoLoginFlags().setAttempted(true);
+                setAutoLoginPending(true);
+                location.href = silent.url;
+                return;
+              }
+            }
+          }
+          setMe(null); setAuthChecked(true); setLoading(false); return;
+        }
         await enterApp(u, true);
       } catch (e) {
         setError(e instanceof Error ? e.message : '加载失败');
@@ -462,6 +513,7 @@ export default function App() {
     }
   };
 
+  if (autoLoginPending) return <div className="app"><div className="detail-empty">正在企业微信内自动登录…</div></div>;
   if (!authChecked) return <div className="app"><div className="detail-empty">加载中…</div></div>;
   if (route === '/bind') return <BindPage onBound={(u) => enterApp(u, true)} />;
   if (!me) return <LoginPage onLogin={(u) => enterApp(u, true)} />;
@@ -479,7 +531,19 @@ export default function App() {
   const toggleQuick = (key: Exclude<QuickFilter, 'all'>) => setQuickFilter((f) => f === key ? 'all' : key);
   const logout = async () => {
     try { await api.post('/auth/logout', {}); } catch { /* 忽略网络错误 */ }
+    autoLoginFlags().setSkip(true); // 避免企微内主动退出后又被静默登录
     setMe(null); setNav('home'); setTaskRouteId(''); setSelectedId(''); go('/login', true);
+  };
+
+  const pushTaskCard = async () => {
+    if (!selected) return;
+    setCardBusy(true);
+    try {
+      await api.post('/wecom/task-card', { taskId: selected.id });
+      setNotice('企微「标记完成」卡片已推送给负责人');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '卡片推送失败');
+    } finally { setCardBusy(false); }
   };
 
   return (
@@ -728,6 +792,14 @@ export default function App() {
                     {aiBusy ? '生成中…' : '拆分任务建议'}
                   </button>
                 </div>
+                {config?.notification.wecomEnabled && config?.notification.wecomCardEnabled !== false && (
+                  <div className="prop-row">
+                    <span className="prop-label">企微卡片</span>
+                    <button className="link-btn" disabled={cardBusy} onClick={() => void pushTaskCard()}>
+                      {cardBusy ? '推送中…' : '推送「标记完成」卡片'}
+                    </button>
+                  </div>
+                )}
                 <div className="prop-row">
                   <span className="prop-label">前置任务</span>
                   <div className="dep-inline">

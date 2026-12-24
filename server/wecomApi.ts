@@ -1,4 +1,5 @@
 import type { AppConfig } from '@shared/types';
+import { buildWeComAppMessage, type WeComMessageContext } from './wecomMessages.js';
 
 let tokenCache: { key: string; token: string; expiresAt: number } | null = null;
 
@@ -29,10 +30,12 @@ export async function getWeComToken(corpId: string, secret: string): Promise<WeC
   }
 }
 
-export type WeComSendResult = { ok: boolean; errcode?: number; errmsg?: string };
+export type WeComSendResult = { ok: boolean; errcode?: number; errmsg?: string; response_code?: string };
 
-/** 通过企微应用向绑定成员推送文本消息 */
-export async function sendWeComAppMessage(config: AppConfig, toUser: string, content: string): Promise<WeComSendResult> {
+/** 通过企微应用向绑定成员推送消息（类型由配置或 ctx.msgType 决定，默认 text） */
+export async function sendWeComAppMessage(
+  config: AppConfig, toUser: string, content: string, ctx: WeComMessageContext = {},
+): Promise<WeComSendResult> {
   const n = config.notification;
   if (!n.wecomEnabled || !n.wecomCorpId || !n.wecomAgentId || !n.wecomSecret) {
     return { ok: false, errmsg: '企微应用未配置' };
@@ -45,10 +48,35 @@ export async function sendWeComAppMessage(config: AppConfig, toUser: string, con
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         touser: toUser,
-        msgtype: 'text',
         agentid: Number(n.wecomAgentId),
-        text: { content },
-        safe: 0,
+        ...buildWeComAppMessage(config, content, ctx),
+        ...(ctx.msgType === 'text' || (!ctx.msgType && (config.notification.wecomMessageType ?? 'text') === 'text') ? { safe: 0 } : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json() as { errcode: number; errmsg?: string; response_code?: string };
+    return { ok: data.errcode === 0, errcode: data.errcode, errmsg: data.errmsg, response_code: data.response_code };
+  } catch (e) {
+    return { ok: false, errmsg: e instanceof Error ? e.message : 'request failed' };
+  }
+}
+
+/** 消费回调/发送返回的 response_code，将交互卡片按钮改为不可点击的替换文案 */
+export async function updateTemplateCard(config: AppConfig, responseCode: string, userid: string, replaceName: string): Promise<WeComSendResult> {
+  if (!responseCode || !config.notification.wecomCorpId || !config.notification.wecomSecret || config.notification.wecomSecret === '******') {
+    return { ok: false, errmsg: '企微凭据或 response_code 缺失' };
+  }
+  const token = await getWeComToken(config.notification.wecomCorpId, config.notification.wecomSecret);
+  if (!token.ok) return { ok: false, errcode: token.errcode, errmsg: token.errmsg };
+  try {
+    const res = await fetch(`https://qyapi.weixin.qq.com/cgi-bin/message/update_template_card?access_token=${encodeURIComponent(token.token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userids: [userid],
+        agentid: Number(config.notification.wecomAgentId),
+        response_code: responseCode,
+        button: { replace_name: replaceName },
       }),
       signal: AbortSignal.timeout(8000),
     });

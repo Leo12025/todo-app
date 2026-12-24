@@ -1,5 +1,5 @@
 import { db, DEFAULT_AI_CONFIG } from './db.js';
-import type { AppConfig, HomeLayout, HomeMetric, HomeModule } from '@shared/types';
+import { WECOM_MESSAGE_TYPES, type AppConfig, type HomeLayout, type HomeMetric, type HomeModule } from '@shared/types';
 
 let cache: AppConfig | null = null;
 
@@ -16,6 +16,10 @@ export function getConfig(): AppConfig {
         ...parsed.notification,
         wecomWorkbenchEnabled: parsed.notification?.wecomWorkbenchEnabled ?? false,
         wecomWorkbenchItems: parsed.notification?.wecomWorkbenchItems ?? DEFAULT_WORKBENCH_ITEMS.map((x) => ({ ...x })),
+        wecomMessageType: WECOM_MESSAGE_TYPES.includes(parsed.notification?.wecomMessageType as never)
+          ? parsed.notification!.wecomMessageType : 'text',
+        wecomAutoLogin: parsed.notification?.wecomAutoLogin ?? true,
+        wecomCardEnabled: parsed.notification?.wecomCardEnabled ?? true,
       },
     };
   }
@@ -188,6 +192,16 @@ export function validateConfig(c: AppConfig): string | null {
       if (metrics.has(item.metric)) return '企微工作台指标类型不能重复';
       metrics.add(item.metric);
     }
+  }
+  const msgType = c.notification?.wecomMessageType;
+  if (msgType !== undefined && !WECOM_MESSAGE_TYPES.includes(msgType as never)) {
+    return '企微消息推送类型无效';
+  }
+  if (c.notification?.wecomAutoLogin !== undefined && typeof c.notification.wecomAutoLogin !== 'boolean') {
+    return '企微内自动登录开关应为布尔值';
+  }
+  if (c.notification?.wecomCardEnabled !== undefined && typeof c.notification.wecomCardEnabled !== 'boolean') {
+    return '企微卡片回调开关应为布尔值';
   }
   const webhook = c.notification?.groupRobotWebhook;
   if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {
