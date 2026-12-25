@@ -18,15 +18,16 @@ const greeting = () => {
 };
 
 export function HomePage({
-  name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar,
+  name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar, onOpenNote,
 }: {
   name: string;
   onOpenTask: (id: string) => void;
   onOpenPersonal: () => void;
-  onNavigate: (key: 'tasks' | 'inbox' | 'stats' | 'messages') => void;
+  onNavigate: (key: 'tasks' | 'inbox' | 'stats' | 'messages' | 'notes') => void;
   onNewTask: () => void;
   onOpenProject: (id: string) => void;
   onOpenCalendar?: (date?: string) => void;
+  onOpenNote?: (id: string) => void;
 }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [selectedScheduleDay, setSelectedScheduleDay] = useState('');
@@ -170,6 +171,19 @@ export function HomePage({
               </div>
             )) : <div className="empty">当天暂无排期</div>}
           </div>
+        </div>
+      </section>
+    );
+    if (mod === 'notes') return (
+      <section key="notes" className="page-card home-notes">
+        <div className="page-card-head"><h2>最近笔记</h2><button className="link-btn" onClick={() => onNavigate('notes')}>全部笔记 ›</button></div>
+        <div className="page-card-body">
+          {!data.recentNotes?.length ? <div className="empty">暂无笔记</div> : data.recentNotes.map((n) => (
+            <div key={n.id} className="home-task" onClick={() => onOpenNote?.(n.id)}>
+              <div className="home-task-main"><strong>{n.pinned ? '📌 ' : ''}{n.title}</strong>
+                <small>{n.projectName ?? '个人空间'} · {n.authorName ?? ''} · {time(n.updatedAt)}</small></div>
+            </div>
+          ))}
         </div>
       </section>
     );

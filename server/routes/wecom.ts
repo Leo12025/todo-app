@@ -7,6 +7,7 @@ import { decryptWecomMessage, encryptWecomMessage, verifyWecomSignature, wecomSi
 import { getWeComUserName, sendWeComAppMessage, getWorkbenchTemplate, setWorkbenchTemplate } from '../wecomApi.js';
 import { applyWorkbenchTemplate, handleWorkbenchModeSwitch, syncWorkbenchAll } from '../wecomWorkbench.js';
 import { handleTemplateCardEvent, sendTaskConfirmCard } from '../wecomCard.js';
+import { createNoteFromWeCom } from '../notes.js';
 import { WECOM_MESSAGE_TYPES, type ApiResponse, type WecomMessageType } from '@shared/types';
 
 // 企微「设置 API 接收」回调：必须挂载在 /api requireAuth 之前，供企微服务器无 Cookie 访问
@@ -117,7 +118,15 @@ wecomRoutes.post('/callback', express.text({ type: ['text/xml', 'application/xml
     }
     if (msgType === 'text') {
       logCallback('SUCCESS', undefined, `text:${targetId}`);
-      const reply = `已收到：${content.slice(0, 40)}。请在序点系统中查看任务与提醒。`;
+      const quick = /^(笔记|速记|记一下)\s*[:：]?\s*/.exec(content.trim());
+      let reply = `已收到：${content.slice(0, 40)}。请在序点系统中查看任务与提醒。`;
+      if (quick) {
+        const body = content.trim().slice(quick[0].length);
+        if (body) {
+          const note = createNoteFromWeCom(from, body);
+          reply = note ? `已记入个人笔记「${note.title.slice(0, 30)}」，可在序点「笔记」中查看。` : '未绑定内部账号，无法保存笔记。';
+        } else reply = '速记内容不能为空，请发送「笔记 内容」。';
+      }
       const replyXml = `<xml><ToUserName><![CDATA[${from}]]></ToUserName><FromUserName><![CDATA[${cred.corpId}]]></FromUserName>`
         + `<CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime><MsgType><![CDATA[text]]></MsgType>`
         + `<Content><![CDATA[${reply}]]></Content></xml>`;

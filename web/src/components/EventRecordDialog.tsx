@@ -91,6 +91,10 @@ export function EventRecordSheet({ payload, onOpenTask, onConvert }: {
           <div className="rec-subhead">风险与注意事项</div>
           <div className="rec-checks">{(p.memo.risks.length ? p.memo.risks : ['无']).map((r, i) => <div key={i}><i />{r}</div>)}</div>
           <div className="rec-line"><span>附件 / 凭证：{['照片', '记录', '聊天', '其他'].map((k) => `${p.memo.evidenceKinds.includes(k) ? '☑' : '□'}${k}`).join('  ')}</span><span>交接确认　交出：{p.memo.handoverOut}　接收：{p.memo.handoverIn}</span></div>
+          {p.memo.noteSummary && p.memo.noteSummary.length > 0 && <>
+            <div className="rec-subhead">项目笔记摘要</div>
+            <div className="rec-checks">{p.memo.noteSummary.map((n, i) => <div key={i}><i />{n.title}（{n.authorName} · {n.updatedAt}）</div>)}</div>
+          </>}
         </div>
         <div className="rec-fold"><span>② 沿此线向背面折叠（山折）· 折后藏于第③部分背后</span></div>
         <div className="rec-block rec-archive">

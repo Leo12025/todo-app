@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { HomeLayout } from '@shared/types';
 
 const MODULE_LABEL: Record<string, string> = {
-  metrics: '概览指标卡', attention: '需要关注', schedule: '本周排期（7 天轻量日历）',
+  metrics: '概览指标卡', attention: '需要关注', schedule: '本周排期（7 天轻量日历）', notes: '最近笔记',
   notices: '提醒与消息', projectLoad: '项目负载', recent: '最近动态',
 };
 const METRIC_LABEL: Record<string, string> = {

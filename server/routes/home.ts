@@ -5,6 +5,7 @@ import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js
 import { businessToday } from '../env.js';
 import { visibleProjectWhere, visibleTaskProjectWhere } from '../visibility.js';
 import { validDate } from '../validation.js';
+import { listNotes } from '../notes.js';
 import type { AuthUser } from '../auth.js';
 import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, TaskStatus } from '@shared/types';
 
@@ -140,6 +141,7 @@ home.get('/home', (req, res) => {
     },
     attention,
     schedule,
+    recentNotes: listNotes(req.authUser!, {}).slice(0, 5),
     notices,
     recent,
     projectLoad: projectLoad.map((p) => ({

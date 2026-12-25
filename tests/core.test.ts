@@ -5,6 +5,7 @@ import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays 
 import { queryMyCalendar } from '../server/routes/home.ts';
 import { foldActivities } from '../server/eventFold.ts';
 import { periodWindow, buildReport, saveReport, listReports } from '../server/reports.ts';
+import { createNote, updateNote, listNotes, getNote, pinNote, deleteNote, listRevisions, restoreRevision, noteToTask, createNoteFromWeCom, notesByTask } from '../server/notes.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
   DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
@@ -373,6 +374,60 @@ test('日/周/月报窗口、聚合与归档幂等', () => {
   assert.equal(saved.id, savedAgain.id); // 同周期 UPSERT
   assert.ok(listReports(100, 'day').some((r) => r.id === saved.id));
   db.prepare('DELETE FROM reports WHERE id=?').run(saved.id);
+});
+
+test('笔记：个人隔离、项目可见性、版本恢复、任务关联与转任务', () => {
+  const ts = new Date().toISOString();
+  db.prepare('DELETE FROM notes WHERE author_id IN (?,?)').run('u-note-a', 'u-note-b');
+  db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-note-pub', 't-note-priv');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-note');
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run('u-note-a', 'u-note-b');
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at,wecom_user_id) VALUES (?,?,?,?,?,?,?,?)`)
+    .run('u-note-a', '笔记甲', 'note_a', 'member', null, '[]', ts, 'ww-note-a');
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at,wecom_user_id) VALUES (?,?,?,?,?,?,?,?)`)
+    .run('u-note-b', '笔记乙', 'note_b', 'member', null, '[]', ts, 'ww-note-b');
+  db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('p-note', '笔记公开项目', 'NT', 1, 'u-note-a', '["u-note-a"]', 'public', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('t-note-pub', 'NT-1', 'p-note', '公开任务', 'TODO', 0, 'u-note-a', ts, ts);
+
+  const a = { id: 'u-note-a', name: '笔记甲', role: 'member' as const };
+  const b = { id: 'u-note-b', name: '笔记乙', role: 'member' as const };
+  const personal = createNote(a, { title: '我的私密笔记', content: 'v1' });
+  assert.equal(getNote(b, personal.id), null); // 个人笔记严格隔离
+  assert.equal(listNotes(b, { scope: 'personal' }).some((n) => n.id === personal.id), false);
+  assert.equal(listNotes(a, { scope: 'personal' }).some((n) => n.id === personal.id), true);
+  assert.equal(pinNote(b, personal.id, true), null);
+  assert.equal(pinNote(a, personal.id, true)?.pinned, true);
+
+  const edited = updateNote(a, personal.id, { content: 'v2' })!;
+  assert.equal(edited.content, 'v2');
+  const revs = listRevisions(a, personal.id);
+  assert.ok(revs.length >= 1);
+  assert.equal(restoreRevision(a, personal.id, revs[0].id)?.content, 'v1');
+
+  const shared = createNote(a, { title: '项目笔记', content: '纪要', projectId: 'p-note', taskIds: ['t-note-pub'] });
+  assert.equal(getNote(b, shared.id)?.title, '项目笔记'); // 公开项目可见
+  assert.equal(notesByTask(b, 't-note-pub').some((n) => n.id === shared.id), true);
+  assert.equal(notesByTask(b, 't-note-priv').length, 0); // 不存在的私密任务不可关联
+  assert.throws(() => updateNote(b, shared.id, { content: '篡改' }), /无权编辑/);
+
+  const converted = noteToTask(a, personal.id);
+  assert.equal(converted.source, 'personal');
+  assert.equal(converted.title, '我的私密笔记');
+  const quick = createNoteFromWeCom('ww-note-a', '笔记 企微速记内容');
+  assert.equal(quick?.content, '笔记 企微速记内容');
+  assert.equal(createNoteFromWeCom('ww-note-b', '笔记 乙的内容')?.authorId, 'u-note-b');
+
+  assert.equal(deleteNote(a, personal.id), true);
+  assert.equal(deleteNote(b, shared.id), false);
+  assert.equal(deleteNote(a, shared.id), true);
+  db.prepare('DELETE FROM personal_tasks WHERE title=?').run('我的私密笔记');
+  db.prepare('DELETE FROM notes WHERE author_id IN (?,?)').run('u-note-a', 'u-note-b');
+  db.prepare('DELETE FROM activities WHERE task_id=?').run('t-note-pub');
+  db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-note-pub', 't-note-priv');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-note');
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run('u-note-a', 'u-note-b');
 });
 
 test('企微多消息类型构建与配置校验', () => {

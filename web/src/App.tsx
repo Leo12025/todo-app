@@ -4,6 +4,7 @@ import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
 import { ReportsPage } from './pages/Reports';
+import { NotesPage } from './pages/Notes';
 import { ProjectsPage, UsersPage } from './pages/Admin';
 import { PersonalPage } from './pages/Personal';
 import { LoginPage, BindPage, type MeUser } from './pages/Auth';
@@ -18,8 +19,8 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 
-type NavKey = 'home' | 'tasks' | 'personal' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
-const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
+type NavKey = 'home' | 'tasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
+const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
 // 轻量埋点：失败静默，不影响主流程
@@ -139,6 +140,8 @@ export default function App() {
   const [myCalendarTasks, setMyCalendarTasks] = useState<HomeTask[]>([]);
   const [newTaskDueDate, setNewTaskDueDate] = useState<string | undefined>(undefined);
   const [personalFocusId, setPersonalFocusId] = useState('');
+  const [noteFocusId, setNoteFocusId] = useState('');
+  const [relatedNotes, setRelatedNotes] = useState<import('@shared/types').Note[]>([]);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [annotating, setAnnotating] = useState<Attachment | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -330,6 +333,7 @@ export default function App() {
     api.get<Comment[]>(`/tasks/${id}/comments`).then((v) => { if (alive) setComments(v); }).catch(() => { if (alive) setComments([]); });
     api.get<Attachment[]>(`/tasks/${id}/attachments`).then((v) => { if (alive) setAttachments(v); }).catch(() => { if (alive) setAttachments([]); });
     api.get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (alive) setActivities(v); }).catch(() => { if (alive) setActivities([]); });
+    api.get<import('@shared/types').Note[]>(`/notes/by-task/${id}`).then((v) => { if (alive) setRelatedNotes(v); }).catch(() => { if (alive) setRelatedNotes([]); });
     return () => { alive = false; };
   }, [selectedId]);
 
@@ -626,6 +630,18 @@ export default function App() {
     setMe(null); setNav('home'); setTaskRouteId(''); setSelectedId(''); go('/login', true);
   };
 
+  const createNoteForTask = async () => {
+    if (!selected) return;
+    setCardBusy(true);
+    try {
+      const n = await api.post<{ id: string }>('/notes', {
+        title: `${selected.code} ${selected.title}`, content: '', projectId: selected.projectId, taskIds: [selected.id],
+      });
+      setNoteFocusId(n.id); navigate('notes');
+    } catch (e) { setError(e instanceof Error ? e.message : '新建笔记失败'); }
+    finally { setCardBusy(false); }
+  };
+
   const pushTaskCard = async () => {
     if (!selected) return;
     setCardBusy(true);
@@ -645,6 +661,7 @@ export default function App() {
           <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}>工作台</button>
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
           <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}>个人空间</button>
+          <button className={nav === 'notes' ? 'active' : ''} onClick={() => navigate('notes')}>笔记</button>
           <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}>收件箱</button>
           <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}>私信</button>
           <button className={nav === 'stats' ? 'active' : ''} onClick={() => { navigate('stats'); track('nav_stats'); }}>统计</button>
@@ -673,6 +690,7 @@ export default function App() {
         onNewTask={() => setShowNewTask(true)}
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
         onOpenCalendar={openCalendarFromHome}
+        onOpenNote={(id) => { setNoteFocusId(id); navigate('notes'); }}
       />}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
         projects={projects} collections={collections} users={users} meId={me.id}
@@ -683,6 +701,8 @@ export default function App() {
         onChange={() => { reloadBase().catch(() => {}); track('collection_changed'); }}
       />}
       {nav === 'personal' && <PersonalPage focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
+      {nav === 'notes' && <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
+        initialNoteId={noteFocusId} onFocusHandled={() => setNoteFocusId('')} />}
       {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
       {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
@@ -914,6 +934,15 @@ export default function App() {
                   </div>
                 )}
                 <div className="prop-row">
+                  <span className="prop-label">相关笔记</span>
+                  <div className="dep-inline">
+                    {relatedNotes.length ? relatedNotes.map((n) => (
+                      <button key={n.id} className="link-btn" onClick={() => { setNoteFocusId(n.id); navigate('notes'); }}>{n.title}</button>
+                    )) : <span className="muted">无</span>}
+                    <button className="link-btn" disabled={cardBusy} onClick={() => void createNoteForTask()}>+ 新建并关联</button>
+                  </div>
+                </div>
+                <div className="prop-row">
                   <span className="prop-label">前置任务</span>
                   <div className="dep-inline">
                     {(selected.dependsOn ?? []).length === 0 ? <span className="muted">无</span> : (
@@ -992,6 +1021,7 @@ export default function App() {
           <button onClick={() => { navigate('messages'); setMobileMore(false); }}>私信</button>
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
           <button onClick={() => { navigate('reports'); setMobileMore(false); }}>报告中心</button>
+          <button onClick={() => { navigate('notes'); setMobileMore(false); }}>笔记</button>
           <button onClick={() => { navigate('activities'); setMobileMore(false); }}>操作记录</button>
           {isAdmin && <>
             <button onClick={() => { navigate('projects'); setMobileMore(false); }}>项目管理</button>

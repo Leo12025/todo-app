@@ -226,6 +226,7 @@ export interface EventRecordPayload {
     evidenceKinds: string[];
     handoverOut: string;
     handoverIn: string;
+    noteSummary?: { title: string; authorName: string; updatedAt: string }[];
   };
   handovers: { time: string; from: string; to: string; note: string }[];
   attachments: { name: string; kind: string; location: string }[];
@@ -277,6 +278,27 @@ export interface ReportPayload {
 export interface ReportRecord {
   id: string; periodType: ReportPeriodType; periodKey: string; scope: string;
   payload: ReportPayload; generatedBy: string; generatedAt: string;
+}
+
+export interface Note {
+  id: string;
+  authorId: string;
+  authorName?: string;
+  projectId: string | null;
+  projectName?: string | null;
+  title: string;
+  content: string;
+  pinned: boolean;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  taskIds?: string[];
+  isMine?: boolean;
+  canEdit?: boolean;
+}
+export interface NoteRevision {
+  id: string; noteId: string; title: string; content: string;
+  savedBy: string; savedByName?: string; createdAt: string;
 }
 
 export type WecomWorkbenchMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread';
@@ -366,7 +388,7 @@ export interface HomeActivity {
   description: string;
   createdAt: string;
 }
-export type HomeModule = 'metrics' | 'attention' | 'schedule' | 'notices' | 'projectLoad' | 'recent';
+export type HomeModule = 'metrics' | 'attention' | 'schedule' | 'notes' | 'notices' | 'projectLoad' | 'recent';
 export type HomeMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread' | 'completionRate';
 export interface HomeLayout {
   modules: HomeModule[];
@@ -391,6 +413,7 @@ export interface HomeData {
   };
   attention: HomeTask[];
   schedule: HomeTask[];
+  recentNotes: Note[];
   notices: HomeNotice[];
   recent: HomeActivity[];
   projectLoad: { id: string; name: string; codePrefix: string; open: number; total: number }[];

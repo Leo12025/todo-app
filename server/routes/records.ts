@@ -3,6 +3,8 @@ import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { guardProjectView, guardProjectWrite, memberIdsOf, type ProjectRow } from '../visibility.js';
 import { foldActivities, describeAction, userName } from '../eventFold.js';
+import { projectNoteSummary } from '../notes.js';
+import type { AuthUser } from '../auth.js';
 import type { ApiResponse, EventRecordPayload, ProjectRecord } from '@shared/types';
 
 export const recordRoutes = Router();
@@ -22,7 +24,7 @@ interface CloseBody {
   seal?: { sealedBy?: string; sealedDate?: string; openedBy?: string; openedDate?: string };
 }
 
-export function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string): EventRecordPayload {
+export function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string, actor?: AuthUser): EventRecordPayload {
   const pid = project.id;
   const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? AND archived=0 ORDER BY created_at, sort_order').all(pid) as Record<string, unknown>[];
   const activities = db.prepare('SELECT * FROM activities WHERE project_id=? ORDER BY created_at, rowid').all(pid) as Record<string, unknown>[];
@@ -122,6 +124,7 @@ export function buildPayload(project: ProjectRow, version: number, meta: CloseBo
       evidenceKinds: [...evidenceKinds],
       handoverOut: meta.handlerSign || userName(generatedBy),
       handoverIn: meta.archivist || '',
+      noteSummary: actor ? projectNoteSummary(actor, pid) : [],
     },
     handovers,
     attachments: attachments.map((a) => ({
@@ -166,7 +169,7 @@ recordRoutes.get('/projects/:id/records', (req, res) => {
 recordRoutes.get('/projects/:id/records/preview', (req, res) => {
   const project = guardProjectView(req, res, req.params.id);
   if (!project) return;
-  const payload = buildPayload(project, 0, {}, currentActor(req));
+  const payload = buildPayload(project, 0, {}, currentActor(req), req.authUser);
   res.json(ok({ projectId: project.id, version: 0, payload, generatedBy: currentActor(req), generatedAt: payload.generatedAt, preview: true }));
 });
 
@@ -222,7 +225,7 @@ recordRoutes.post('/projects/:id/close', (req, res) => {
     const max = (db.prepare('SELECT MAX(version) AS v FROM project_records WHERE project_id=?')
       .get(project.id) as { v: number | null }).v ?? 0;
     const version = max + 1;
-    const payload = buildPayload(project, version, meta, actorId);
+    const payload = buildPayload(project, version, meta, actorId, req.authUser);
     const id = uid(); const ts = now();
     db.prepare(`INSERT INTO project_records (id,project_id,version,payload_json,generated_by,generated_at)
       VALUES (?,?,?,?,?,?)`).run(id, project.id, version, JSON.stringify(payload), actorId, ts);
