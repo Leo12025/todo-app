@@ -22,8 +22,8 @@ import { EventRecordDialog } from './components/EventRecordDialog';
 import { ProjectDialog } from './components/ProjectDialog';
 import { StatusSwitcher, STATUS_LABEL, confirmStatusChange, statusLabel } from './components/StatusSwitcher';
 
-type NavKey = 'home' | 'tasks' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
-const NAV_KEYS: NavKey[] = ['home', 'tasks', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
+type NavKey = 'home' | 'tasks' | 'calendar' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
+const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
 // 轻量埋点：失败静默，不影响主流程
@@ -220,6 +220,12 @@ export default function App() {
         setTaskRouteId(seg[1] ?? '');
         // 前进/后退到其他项目时，任务数据与当前项目要一起同步
         if (seg[1]) { setProjectId(seg[1]); setSelectedId(''); loadTasks(seg[1]).catch(() => {}); }
+        if (applyCalendarDeepLink(new URLSearchParams(location.search))) {
+          setNav('calendar'); setTaskRouteId(''); go('/calendar', true);
+        }
+      }
+      if (key === 'calendar') {
+        setTaskRouteId('');
         applyCalendarDeepLink(new URLSearchParams(location.search));
       }
     };
@@ -237,7 +243,7 @@ export default function App() {
   };
   const navigate = (key: NavKey) => {
     setNav(key);
-    if (key === 'tasks') setTaskRouteId('');
+    if (key === 'tasks' || key === 'calendar') setTaskRouteId('');
     go(key === 'home' ? '/' : `/${key}`);
   };
 
@@ -245,7 +251,7 @@ export default function App() {
     setMyTaskFilter(filter); navigate('myTasks');
   };
 
-  // 日历深链：?view=calendar&date=YYYY-MM-DD 直接定位到项目任务页日历视图
+  // 日历深链：?view=calendar&date=YYYY-MM-DD 定位到独立日历页周视图（兼容旧 /tasks 深链）
   const applyCalendarDeepLink = (qs: URLSearchParams): boolean => {
     if (qs.get('view') !== 'calendar') return false;
     const date = qs.get('date') ?? '';
@@ -257,8 +263,8 @@ export default function App() {
     const target = date && /^\d{4}-\d{2}-\d{2}$/.test(date)
       ? date : (businessTodayStr || calendarCursor || new Date().toISOString().slice(0, 10));
     setViewMode('calendar'); setCalendarMode('week'); setCalendarCursor(target);
-    setNav('tasks'); setTaskRouteId('');
-    go(`/tasks?view=calendar&date=${target}`, true);
+    setNav('calendar'); setTaskRouteId('');
+    go(`/calendar?view=calendar&date=${target}`);
   };
 
   const enterApp = async (u: MeUser, replace = false) => {
@@ -295,7 +301,8 @@ export default function App() {
       }
       const deepCalendar = applyCalendarDeepLink(qs);
       const taskParam = qs.get('task');
-      if (taskParam || deepCalendar) history.replaceState({}, '', location.pathname);
+      if (deepCalendar) { setNav('calendar'); setTaskRouteId(''); go('/calendar', true); }
+      else if (taskParam) history.replaceState({}, '', location.pathname);
       if (taskParam) await openTaskById(taskParam);
       // 默认不打开任务详情，进入时只显示列表
     } catch (e) {
@@ -362,14 +369,15 @@ export default function App() {
 
   useEffect(() => { if (businessTodayStr) setCalendarCursor((c) => c || businessTodayStr); }, [businessTodayStr]);
   const loadMyCalendar = async () => {
-    if (!showMyCalendar || !calendarCursor) return;
+    if (!calendarCursor) return;
+    if (nav !== 'calendar' && !showMyCalendar) return;
     const from = `${shiftCalendarMonth(calendarCursor, -1).slice(0, 7)}-01`;
     const to = `${shiftCalendarMonth(calendarCursor, 2).slice(0, 7)}-01`;
     const r = await api.get<{ today: string; items: HomeTask[] }>(`/calendar/my?from=${from}&to=${to}`);
     setMyCalendarTasks(r.items);
   };
   const calendarMonthKey = calendarCursor.slice(0, 7);
-  useEffect(() => { void loadMyCalendar().catch(() => {}); }, [showMyCalendar, calendarMonthKey, tasks]);
+  useEffect(() => { void loadMyCalendar().catch(() => {}); }, [nav, showMyCalendar, calendarMonthKey, tasks]);
   const calendarTasks: CalendarTask[] = useMemo(() => {
     const map = new Map<string, CalendarTask>();
     for (const t of filtered) map.set(t.id, { ...t, source: 'project' });
@@ -673,6 +681,7 @@ export default function App() {
         <nav className="nav">
           <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}>工作台</button>
           <button className={nav === 'myTasks' ? 'active' : ''} onClick={() => navigate('myTasks')}>我的任务</button>
+          <button className={nav === 'calendar' ? 'active' : ''} onClick={() => navigate('calendar')}>日历</button>
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
           <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}>个人空间</button>
           <button className={nav === 'notes' ? 'active' : ''} onClick={() => navigate('notes')}>笔记</button>
@@ -713,6 +722,29 @@ export default function App() {
           if (source === 'personal') { setPersonalFocusId(id); navigate('personal'); }
           else void openTaskById(id);
         }} />}
+      {nav === 'calendar' && <div className="page calendar-page">
+        <div className="page-card">
+          <div className="page-card-head">
+            <div className="calendar-page-title">
+              <h2>我的日历</h2>
+              <span className="home-head-hint">跨可见项目 + 个人空间 · 我的任务</span>
+            </div>
+            <div className="toolbar">
+              <div className="segmented">
+                <button className={calendarMode === 'month' ? 'on' : ''} onClick={() => setCalendarMode('month')}>月</button>
+                <button className={calendarMode === 'week' ? 'on' : ''} onClick={() => setCalendarMode('week')}>周</button>
+              </div>
+              <button className="primary" onClick={() => { setNewTaskDueDate(businessTodayStr || calendarCursor || undefined); setShowNewTask(true); }}>+ 新任务</button>
+            </div>
+          </div>
+          {calendarCursor ? <CalendarView tasks={myCalendarTasks} today={businessTodayStr || calendarCursor}
+            mode={calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
+            showUnscheduled={false}
+            onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
+            onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />
+            : <div className="empty">加载中…</div>}
+        </div>
+      </div>}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
         projects={projects} collections={collections} users={users} meId={me.id}
         isAdmin={isAdmin} tagGroups={tagGroups} tags={tags}
@@ -1028,9 +1060,10 @@ export default function App() {
         <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}><span>☰</span>任务</button>
         <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}><span>☑</span>个人空间</button>
         <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}><span>▣</span>收件箱</button>
-        <button className={mobileMore || ['messages', 'stats', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
+        <button className={mobileMore || ['calendar', 'messages', 'stats', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
           onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
         {mobileMore && <div className="mobile-more">
+          <button onClick={() => { navigate('calendar'); setMobileMore(false); }}>日历</button>
           <button onClick={() => { navigate('messages'); setMobileMore(false); }}>私信</button>
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
           <button onClick={() => { navigate('reports'); setMobileMore(false); }}>报告中心</button>

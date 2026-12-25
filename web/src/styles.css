@@ -678,6 +678,10 @@ button.danger:hover { background: #FEE2E2; }
 .layout-option-actions button { border: 1px solid var(--border); background: #fff; border-radius: 5px; padding: 2px 8px; font-size: 12px; }
 .layout-option-actions button:disabled { opacity: .4; cursor: not-allowed; }
 .home-page .page-card { margin-bottom: 0; }
+.calendar-page .page-card { margin-bottom: 0; }
+.calendar-page .page-card-head { flex-wrap: wrap; gap: 10px; }
+.calendar-page-title { display: flex; align-items: baseline; gap: 10px; }
+.calendar-page-title .home-head-hint { margin-left: 0; }
 .home-head-hint { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
 .link-btn { border: 0; background: none; color: var(--primary); font-size: 12px; padding: 0 0 0 12px; }
 .link-btn:hover { text-decoration: underline; }

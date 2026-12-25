@@ -114,13 +114,14 @@ const mondayOf = (date: string) => addCalendarDays(date, -weekdayIndex(date));
 const monthStart = (date: string) => { const [y, m] = dateParts(date); return `${y}-${String(m).padStart(2, '0')}-01`; };
 const daysInMonth = (date: string) => { const [y, m] = dateParts(date); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
 
-export function CalendarView({ tasks, today, mode, cursor, focusDate, config, onCursorChange, onCreateOnDate, onOpenTask, onMoveDate }: {
+export function CalendarView({ tasks, today, mode, cursor, focusDate, config, onCursorChange, onCreateOnDate, onOpenTask, onMoveDate, showUnscheduled = true }: {
   tasks: CalendarTask[]; today: string; mode: 'month' | 'week'; cursor: string; focusDate?: string;
   config: AppConfig | null;
   onCursorChange: (date: string) => void;
   onCreateOnDate: (date: string) => void;
   onOpenTask: (task: CalendarTask) => void;
   onMoveDate: (task: CalendarTask, date: string | null) => void;
+  showUnscheduled?: boolean;
 }) {
   const [selectedDay, setSelectedDay] = useState(today || cursor);
   const [unscheduledOpen, setUnscheduledOpen] = useState(false);
@@ -247,14 +248,14 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
         </div>
         {selectedList.length ? <div className="cal-day-list">{selectedList.map((t) => chip(t, false))}</div> : <div className="cal-empty">当天暂无任务</div>}
       </div>
-      <div className="cal-unscheduled" onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropOn(e, null)}>
+      {showUnscheduled && <div className="cal-unscheduled" onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropOn(e, null)}>
         <button className="cal-unscheduled-head" onClick={() => setUnscheduledOpen(!unscheduledOpen)}>
           未排期 {unscheduled.length} 项 {unscheduledOpen ? '▾' : '▸'} <small>拖到上方日期可设置截止日期</small>
         </button>
         {unscheduledOpen && (unscheduled.length
           ? <div className="cal-day-list">{unscheduled.map((t) => chip(t, false))}</div>
           : <div className="cal-empty">所有任务均已排期</div>)}
-      </div>
+      </div>}
     </div>
   );
 }
