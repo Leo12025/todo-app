@@ -333,7 +333,7 @@ export interface HomeActivity {
   description: string;
   createdAt: string;
 }
-export type HomeModule = 'metrics' | 'attention' | 'notices' | 'projectLoad' | 'recent';
+export type HomeModule = 'metrics' | 'attention' | 'schedule' | 'notices' | 'projectLoad' | 'recent';
 export type HomeMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread' | 'completionRate';
 export interface HomeLayout {
   modules: HomeModule[];
@@ -357,6 +357,7 @@ export interface HomeData {
     doneToday: number; unread: number; completionRate: number;
   };
   attention: HomeTask[];
+  schedule: HomeTask[];
   notices: HomeNotice[];
   recent: HomeActivity[];
   projectLoad: { id: string; name: string; codePrefix: string; open: number; total: number }[];

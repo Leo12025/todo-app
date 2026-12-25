@@ -45,10 +45,10 @@ export const DEFAULT_WORKBENCH_ITEMS = [
   { key: '今日完成', metric: 'doneToday' },
 ] as const;
 
-export const HOME_MODULES: readonly HomeModule[] = ['metrics', 'attention', 'notices', 'projectLoad', 'recent'];
+export const HOME_MODULES: readonly HomeModule[] = ['metrics', 'attention', 'schedule', 'notices', 'projectLoad', 'recent'];
 export const HOME_METRICS: readonly HomeMetric[] = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread', 'completionRate'];
 export const DEFAULT_HOME_LAYOUT: HomeLayout = {
-  modules: [...HOME_MODULES],
+  modules: ['metrics', 'attention', 'notices', 'projectLoad', 'recent'], // schedule 由用户按需启用
   metrics: ['mine', 'overdue', 'dueSoon', 'doneToday'],
   attentionLimit: 8,
   noticeLimit: 5,

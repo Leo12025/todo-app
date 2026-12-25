@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { HomeData, HomeLayout, HomeMetric } from '@shared/types';
+import { useEffect, useMemo, useState } from 'react';
+import { addCalendarDays, weekdayIndex } from '@shared/datePhrase';
+import type { HomeData, HomeLayout, HomeMetric, HomeTask } from '@shared/types';
 import { api } from '../api';
 import { HomeLayoutDialog } from '../components/HomeLayoutDialog';
 
@@ -10,13 +11,14 @@ const NOTICE_LABEL: Record<string, string> = {
 };
 const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const dayText = (d: string | null) => d ? `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日` : '无截止日';
+const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 const greeting = () => {
   const h = new Date().getHours();
   return h < 6 ? '凌晨好' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
 };
 
 export function HomePage({
-  name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject,
+  name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar,
 }: {
   name: string;
   onOpenTask: (id: string) => void;
@@ -24,8 +26,10 @@ export function HomePage({
   onNavigate: (key: 'tasks' | 'inbox' | 'stats' | 'messages') => void;
   onNewTask: () => void;
   onOpenProject: (id: string) => void;
+  onOpenCalendar?: (date?: string) => void;
 }) {
   const [data, setData] = useState<HomeData | null>(null);
+  const [selectedScheduleDay, setSelectedScheduleDay] = useState('');
   const [noticeRead, setNoticeRead] = useState<Set<string>>(new Set());
   const [showLayout, setShowLayout] = useState(false);
   const [layoutError, setLayoutError] = useState('');
@@ -62,7 +66,20 @@ export function HomePage({
 
   const has = (m: string) => layout.modules.includes(m as never);
   const rank = (m: string) => layout.modules.indexOf(m as never);
-  const leftModules = (['metrics', 'attention'] as const).filter(has).sort((a, b) => rank(a) - rank(b));
+  const weekDays = useMemo(() => Array.from({ length: 7 }, (_, i) => addCalendarDays(data.today, i)), [data.today]);
+  const scheduleByDate = useMemo(() => {
+    const map = new Map<string, HomeTask[]>();
+    for (const t of data.schedule ?? []) {
+      if (!t.dueDate) continue;
+      const list = map.get(t.dueDate) ?? [];
+      list.push(t); map.set(t.dueDate, list);
+    }
+    return map;
+  }, [data.schedule]);
+  const activeScheduleDay = (selectedScheduleDay && weekDays.includes(selectedScheduleDay)) ? selectedScheduleDay : data.today;
+  const activeScheduleList = scheduleByDate.get(activeScheduleDay) ?? [];
+
+  const leftModules = (['metrics', 'attention', 'schedule'] as const).filter(has).sort((a, b) => rank(a) - rank(b));
   const rightModules = (['notices', 'projectLoad', 'recent'] as const).filter(has).sort((a, b) => rank(a) - rank(b));
 
   const saveLayout = async (next: HomeLayout) => {
@@ -113,6 +130,46 @@ export function HomePage({
               </div>
             );
           })}
+        </div>
+      </section>
+    );
+    if (mod === 'schedule') return (
+      <section key="schedule" className="page-card home-schedule">
+        <div className="page-card-head">
+          <h2>本周排期</h2>
+          <span className="home-head-hint">今日起 7 天 · 我的任务</span>
+          <button className="link-btn" onClick={() => onOpenCalendar?.(activeScheduleDay)}>打开日历 ›</button>
+        </div>
+        <div className="page-card-body">
+          <div className="home-schedule-days">
+            {weekDays.map((d) => {
+              const list = scheduleByDate.get(d) ?? [];
+              return (
+                <button key={d} className={`home-schedule-day${d === data.today ? ' today' : ''}${d === activeScheduleDay ? ' active' : ''}`}
+                  onClick={() => setSelectedScheduleDay(d)} title={`${d} · ${list.length} 项`}>
+                  <small>周{WEEK_LABELS[weekdayIndex(d)]}</small>
+                  <strong>{Number(d.slice(8, 10))}</strong>
+                  <span className="home-schedule-count">{list.length || '·'}</span>
+                  <div className="home-schedule-dots">
+                    {list.slice(0, 3).map((t, i) => <i key={i} className={`st-${t.status.toLowerCase()}`} />)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <div className="home-schedule-list">
+            {activeScheduleList.length ? activeScheduleList.map((t) => (
+              <div key={`${t.source ?? 'project'}:${t.id}`} className="home-task"
+                onClick={() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id)}>
+                <span className={`state-mark ${t.status}`} />
+                <div className="home-task-main">
+                  <strong>{t.title}</strong>
+                  <small>{t.code} · {t.projectName} · {STATUS_LABEL[t.status] ?? t.status}</small>
+                </div>
+                {t.dueDate && t.dueDate < data.today && <span className="badge badge-overdue">已逾期</span>}
+              </div>
+            )) : <div className="empty">当天暂无排期</div>}
+          </div>
         </div>
       </section>
     );

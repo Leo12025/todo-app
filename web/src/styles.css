@@ -680,6 +680,19 @@ button.danger:hover { background: #FEE2E2; }
 .home-task time { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .home-task time.overdue { color: #DC2626; }
 .home-task > .state-mark { flex: 0 0 auto; }
+.home-schedule-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.home-schedule-day { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 2px; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer; font: inherit; }
+.home-schedule-day small { color: var(--muted); font-size: 10px; }
+.home-schedule-day strong { font-size: 16px; }
+.home-schedule-day .home-schedule-count { color: var(--muted); font-size: 11px; }
+.home-schedule-day.today { border-color: var(--primary); }
+.home-schedule-day.today strong, .home-schedule-day.today .home-schedule-count { color: var(--primary); }
+.home-schedule-day.active { background: var(--primary-soft); }
+.home-schedule-dots { display: flex; gap: 2px; height: 5px; }
+.home-schedule-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--primary); }
+.home-schedule-dots i.st-in_progress { background: #F59E0B; }
+.home-schedule-dots i.st-done { background: #94A3B8; }
+.home-schedule-list { max-height: 240px; overflow: auto; }
 .home-load { padding: 10px 2px; cursor: pointer; border-bottom: 1px solid #F1F5F9; }
 .home-load:last-child { border-bottom: 0; }
 .home-load:hover .ov-progress > i { background: var(--primary); }

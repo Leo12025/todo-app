@@ -114,8 +114,8 @@ const mondayOf = (date: string) => addCalendarDays(date, -weekdayIndex(date));
 const monthStart = (date: string) => { const [y, m] = dateParts(date); return `${y}-${String(m).padStart(2, '0')}-01`; };
 const daysInMonth = (date: string) => { const [y, m] = dateParts(date); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
 
-export function CalendarView({ tasks, today, mode, cursor, config, onCursorChange, onCreateOnDate, onOpenTask, onMoveDate }: {
-  tasks: CalendarTask[]; today: string; mode: 'month' | 'week'; cursor: string;
+export function CalendarView({ tasks, today, mode, cursor, focusDate, config, onCursorChange, onCreateOnDate, onOpenTask, onMoveDate }: {
+  tasks: CalendarTask[]; today: string; mode: 'month' | 'week'; cursor: string; focusDate?: string;
   config: AppConfig | null;
   onCursorChange: (date: string) => void;
   onCreateOnDate: (date: string) => void;
@@ -130,11 +130,13 @@ export function CalendarView({ tasks, today, mode, cursor, config, onCursorChang
     setSelectedDay((d) => {
       if (mode === 'month' && d.slice(0, 7) === cursor.slice(0, 7)) return d;
       if (mode === 'week' && d >= weekStart && d <= weekEnd) return d;
+      if (focusDate && mode === 'month' && focusDate.slice(0, 7) === cursor.slice(0, 7)) return focusDate;
+      if (focusDate && mode === 'week' && focusDate >= weekStart && focusDate <= weekEnd) return focusDate;
       if (today && mode === 'month' && today.slice(0, 7) === cursor.slice(0, 7)) return today;
       if (today && mode === 'week' && today >= weekStart && today <= weekEnd) return today;
       return cursor;
     });
-  }, [cursor, mode, today]);
+  }, [cursor, focusDate, mode, today]);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const statuses: StatusConfig[] = config?.task.statuses ?? [];
   const statusOf = (key: string) => statuses.find((s) => s.key === key);

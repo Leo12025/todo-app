@@ -5,7 +5,7 @@ import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays 
 import { queryMyCalendar } from '../server/routes/home.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
-  DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
+  DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
 import { buildWeComAppMessage, buildWeComWebhookMessage } from '../server/wecomMessages.ts';
@@ -86,6 +86,9 @@ test('配置校验、脱敏与深合并防护', () => {
 });
 
 test('工作台布局白名单归一化与严格校验', () => {
+  assert.ok(HOME_MODULES.includes('schedule'));
+  assert.equal(DEFAULT_HOME_LAYOUT.modules.includes('schedule'), false); // 本周排期默认不启用
+  assert.equal(validateHomeLayout({ modules: ['metrics', 'attention', 'schedule'], metrics: ['mine'], dueSoonDays: 5 }), null);
   assert.equal(validateHomeLayout({ modules: ['metrics', 'attention'], metrics: ['mine'], dueSoonDays: 5 }), null);
   assert.ok(validateHomeLayout({ modules: ['metrics', 'evil'] }));
   assert.ok(validateHomeLayout({ metrics: [] }));

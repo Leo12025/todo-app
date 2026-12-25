@@ -210,6 +210,7 @@ export default function App() {
         setTaskRouteId(seg[1] ?? '');
         // 前进/后退到其他项目时，任务数据与当前项目要一起同步
         if (seg[1]) { setProjectId(seg[1]); setSelectedId(''); loadTasks(seg[1]).catch(() => {}); }
+        applyCalendarDeepLink(new URLSearchParams(location.search));
       }
     };
     window.addEventListener('popstate', onPop);
@@ -228,6 +229,22 @@ export default function App() {
     setNav(key);
     if (key === 'tasks') setTaskRouteId('');
     go(key === 'home' ? '/' : `/${key}`);
+  };
+
+  // 日历深链：?view=calendar&date=YYYY-MM-DD 直接定位到项目任务页日历视图
+  const applyCalendarDeepLink = (qs: URLSearchParams): boolean => {
+    if (qs.get('view') !== 'calendar') return false;
+    const date = qs.get('date') ?? '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    setViewMode('calendar'); setCalendarMode('week'); setCalendarCursor(date);
+    return true;
+  };
+  const openCalendarFromHome = (date?: string) => {
+    const target = date && /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ? date : (businessTodayStr || calendarCursor || new Date().toISOString().slice(0, 10));
+    setViewMode('calendar'); setCalendarMode('week'); setCalendarCursor(target);
+    setNav('tasks'); setTaskRouteId('');
+    go(`/tasks?view=calendar&date=${target}`, true);
   };
 
   const enterApp = async (u: MeUser, replace = false) => {
@@ -259,11 +276,10 @@ export default function App() {
         setProjectId(pid);
         await loadTasks(pid);
       }
+      const deepCalendar = applyCalendarDeepLink(qs);
       const taskParam = qs.get('task');
-      if (taskParam) {
-        history.replaceState({}, '', location.pathname);
-        await openTaskById(taskParam);
-      }
+      if (taskParam || deepCalendar) history.replaceState({}, '', location.pathname);
+      if (taskParam) await openTaskById(taskParam);
       // 默认不打开任务详情，进入时只显示列表
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败');
@@ -650,6 +666,7 @@ export default function App() {
         onNavigate={navigate}
         onNewTask={() => setShowNewTask(true)}
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
+        onOpenCalendar={openCalendarFromHome}
       />}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
         projects={projects} collections={collections} users={users} meId={me.id}
@@ -756,7 +773,7 @@ export default function App() {
           <BatchBar count={selectedRows.size} users={users} sets={taskSets} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
           {viewMode === 'calendar' ? (
             calendarCursor ? <CalendarView tasks={calendarTasks} today={businessTodayStr || calendarCursor}
-              mode={calendarMode} cursor={calendarCursor} config={config} onCursorChange={setCalendarCursor}
+              mode={calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
               onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
               onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />
               : <div className="detail-empty">加载中…</div>

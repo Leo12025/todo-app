@@ -57,6 +57,8 @@ home.get('/home', (req, res) => {
   const now = new Date();
   const today = localDay(now);
   const inSoon = localDay(new Date(now.getTime() + layout.dueSoonDays * 86400000));
+  const weekEnd = localDay(new Date(now.getTime() + 6 * 86400000));
+  const schedule = queryMyCalendar(req.authUser!, today, weekEnd); // 今日起 7 天排期，不受 attentionLimit 截断
 
   const visP = visibleProjectWhere(req.authUser!, 'p');
   const visT = visibleTaskProjectWhere(req.authUser!, 't');
@@ -137,6 +139,7 @@ home.get('/home', (req, res) => {
       completionRate: totals.total ? Math.round(((totals.done ?? 0) / totals.total) * 100) : 0,
     },
     attention,
+    schedule,
     notices,
     recent,
     projectLoad: projectLoad.map((p) => ({
