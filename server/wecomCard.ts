@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import { getConfig } from './config.js';
-import { PUBLIC_BASE_URL } from './env.js';
+import { PUBLIC_BASE_URL, businessToday } from './env.js';
 import { canViewProject, canWriteProjectTasks, projectRow } from './visibility.js';
 import { depsOf, unfinishedDeps } from './taskRules.js';
 import { sendWeComAppMessage, updateTemplateCard } from './wecomApi.js';
@@ -54,7 +54,12 @@ function logOutbound(targetId: string, status: string, error?: string) {
 export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unknown>, wecomUserId: string): Record<string, unknown> {
   const taskId = String(task.id);
   const detailUrl = `${PUBLIC_BASE_URL}/?task=${encodeURIComponent(taskId)}`;
-  const due = task.due_date ? `截止 ${String(task.due_date).slice(0, 10)}` : '未设截止日期';
+  const dueDate = task.due_date ? String(task.due_date).slice(0, 10) : '';
+  const overdue = !!dueDate && dueDate < businessToday();
+  const projectName = (db.prepare('SELECT name FROM projects WHERE id=?').get(task.project_id as string) as { name: string } | undefined)?.name;
+  const due = dueDate ? `截止 ${dueDate}${overdue ? '（已逾期）' : ''}` : '未设截止日期';
+  const sub = [projectName ? `项目：${projectName}` : '', due, '点「标记完成」即可在序点中把该任务置为已完成']
+    .filter(Boolean).join(' · ');
   return {
     card_type: 'button_interaction',
     source: { desc: config.brand.name, desc_color: 0 },
@@ -62,7 +67,7 @@ export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unk
       title: clip(`${String(task.code ?? '任务')} ${String(task.title ?? '')}`, 26),
       desc: clip(due, 44),
     },
-    sub_title_text: clip(`点「标记完成」即可在序点中把该任务置为已完成`, 112),
+    sub_title_text: clip(sub, 112),
     button_list: [
       { text: '标记完成', style: 1, key: makeCardEventKey(config, wecomUserId, taskId) },
       { text: '查看详情', style: 2, type: 1, url: detailUrl },
@@ -72,12 +77,27 @@ export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unk
   };
 }
 
-/** 向任务负责人推送「标记完成」互动卡片 */
+function weComAppReady(config: AppConfig): boolean {
+  const n = config.notification;
+  return !!(n.wecomEnabled && n.wecomCorpId && n.wecomAgentId && n.wecomSecret && n.wecomSecret !== '******');
+}
+
+async function deliverTaskCard(config: AppConfig, task: Record<string, unknown>, wecomUserId: string, logId: string) {
+  const card = buildTaskConfirmCard(config, task, wecomUserId);
+  const text = `${task.code ?? ''} ${task.title ?? ''}`;
+  const result = await sendWeComAppMessage(config, wecomUserId, text, {
+    msgType: 'template_card', title: `待确认：${String(task.title ?? '')}`, card,
+  });
+  logOutbound(logId, result.ok ? 'SUCCESS' : 'FAILED', result.ok ? undefined : result.errmsg);
+  return result.ok
+    ? { ok: true, toUser: wecomUserId, taskId: String(task.id) }
+    : { ok: false, message: result.errmsg || `企微推送失败（errcode ${result.errcode ?? '未知'}）` };
+}
+
+/** 用户手动推送/补发「标记完成」互动卡片 */
 export async function sendTaskConfirmCard(taskId: string, actor: AuthUser, config: AppConfig = getConfig()) {
   const n = config.notification;
-  if (!n.wecomEnabled || !n.wecomCorpId || !n.wecomAgentId || !n.wecomSecret || n.wecomSecret === '******') {
-    return { ok: false, message: '企微应用未配置' };
-  }
+  if (!weComAppReady(config)) return { ok: false, message: '企微应用未配置' };
   if (n.wecomCardEnabled === false) return { ok: false, message: '企微卡片回调已关闭' };
   const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) as Record<string, unknown> | undefined;
   if (!task) return { ok: false, message: '任务不存在' };
@@ -92,16 +112,25 @@ export async function sendTaskConfirmCard(taskId: string, actor: AuthUser, confi
     : undefined;
   const wecomUserId = assignee?.wecom_user_id;
   if (!wecomUserId) return { ok: false, message: '任务负责人未绑定企微，无法推送卡片' };
+  return deliverTaskCard(config, task, wecomUserId, wecomUserId);
+}
 
-  const card = buildTaskConfirmCard(config, task, wecomUserId);
-  const text = `${task.code ?? ''} ${task.title ?? ''}`;
-  const result = await sendWeComAppMessage(config, wecomUserId, text, {
-    msgType: 'template_card', title: `待确认：${String(task.title ?? '')}`, card,
-  });
-  logOutbound(wecomUserId, result.ok ? 'SUCCESS' : 'FAILED', result.ok ? undefined : result.errmsg);
-  return result.ok
-    ? { ok: true, toUser: wecomUserId, taskId }
-    : { ok: false, message: result.errmsg || `企微推送失败（errcode ${result.errcode ?? '未知'}）` };
+/** 定时提醒自动推送：系统触发，跳过操作人权限但校验企微配置、任务状态与前置依赖 */
+export async function sendAutoTaskCard(task: Record<string, unknown>, wecomUserId: string, config: AppConfig = getConfig()) {
+  const n = config.notification;
+  if (!weComAppReady(config)) return { ok: false, message: '企微应用未配置' };
+  if (n.wecomCardEnabled === false || n.wecomCardAutoPush === false) return { ok: false, message: '企微卡片自动推送未启用' };
+  if (task.status === 'DONE' || task.archived) return { ok: false, message: '任务已完成或已归档' };
+  const taskId = String(task.id);
+  if (unfinishedDeps(depsOf(taskId))) return { ok: false, message: '有前置任务未完成，暂不推送确认卡片' };
+  const result = await deliverTaskCard(config, task, wecomUserId, `auto:${taskId}`);
+  if (result.ok) {
+    try {
+      db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
+        VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'CARD_USER', wecomUserId, 'OUTBOUND', 'SUCCESS', null, now());
+    } catch (e) { console.error('[wecom-card] user log failed:', e); }
+  }
+  return result;
 }
 
 export interface TemplateCardEventInput {

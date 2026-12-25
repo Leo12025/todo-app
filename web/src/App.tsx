@@ -881,7 +881,7 @@ export default function App() {
                   <div className="prop-row">
                     <span className="prop-label">企微卡片</span>
                     <button className="link-btn" disabled={cardBusy} onClick={() => void pushTaskCard()}>
-                      {cardBusy ? '推送中…' : '推送「标记完成」卡片'}
+                      {cardBusy ? '推送中…' : '补发企微确认卡片'}
                     </button>
                   </div>
                 )}

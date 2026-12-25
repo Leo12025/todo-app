@@ -20,6 +20,7 @@ export function getConfig(): AppConfig {
           ? parsed.notification!.wecomMessageType : 'text',
         wecomAutoLogin: parsed.notification?.wecomAutoLogin ?? true,
         wecomCardEnabled: parsed.notification?.wecomCardEnabled ?? true,
+        wecomCardAutoPush: parsed.notification?.wecomCardAutoPush ?? false,
         dueTodayRemindTime: isValidClock(parsed.notification?.dueTodayRemindTime)
           ? parsed.notification!.dueTodayRemindTime : '09:00',
       },
@@ -207,6 +208,9 @@ export function validateConfig(c: AppConfig): string | null {
   }
   if (c.notification?.wecomCardEnabled !== undefined && typeof c.notification.wecomCardEnabled !== 'boolean') {
     return '企微卡片回调开关应为布尔值';
+  }
+  if (c.notification?.wecomCardAutoPush !== undefined && typeof c.notification.wecomCardAutoPush !== 'boolean') {
+    return '企微卡片自动推送开关应为布尔值';
   }
   const webhook = c.notification?.groupRobotWebhook;
   if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {

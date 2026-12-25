@@ -135,6 +135,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     wecomMessageType: 'text',
     wecomAutoLogin: true,
     wecomCardEnabled: true,
+    wecomCardAutoPush: false,
     wecomWorkbenchItems: [
       { key: '我的待办', metric: 'mine' },
       { key: '已逾期', metric: 'overdue' },

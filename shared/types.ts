@@ -281,6 +281,7 @@ export interface AppConfig {
     wecomMessageType?: WecomMessageType;
     wecomAutoLogin?: boolean;
     wecomCardEnabled?: boolean;
+    wecomCardAutoPush?: boolean;
     groupRobotWebhook?: string;
     events: Record<string, boolean>;
     remindBeforeDays: number;

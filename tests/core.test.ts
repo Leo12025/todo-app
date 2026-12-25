@@ -9,7 +9,7 @@ import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, i
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
 import { buildWeComAppMessage, buildWeComWebhookMessage } from '../server/wecomMessages.ts';
-import { makeCardEventKey, parseCardEventKey, handleTemplateCardEvent } from '../server/wecomCard.ts';
+import { makeCardEventKey, parseCardEventKey, handleTemplateCardEvent, buildTaskConfirmCard, sendAutoTaskCard } from '../server/wecomCard.ts';
 import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '../server/passwordCode.ts';
 import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
@@ -325,6 +325,7 @@ test('企微多消息类型构建与配置校验', () => {
   assert.equal(cfg.notification.wecomMessageType, 'text');
   assert.equal(cfg.notification.wecomAutoLogin, true);
   assert.equal(cfg.notification.wecomCardEnabled, true);
+  assert.equal(cfg.notification.wecomCardAutoPush, false);
   for (const msgType of ['text', 'markdown', 'textcard', 'news', 'template_card'] as const) {
     const body = buildWeComAppMessage(cfg, '提醒内容', { msgType, title: '日报', url: 'https://example.com/' });
     assert.equal(body.msgtype, msgType);
@@ -338,6 +339,9 @@ test('企微多消息类型构建与配置校验', () => {
   assert.ok(validateConfig(bad));
   bad.notification.wecomMessageType = 'markdown';
   bad.notification.wecomAutoLogin = 'yes' as never;
+  assert.ok(validateConfig(bad));
+  bad.notification.wecomAutoLogin = true;
+  bad.notification.wecomCardAutoPush = 'yes' as never;
   assert.ok(validateConfig(bad));
 });
 
@@ -365,6 +369,23 @@ test('企微互动卡片按钮签名与点选完成回调', async () => {
     .run('t-card-dep', 'CARD-1', 'p-card', '前置', 'TODO', 'u-card', '[]', 0, 'u-card', ts, ts);
   db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,depends_on,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     .run('t-card-main', 'CARD-2', 'p-card', '主任务', 'TODO', 'u-card', '["t-card-dep"]', 1, 'u-card', ts, ts);
+
+  const taskRow = db.prepare('SELECT * FROM tasks WHERE id=?').get('t-card-main') as Record<string, unknown>;
+  const card = buildTaskConfirmCard(cfg, { ...taskRow, due_date: '2020-01-01' }, 'ww-card-user');
+  assert.equal(card.card_type, 'button_interaction');
+  assert.match(String(card.sub_title_text), /卡片项目/);
+  assert.match(String(card.sub_title_text), /截止 2020-01-01/);
+  assert.match(String(card.main_title && (card.main_title as Record<string, unknown>).desc), /已逾期/);
+  assert.equal((await sendAutoTaskCard(taskRow, 'ww-card-user', cfg)).ok, false); // 自动推送默认关闭
+  const autoCfg = structuredClone(cfg);
+  autoCfg.notification.wecomEnabled = true;
+  autoCfg.notification.wecomCorpId = 'ww-test';
+  autoCfg.notification.wecomAgentId = '1';
+  autoCfg.notification.wecomSecret = 'test-secret';
+  autoCfg.notification.wecomCardAutoPush = true;
+  const depBlocked = await sendAutoTaskCard(taskRow, 'ww-card-user', autoCfg);
+  assert.equal(depBlocked.ok, false);
+  assert.match(depBlocked.message ?? '', /前置任务未完成/);
 
   const blocked = await handleTemplateCardEvent({ wecomUserId: 'ww-card-user', eventKey: key, config: cfg });
   assert.equal(blocked.ok, false);

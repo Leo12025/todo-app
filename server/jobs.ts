@@ -6,6 +6,7 @@ import { db, DATA_DIR } from './db.js';
 import { getConfig } from './config.js';
 import { BUSINESS_TZ, PUBLIC_BASE_URL, businessClock, businessDayStartIso, businessToday } from './env.js';
 import { sendWeComAppMessage } from './wecomApi.js';
+import { sendAutoTaskCard } from './wecomCard.js';
 import { buildWeComWebhookMessage } from './wecomMessages.js';
 import { syncWorkbenchAll } from './wecomWorkbench.js';
 
@@ -87,7 +88,9 @@ async function pushWecom(text: string, ctx: { title?: string; url?: string } = {
 }
 
 // 每 10 分钟扫描到期 / 逾期任务，生成站内收件箱消息（按业务自然日去重）
-// 今日到期任务需到达设置页「今日到期提醒时点」后才提醒，并在该时点推送一次企微提醒
+// 今日到期任务需到达设置页「今日到期提醒时点」后才提醒：
+// 开启「今日到期自动推送确认卡片」时按任务推「标记完成」卡片（每人每天最多 5 张，超出合并文本），否则推一次汇总提醒
+const MAX_AUTO_CARDS_PER_USER_PER_DAY = 5;
 schedule('remind', '*/10 * * * *', async () => {
   const config = getConfig();
   const days = config.notification.remindBeforeDays as number;
@@ -96,19 +99,20 @@ schedule('remind', '*/10 * * * *', async () => {
   const since = businessDayStartIso();
   const atTime = config.notification.dueTodayRemindTime ?? '09:00';
   const todayDueReady = businessClock() >= atTime;
-  const tasks = db.prepare(`SELECT t.id, t.title, t.due_date, t.assignee_id, t.status
-    FROM tasks t WHERE t.archived=0 AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
-    id: string; title: string; due_date: string; assignee_id: string; status: string;
+  const tasks = db.prepare(`SELECT t.id, t.title, t.due_date, t.assignee_id, t.status, u.wecom_user_id
+    FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
+    WHERE t.archived=0 AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
+    id: string; title: string; due_date: string; assignee_id: string; status: string; wecom_user_id: string | null;
   }[];
   const existsStmt = db.prepare('SELECT id FROM inbox WHERE user_id=? AND type=? AND task_id=? AND created_at>=?');
   const insertStmt = db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)');
-  const todayDueTitles: string[] = [];
+  const todayDueItems: typeof tasks = [];
   db.transaction(() => {
     for (const task of tasks) {
       const diff = Math.round((new Date(`${task.due_date}T00:00:00`).getTime() - todayStart) / 86400000);
       if (diff === 0) {
         if (!todayDueReady) continue;
-        todayDueTitles.push(task.title);
+        todayDueItems.push(task);
       }
       const type = diff < 0 ? 'OVERDUE' : diff <= days ? 'DUE_SOON' : null;
       if (!type || !config.notification.events[type]) continue;
@@ -116,19 +120,58 @@ schedule('remind', '*/10 * * * *', async () => {
       insertStmt.run(uid(), task.assignee_id, type, task.id, JSON.stringify({ title: task.title, dueDate: task.due_date, diff }), now());
     }
   })();
-  if (todayDueReady && todayDueTitles.length && config.notification.events.DUE_SOON) {
+  if (!todayDueReady || !todayDueItems.length || !config.notification.events.DUE_SOON) return;
+
+  const autoCard = config.notification.wecomCardEnabled !== false && config.notification.wecomCardAutoPush === true;
+  if (!autoCard) {
     const key = `due-today:${today}`;
     const already = db.prepare('SELECT id FROM wecom_sync_logs WHERE target=? AND target_id=? AND created_at>=?')
       .get('REMINDER', key, since);
     if (!already) {
-      const preview = todayDueTitles.slice(0, 5).join('、');
-      const more = todayDueTitles.length > 5 ? ` 等 ${todayDueTitles.length} 项` : '';
-      await pushWecom(`【今日到期提醒】今天到期 ${todayDueTitles.length} 项：${preview}${more}`, {
+      const titles = todayDueItems.map((t) => t.title);
+      const preview = titles.slice(0, 5).join('、');
+      const more = titles.length > 5 ? ` 等 ${titles.length} 项` : '';
+      await pushWecom(`【今日到期提醒】今天到期 ${titles.length} 项：${preview}${more}`, {
         title: '今日到期提醒', url: `${PUBLIC_BASE_URL}/?filter=dueSoon`,
       });
       db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
         VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', key, 'OUTBOUND', 'SUCCESS', null, now());
     }
+    return;
+  }
+
+  // 自动卡片模式：逐任务推送，按任务去重 + 每人每天上限，超出合并为一条文本提醒
+  const sentCardStmt = db.prepare(`SELECT id FROM wecom_sync_logs WHERE target='CARD' AND target_id=? AND status='SUCCESS' AND created_at>=?`);
+  const countUserStmt = db.prepare(`SELECT COUNT(*) AS n FROM wecom_sync_logs WHERE target='CARD_USER' AND target_id=? AND created_at>=?`);
+  const sentCount = new Map<string, number>();
+  const overflow = new Map<string, string[]>();
+  for (const item of todayDueItems) {
+    const wecomUserId = item.wecom_user_id;
+    if (!wecomUserId) continue;
+    const count = sentCount.get(wecomUserId) ?? (countUserStmt.get(wecomUserId, since) as { n: number }).n;
+    if (count >= MAX_AUTO_CARDS_PER_USER_PER_DAY) {
+      const list = overflow.get(wecomUserId) ?? [];
+      list.push(item.title); overflow.set(wecomUserId, list);
+      continue;
+    }
+    if (sentCardStmt.get(`auto:${item.id}`, since)) continue;
+    const full = db.prepare('SELECT * FROM tasks WHERE id=?').get(item.id) as Record<string, unknown>;
+    const result = await sendAutoTaskCard(full, wecomUserId, config);
+    if (result.ok) sentCount.set(wecomUserId, count + 1);
+  }
+  for (const [wecomUserId, titles] of overflow) {
+    const key = `due-today-overflow:${wecomUserId}:${today}`;
+    const already = db.prepare('SELECT id FROM wecom_sync_logs WHERE target=? AND target_id=? AND created_at>=?')
+      .get('REMINDER', key, since);
+    if (already) continue;
+    const preview = titles.slice(0, 5).join('、');
+    const more = titles.length > 5 ? ` 等 ${titles.length} 项` : '';
+    await sendWeComAppMessage(config, wecomUserId,
+      `【今日到期提醒】今天到期 ${titles.length} 项：${preview}${more}（已达每日确认卡片上限，请在系统中查看）`, {
+        title: '今日到期提醒', url: `${PUBLIC_BASE_URL}/?filter=dueSoon`,
+      });
+    db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
+      VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', key, 'OUTBOUND', 'SUCCESS', null, now());
   }
 });
 
