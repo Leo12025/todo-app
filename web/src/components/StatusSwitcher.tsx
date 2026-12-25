@@ -45,26 +45,49 @@ export function nextStatusAction(status: TaskStatus, statuses?: StatusConfig[]):
   return { target: options[0].key, label: '重开', needsConfirm: true };
 }
 
+export function statusConfirmText(from: TaskStatus, to: TaskStatus, title?: string, statuses?: StatusConfig[]): string {
+  const subject = title ? `「${title}」` : '该任务';
+  return `确定将${subject}从「${statusLabel(from, statuses)}」改为「${statusLabel(to, statuses)}」？`;
+}
+
 /** 顺向流转直接通过；回退/重开才弹窗二次确认，取消则不变更 */
 export function confirmStatusChange(from: TaskStatus, to: TaskStatus, title?: string, statuses?: StatusConfig[]): boolean {
   if (!needsStatusConfirm(from, to, statuses)) return from !== to;
-  const subject = title ? `「${title}」` : '该任务';
-  return window.confirm(`确定将${subject}的状态从「${statusLabel(from, statuses)}」改为「${statusLabel(to, statuses)}」？`);
+  return window.confirm(statusConfirmText(from, to, title, statuses));
 }
 
-function StatusConfirmPanel({ from, to, title, statuses, onConfirm, onCancel }: {
-  from: TaskStatus; to: TaskStatus; title?: string; statuses?: StatusConfig[];
-  onConfirm: () => void; onCancel: () => void;
+/** 统一的轻量确认内容：浮层、看板目标列、批量弹窗共用，Enter 确认 / Esc 取消 */
+export function StatusConfirmPanel({ from, to, title, statuses, message, confirmLabel = '确认切换', onConfirm, onCancel }: {
+  from?: TaskStatus; to?: TaskStatus; title?: string; statuses?: StatusConfig[];
+  message?: string; confirmLabel?: string; onConfirm: () => void; onCancel: () => void;
 }) {
-  const subject = title ? `「${title}」` : '该任务';
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') { e.preventDefault(); onConfirm(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onConfirm, onCancel]);
   return (
     <div className="status-confirm" onClick={(e) => e.stopPropagation()}>
       <div className="status-confirm-text">
-        确定将{subject}从「{statusLabel(from, statuses)}」改为「{statusLabel(to, statuses)}」？
+        {message ?? (from && to ? statusConfirmText(from, to, title, statuses) : '')}
       </div>
       <div className="actions">
         <button type="button" onClick={onCancel}>取消</button>
-        <button type="button" className="primary" onClick={onConfirm}>确认切换</button>
+        <button type="button" className="primary" onClick={onConfirm}>{confirmLabel}</button>
+      </div>
+    </div>
+  );
+}
+
+/** 统一轻弹窗（批量等全屏场景） */
+export function StatusConfirmDialog(props: Parameters<typeof StatusConfirmPanel>[0]) {
+  return (
+    <div className="status-confirm-overlay" onClick={props.onCancel}>
+      <div className="status-confirm-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <StatusConfirmPanel {...props} />
       </div>
     </div>
   );
@@ -97,14 +120,6 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open]);
-  useEffect(() => {
-    if (!confirmTarget) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') { e.preventDefault(); setOpen(false); setConfirmTarget(null); onChange(confirmTarget); }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [confirmTarget, onChange]);
   const options = resolveStatuses(statuses);
   const current = options.find((s) => s.key === status);
   const pick = (next: StatusConfig) => {
@@ -165,19 +180,9 @@ export function StatusQuickButton({ status, statuses, title, disabled = false, o
   useEffect(() => {
     if (!confirming) return;
     const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) setConfirming(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setConfirming(false); };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+    return () => document.removeEventListener('mousedown', onDown);
   }, [confirming]);
-  useEffect(() => {
-    if (!confirming || !action) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') { e.preventDefault(); setConfirming(false); onChange(action.target); }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [confirming, action, onChange]);
   if (!action) return null;
   return (
     <div className="popover-wrap status-quick" ref={wrapRef} onClick={(e) => e.stopPropagation()}>

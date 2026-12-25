@@ -18,7 +18,7 @@ import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '.
 import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
 import { db } from '../server/db.ts';
-import { confirmStatusChange, needsStatusConfirm, nextStatusAction, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
+import { confirmStatusChange, needsStatusConfirm, nextStatusAction, statusConfirmText, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
 
 test('业务时区自然日与去重起点一致', () => {
   const today = businessToday();
@@ -576,6 +576,7 @@ test('三态顺向免确认、回退/重开需二次确认', () => {
   assert.deepEqual(nextStatusAction('TODO'), { target: 'IN_PROGRESS', label: '开始', needsConfirm: false });
   assert.deepEqual(nextStatusAction('IN_PROGRESS'), { target: 'DONE', label: '完成', needsConfirm: false });
   assert.deepEqual(nextStatusAction('DONE'), { target: 'TODO', label: '重开', needsConfirm: true });
+  assert.equal(statusConfirmText('DONE', 'TODO', '需求评审'), '确定将「需求评审」从「已完成」改为「待开始」？');
 
   const asked: string[] = [];
   let answer = true;

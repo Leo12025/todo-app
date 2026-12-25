@@ -3,6 +3,7 @@ import type { Project, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
+import { StatusConfirmPanel, needsStatusConfirm } from './StatusSwitcher';
 
 /** 业务时区「今天」（YYYY-MM-DD），用于新建任务默认截止日期与标题日期解析 */
 export function useBusinessToday(): string {
@@ -55,6 +56,7 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
   onMoveSet: (id: string, taskSetId: string | null) => void;
 }) {
   const [dragOver, setDragOver] = useState<string | null>(null);
+  const [pendingDrop, setPendingDrop] = useState<{ id: string; to: TaskStatus } | null>(null);
   const statuses = config?.task.statuses ?? [];
   const name = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
   const columns = groupBy === 'status'
@@ -67,8 +69,15 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
       },
     ];
   const drop = (key: string, id: string) => {
-    if (groupBy === 'status') onMove(id, key as TaskStatus);
-    else onMoveSet(id, key === UNGROUPED_KEY ? null : key);
+    if (groupBy === 'status') {
+      const target = key as TaskStatus;
+      const task = tasks.find((t) => t.id === id);
+      if (task && needsStatusConfirm(task.status, target, statuses)) {
+        setPendingDrop({ id, to: target });
+        return;
+      }
+      onMove(id, target);
+    } else onMoveSet(id, key === UNGROUPED_KEY ? null : key);
   };
   return (
     <div className="kanban">
@@ -78,6 +87,18 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
           onDragLeave={() => setDragOver(null)}
           onDrop={(e) => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); if (id) drop(s.key, id); setDragOver(null); }}>
           <div className="kanban-col-head"><span className="status-dot" style={{ borderColor: s.color }} />{s.label}<span className="count">{s.list.length}</span></div>
+          {pendingDrop && pendingDrop.to === s.key && (() => {
+            const task = tasks.find((t) => t.id === pendingDrop.id);
+            if (!task) return null;
+            return (
+              <div className="kanban-drop-confirm">
+                <StatusConfirmPanel from={task.status} to={pendingDrop.to} title={task.title} statuses={statuses}
+                  confirmLabel="确认移动"
+                  onConfirm={() => { const { id, to } = pendingDrop; setPendingDrop(null); onMove(id, to); }}
+                  onCancel={() => setPendingDrop(null)} />
+              </div>
+            );
+          })()}
           <div className="kanban-col-body">
             {s.list.map((t) => {
               const st = statuses.find((x) => x.key === t.status);

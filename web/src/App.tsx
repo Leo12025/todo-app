@@ -20,7 +20,7 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { ProjectDialog } from './components/ProjectDialog';
-import { StatusSwitcher, StatusQuickButton, STATUS_LABEL, confirmStatusChange, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
+import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, STATUS_LABEL, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
 
 type NavKey = 'home' | 'tasks' | 'calendar' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
@@ -142,6 +142,7 @@ export default function App() {
   const [relatedNotes, setRelatedNotes] = useState<import('@shared/types').Note[]>([]);
   const [noteCounts, setNoteCounts] = useState<Record<string, number>>({});
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
+  const [batchConfirm, setBatchConfirm] = useState<{ count: number; backward: number; target: string; run: () => void } | null>(null);
   const [annotating, setAnnotating] = useState<Attachment | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showTaskSets, setShowTaskSets] = useState(false);
@@ -541,7 +542,7 @@ export default function App() {
         setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowTaskSets(false);
         setShowArchive(false); setShowNewTask(false); setShowProfile(false); setShowDeps(false); setAiSuggestions(null);
         setRecordProject(null); setDetailTagOpen(false); setTagFilterOpen(false); setToolsOpen(false);
-        setMobileMore(false); setPicker(null); setSelectedId('');
+        setMobileMore(false); setPicker(null); setSelectedId(''); setBatchConfirm(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -551,23 +552,28 @@ export default function App() {
   const applyBatch = async (patch: { status?: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; archive?: boolean }) => {
     const ids = [...selectedRows];
     if (!ids.length) return;
+    const submit = async () => {
+      try {
+        await api.post('/tasks/batch', { ids, patch });
+        setSelectedRows(new Set());
+        await loadTasks(projectId);
+        setSelectedId('');
+      } catch (e) { setError(e instanceof Error ? e.message : '批量操作失败'); }
+    };
     if (patch.status) {
       const statuses = config?.task.statuses;
       const backward = tasks.filter((t) => selectedRows.has(t.id) && needsStatusConfirm(t.status, patch.status as TaskStatus, statuses)).length;
-      if (backward > 0 && !window.confirm(`选中的 ${ids.length} 条任务中有 ${backward} 条将回退/重开状态，确定统一改为「${statusLabel(patch.status as TaskStatus, statuses)}」？`)) return;
+      if (backward > 0) {
+        setBatchConfirm({ count: ids.length, backward, target: statusLabel(patch.status as TaskStatus, statuses), run: () => void submit() });
+        return;
+      }
     }
-    try {
-      await api.post('/tasks/batch', { ids, patch });
-      setSelectedRows(new Set());
-      await loadTasks(projectId);
-      setSelectedId('');
-    } catch (e) { setError(e instanceof Error ? e.message : '批量操作失败'); }
+    await submit();
   };
 
   const moveStatus = async (id: string, status: TaskStatus) => {
     const current = tasks.find((t) => t.id === id);
     if (!current || current.status === status) return;
-    if (!confirmStatusChange(current.status, status, current.title, config?.task.statuses)) return;
     setTasks((ts) => ts.map((t) => t.id === id ? { ...t, status } : t));
     try {
       const updated = await api.patch<Task>(`/tasks/${id}`, { status });
@@ -1091,6 +1097,11 @@ export default function App() {
       {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
+      {batchConfirm && <StatusConfirmDialog
+        message={`选中的 ${batchConfirm.count} 条任务中有 ${batchConfirm.backward} 条将回退/重开状态，确定统一改为「${batchConfirm.target}」？`}
+        confirmLabel="确认切换"
+        onConfirm={() => { const run = batchConfirm.run; setBatchConfirm(null); run(); }}
+        onCancel={() => setBatchConfirm(null)} />}
       {showProfile && <ProfileDialog me={me} onClose={() => setShowProfile(false)}
         onUpdated={async (u) => {
           if (u) setMe(u);
