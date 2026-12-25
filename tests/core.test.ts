@@ -549,6 +549,8 @@ test('企微互动卡片按钮签名与点选完成回调', async () => {
   assert.ok(row.completed_at);
   const act = db.prepare(`SELECT payload FROM activities WHERE task_id='t-card-main' AND type='STATUS_CHANGED'`).get() as { payload: string };
   assert.equal(JSON.parse(act.payload).via, 'wecom_card');
+  // 操作人即负责人，不给自己写收件箱提醒
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM inbox WHERE user_id='u-card' AND task_id='t-card-main'`).get() as { n: number }).n, 0);
   const repeated = await handleTemplateCardEvent({ wecomUserId: 'ww-card-user', eventKey: key, config: cfg });
   assert.equal(repeated.ok, true);
   assert.equal(repeated.alreadyDone, true);
@@ -731,5 +733,103 @@ test('子任务接口：创建、更新、规则建议与 SUBTASK_CHANGED 审计
       db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
     }
     db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
+  }
+});
+
+test('自己的操作不给自己生成收件箱提醒', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { extensions } = await import('../server/routes/extensions.ts');
+  const { recordRoutes } = await import('../server/routes/records.ts');
+  const a = { id: 'u-self-a', name: '提醒甲', role: 'admin' as const };
+  const b = { id: 'u-self-b', name: '提醒乙', role: 'member' as const };
+  const projectId = 'p-self-notify';
+  const ts = new Date().toISOString();
+  const inboxCount = (userId: string, taskId?: string) => (taskId
+    ? db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id=? AND task_id=?').get(userId, taskId)
+    : db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id=?').get(userId)) as { n: number };
+  const createdIds: string[] = [];
+
+  db.prepare(`INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run(a.id, a.name, 'self_notify_a', a.role, null, '[]', ts);
+  db.prepare(`INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run(b.id, b.name, 'self_notify_b', b.role, null, '[]', ts);
+  db.prepare(`INSERT OR REPLACE INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(projectId, '自提醒测试项目', 'SELFNT', 1, a.id, JSON.stringify([a.id, b.id]), 'public', 'ACTIVE', ts);
+  db.prepare('DELETE FROM inbox WHERE user_id IN (?,?)').run(a.id, b.id);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.authUser = req.header('x-test-actor') === b.id ? b : a;
+    next();
+  });
+  app.use('/api', api, extensions, recordRoutes);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = (method: string, url: string, body: unknown, actor = a.id) => fetch(`${base}${url}`, {
+    method, headers: { 'content-type': 'application/json', 'x-test-actor': actor }, body: JSON.stringify(body),
+  });
+  try {
+    // 默认指派给创建者：建任务不提醒自己
+    const selfRes = await call('POST', '/tasks', { projectId, title: '自己的任务' });
+    assert.equal(selfRes.status, 200);
+    const selfTask = (await selfRes.json() as { data: Task }).data;
+    createdIds.push(selfTask.id);
+    assert.equal(inboxCount(a.id, selfTask.id).n, 0);
+
+    // 指派给他人：他人收到提醒
+    const otherRes = await call('POST', '/tasks', { projectId, title: '指派给乙', assigneeId: b.id });
+    assert.equal(otherRes.status, 200);
+    const otherTask = (await otherRes.json() as { data: Task }).data;
+    createdIds.push(otherTask.id);
+    assert.equal(inboxCount(b.id, otherTask.id).n, 1);
+    assert.equal(inboxCount(a.id, otherTask.id).n, 0);
+
+    // 甲改乙的任务状态：乙收到提醒，甲不收
+    assert.equal((await call('PATCH', `/tasks/${otherTask.id}`, { status: 'IN_PROGRESS' })).status, 200);
+    assert.equal(inboxCount(b.id, otherTask.id).n, 2);
+    assert.equal(inboxCount(a.id, otherTask.id).n, 0);
+
+    // 乙改自己的任务状态、自指派：不提醒自己
+    assert.equal((await call('PATCH', `/tasks/${otherTask.id}`, { status: 'DONE' }, b.id)).status, 200);
+    assert.equal(inboxCount(b.id, otherTask.id).n, 2);
+    assert.equal((await call('PATCH', `/tasks/${selfTask.id}`, { assigneeId: a.id, status: 'IN_PROGRESS' })).status, 200);
+    assert.equal(inboxCount(a.id, selfTask.id).n, 0);
+
+    // 乙把任务转交给甲：甲收到指派提醒（并非本人操作）
+    assert.equal((await call('PATCH', `/tasks/${otherTask.id}`, { assigneeId: a.id }, b.id)).status, 200);
+    assert.equal(inboxCount(a.id, otherTask.id).n, 1);
+    assert.equal(inboxCount(b.id, otherTask.id).n, 2);
+
+    // 批量操作：本人操作不提醒本人，他人操作仍提醒
+    assert.equal((await call('POST', '/tasks/batch', { ids: [selfTask.id], patch: { status: 'DONE' } })).status, 200);
+    assert.equal(inboxCount(a.id, selfTask.id).n, 0);
+    assert.equal((await call('PATCH', `/tasks/${otherTask.id}`, { assigneeId: b.id })).status, 200);
+    assert.equal((await call('POST', '/tasks/batch', { ids: [otherTask.id], patch: { status: 'TODO' } })).status, 200);
+    assert.equal(inboxCount(b.id, otherTask.id).n, 4); // 1 指派 + 1 批量状态（此前 2 条）
+    assert.equal(inboxCount(a.id, otherTask.id).n, 1);
+
+    // 遗留转任务：转为自己负责不提醒自己
+    const convertRes = await call('POST', `/projects/${projectId}/leftover/${selfTask.id}/convert`, {});
+    assert.equal(convertRes.status, 200);
+    const convertedId = (await convertRes.json() as { data: { id: string } }).data.id;
+    createdIds.push(convertedId);
+    assert.equal(inboxCount(a.id, convertedId).n, 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const id of createdIds) {
+      db.prepare('DELETE FROM activities WHERE task_id=?').run(id);
+      db.prepare('DELETE FROM inbox WHERE task_id=?').run(id);
+      db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    }
+    db.prepare('DELETE FROM activities WHERE project_id=?').run(projectId);
+    db.prepare('DELETE FROM inbox WHERE user_id IN (?,?)').run(a.id, b.id);
+    db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
   }
 });

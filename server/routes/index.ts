@@ -615,7 +615,8 @@ api.post('/tasks', (req, res) => {
       try { setTaskTags(id, input.tagIds.map(String), currentActor(req)); } catch { /* 未知标签忽略 */ }
     }
     activity(id, input.projectId, currentActor(req), 'TASK_CREATED', { code, title: input.title });
-    if (assigneeId) inbox(assigneeId, 'ASSIGNED', id, { title: input.title, code });
+    // 自己的操作不给自己发提醒
+    if (assigneeId && assigneeId !== currentActor(req)) inbox(assigneeId, 'ASSIGNED', id, { title: input.title, code });
     return code;
   });
   const code = create();
@@ -710,11 +711,11 @@ api.patch('/tasks/:id', (req, res) => {
   if (patch.status && patch.status !== current.status) {
     activity(req.params.id, current.project_id as string, actor, 'STATUS_CHANGED', { from: current.status, to: patch.status });
     const assignee = current.assignee_id as string | null;
-    if (assignee) inbox(assignee, 'STATUS_CHANGED', req.params.id, { title: current.title, to: patch.status });
+    if (assignee && assignee !== actor) inbox(assignee, 'STATUS_CHANGED', req.params.id, { title: current.title, to: patch.status });
   }
   if ('assigneeId' in patch && patch.assigneeId !== current.assignee_id) {
     activity(req.params.id, current.project_id as string, actor, 'ASSIGNEE_CHANGED', { from: current.assignee_id, to: patch.assigneeId });
-    if (patch.assigneeId) inbox(patch.assigneeId, 'ASSIGNED', req.params.id, { title: current.title, code: current.code });
+    if (patch.assigneeId && patch.assigneeId !== actor) inbox(patch.assigneeId, 'ASSIGNED', req.params.id, { title: current.title, code: current.code });
   }
   if ('dueDate' in patch && patch.dueDate !== current.due_date) {
     activity(req.params.id, current.project_id as string, actor, 'DUE_DATE_CHANGED', { from: current.due_date, to: patch.dueDate });

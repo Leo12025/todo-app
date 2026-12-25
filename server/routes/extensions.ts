@@ -248,10 +248,10 @@ extensions.post('/tasks/batch', (req, res) => {
     const notify = db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)');
     for (const r of rows) {
       log.run(uid(), r.id, r.project_id, me, 'BATCH_CHANGED', JSON.stringify({ patch }), now());
-      if (patch.status && patch.status !== r.status && r.assignee_id) {
+      if (patch.status && patch.status !== r.status && r.assignee_id && r.assignee_id !== me) {
         notify.run(uid(), r.assignee_id, 'STATUS_CHANGED', r.id, JSON.stringify({ title: r.title, to: patch.status }), now());
       }
-      if (patch.assigneeId && patch.assigneeId !== r.assignee_id) {
+      if (patch.assigneeId && patch.assigneeId !== r.assignee_id && patch.assigneeId !== me) {
         notify.run(uid(), patch.assigneeId, 'ASSIGNED', r.id, JSON.stringify({ title: r.title, code: r.code }), now());
       }
     }

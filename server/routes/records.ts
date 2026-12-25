@@ -277,8 +277,10 @@ recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
     );
     db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)
       .run(uid(), id, project.id, actorId, 'TASK_CREATED', JSON.stringify({ code, title: `遗留跟进：${String(origin.title)}`, fromLeftover: String(origin.id) }), ts);
-    db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
-      .run(uid(), targetAssignee, 'ASSIGNED', id, JSON.stringify({ title: `遗留跟进：${String(origin.title)}`, code }), ts);
+    if (targetAssignee !== actorId) {
+      db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
+        .run(uid(), targetAssignee, 'ASSIGNED', id, JSON.stringify({ title: `遗留跟进：${String(origin.title)}`, code }), ts);
+    }
     return db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Record<string, unknown>;
   })();
   res.json(ok({ id: created.id, code: created.code, title: created.title }, '已转为新任务'));

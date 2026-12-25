@@ -171,7 +171,7 @@ export async function handleTemplateCardEvent(input: TemplateCardEventInput): Pr
       db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)
         .run(uid(), taskId, task.project_id as string, user.id, 'STATUS_CHANGED',
           JSON.stringify({ from: task.status, to: 'DONE', actorName: user.name, via: 'wecom_card' }), ts);
-      if (task.assignee_id) {
+      if (task.assignee_id && task.assignee_id !== user.id) {
         db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
           .run(uid(), task.assignee_id as string, 'STATUS_CHANGED', taskId,
             JSON.stringify({ title: task.title, to: 'DONE', via: 'wecom_card' }), ts);
