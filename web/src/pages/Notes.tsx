@@ -11,13 +11,16 @@ const download = (filename: string, content: string, mime: string) => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 
-export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onFocusHandled }: {
+export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onFocusHandled,
+  fixedScope, fixedProjectId, embedded = false }: {
   projects: Project[]; tasks: Task[]; onOpenTask: (id: string) => void;
   initialNoteId?: string; onFocusHandled?: () => void;
+  fixedScope?: 'project'; fixedProjectId?: string; embedded?: boolean;
 }) {
+  const isFixedProject = fixedScope === 'project' && !!fixedProjectId;
   const [notes, setNotes] = useState<Note[]>([]);
   const [selectedId, setSelectedId] = useState('');
-  const [scope, setScope] = useState<'all' | 'personal' | 'project'>('all');
+  const [scope, setScope] = useState<'all' | 'personal' | 'project'>(isFixedProject ? 'project' : 'all');
   const [q, setQ] = useState('');
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [title, setTitle] = useState('');
@@ -33,13 +36,14 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
 
   const load = useCallback(async () => {
     const qs = new URLSearchParams();
-    if (scope !== 'all') qs.set('scope', scope);
+    if (isFixedProject) { qs.set('scope', 'project'); qs.set('projectId', fixedProjectId!); }
+    else if (scope !== 'all') qs.set('scope', scope);
     if (q.trim()) qs.set('q', q.trim());
     if (onlyPinned) qs.set('pinned', '1');
     const list = await api.get<Note[]>(`/notes?${qs.toString()}`);
     setNotes(list);
     return list;
-  }, [scope, q, onlyPinned]);
+  }, [scope, q, onlyPinned, isFixedProject, fixedProjectId]);
   useEffect(() => { void load().catch((e) => setError(e instanceof Error ? e.message : '加载笔记失败')); }, [load]);
 
   useEffect(() => {
@@ -57,9 +61,9 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
     if (!selected) { loadedRef.current = ''; setTitle(''); setContent(''); setProjectId(''); setTaskIds([]); setSaveState('saved'); return; }
     loadedRef.current = selected.id;
     setTitle(selected.title); setContent(selected.content);
-    setProjectId(selected.projectId ?? ''); setTaskIds(selected.taskIds ?? []);
+    setProjectId(isFixedProject ? fixedProjectId! : (selected.projectId ?? '')); setTaskIds(selected.taskIds ?? []);
     setSaveState('saved'); setShowHistory(false); setRevisions([]); setPreview(false);
-  }, [selected?.id]);
+  }, [selected?.id, isFixedProject, fixedProjectId]);
 
   // 自动保存（防抖 800ms），仅在内容相对已加载版本变更时触发
   useEffect(() => {
@@ -85,7 +89,7 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
   const create = async () => {
     setError('');
     try {
-      const n = await api.post<Note>('/notes', { title: '未命名笔记', content: '', projectId: scope === 'personal' ? null : null });
+      const n = await api.post<Note>('/notes', { title: '未命名笔记', content: '', projectId: isFixedProject ? fixedProjectId : null });
       setSelectedId(n.id);
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
@@ -149,24 +153,26 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
   );
 
   return (
-    <div className="page">
-      <div className="page-card">
-        <div className="page-card-head">
+    <div className={embedded ? 'notes-embedded' : 'page'}>
+      <div className={embedded ? '' : 'page-card'}>
+        {!embedded && <div className="page-card-head">
           <h2>笔记</h2>
           <span className="home-head-hint">个人笔记仅自己可见 · 项目笔记按项目可见性共享</span>
           <button className="primary small" onClick={() => void create()}>+ 新建笔记</button>
-        </div>
+        </div>}
+        {embedded && <div className="notes-embedded-bar"><strong>{projects.find((p) => p.id === fixedProjectId)?.name ?? '当前项目'} · 项目笔记</strong>
+          <button className="primary small" onClick={() => void create()}>+ 新建笔记</button></div>}
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
           <div className="notes-layout">
             <div className="notes-sidebar">
-              <div className="segmented" style={{ marginBottom: 8 }}>
+              {!isFixedProject && <div className="segmented" style={{ marginBottom: 8 }}>
                 {(['all', 'personal', 'project'] as const).map((s) => (
                   <button key={s} className={scope === s ? 'on' : ''} onClick={() => setScope(s)}>
                     {s === 'all' ? '全部' : s === 'personal' ? '个人' : '项目'}
                   </button>
                 ))}
-              </div>
+              </div>}
               <div className="notes-filters">
                 <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索标题或内容…" />
                 <label><input type="checkbox" checked={onlyPinned} onChange={(e) => setOnlyPinned(e.target.checked)} /> 只看置顶</label>
@@ -211,12 +217,14 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
                   )) : <div className="empty">暂无历史版本</div>}
                 </div>}
                 <div className="notes-meta-row">
-                  <label className="field"><span>所属范围</span>
+                  {isFixedProject ? <label className="field"><span>所属项目</span>
+                    <span>{projects.find((p) => p.id === fixedProjectId)?.name ?? '当前项目'} · 项目笔记（按项目可见性共享）</span>
+                  </label> : <label className="field"><span>所属范围</span>
                     <select disabled={!selected.canEdit} value={projectId} onChange={(e) => setProjectId(e.target.value)}>
                       <option value="">个人空间（仅自己可见）</option>
                       {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
-                  </label>
+                  </label>}
                 </div>
                 {preview ? <div className="notes-preview">
                   <h3>{title}</h3>

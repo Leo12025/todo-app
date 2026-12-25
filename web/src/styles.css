@@ -1093,6 +1093,12 @@ button.danger:hover { background: #FEE2E2; }
   .notes-list { max-height: 220px; }
 }
 
+.notes-embedded { padding: 8px 20px 20px; flex: 1; overflow: auto; }
+.notes-embedded-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.notes-embedded .notes-list { max-height: 52vh; }
+.note-count-badge { border: 1px solid var(--primary); background: var(--primary-soft); color: var(--primary); border-radius: 999px; padding: 1px 6px; font-size: 10px; cursor: pointer; flex: 0 0 auto; }
+.detail-note-btn { margin-left: 8px; flex: 0 0 auto; }
+
 @media print {
   @page { size: A4 portrait; margin: 0; }
   body * { visibility: hidden !important; }

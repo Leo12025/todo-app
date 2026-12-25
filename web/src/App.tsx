@@ -129,7 +129,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [nav, setNav] = useState<NavKey>('tasks');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'kanban' | 'calendar'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'kanban' | 'calendar' | 'notes'>('list');
   const [kanbanBy, setKanbanBy] = useState<'status' | 'taskSet'>('status');
   const [calendarMode, setCalendarMode] = useState<'month' | 'week'>('month');
   const businessTodayStr = useBusinessToday();
@@ -142,6 +142,7 @@ export default function App() {
   const [personalFocusId, setPersonalFocusId] = useState('');
   const [noteFocusId, setNoteFocusId] = useState('');
   const [relatedNotes, setRelatedNotes] = useState<import('@shared/types').Note[]>([]);
+  const [noteCounts, setNoteCounts] = useState<Record<string, number>>({});
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [annotating, setAnnotating] = useState<Attachment | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -178,13 +179,14 @@ export default function App() {
     const token = ++tasksReqRef.current;
     const tf = selectedTagIdsRef.current;
     const qs = `sort=dueDate${tf.length ? `&tagIds=${tf.join(',')}` : ''}`;
-    const [list, sets] = await Promise.all([
+    const [list, sets, noteData] = await Promise.all([
       api.get<Task[]>(`/projects/${id}/tasks?${qs}`),
       api.get<TaskSet[]>(`/projects/${id}/tasksets`),
+      api.get<{ counts: Record<string, number> }>(`/notes/counts?projectId=${id}`).catch(() => ({ counts: {} })),
     ]);
     // 快速切换项目/筛选时，过期响应不得覆盖当前项目列表
     if (token !== tasksReqRef.current) return list;
-    setTasks(list); setTaskSets(sets);
+    setTasks(list); setTaskSets(sets); setNoteCounts(noteData.counts ?? {});
     return list;
   };
 
@@ -737,6 +739,7 @@ export default function App() {
                 <button className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')}>列表</button>
                 <button className={viewMode === 'kanban' ? 'on' : ''} onClick={() => setViewMode('kanban')}>看板</button>
                 <button className={viewMode === 'calendar' ? 'on' : ''} onClick={() => setViewMode('calendar')}>日历</button>
+                <button className={viewMode === 'notes' ? 'on' : ''} onClick={() => setViewMode('notes')}>笔记</button>
               </div>
               {viewMode === 'kanban' && <div className="segmented">
                 <button className={kanbanBy === 'status' ? 'on' : ''} onClick={() => setKanbanBy('status')}>按状态</button>
@@ -769,6 +772,7 @@ export default function App() {
                   <button onClick={() => { setShowTemplates(true); setToolsOpen(false); }}>任务模板</button>
                   <button onClick={() => { setShowArchive(true); setToolsOpen(false); }}>归档任务</button>
                   <button onClick={() => { navigate('stats'); setToolsOpen(false); }}>统计看板</button>
+                  <button onClick={() => { setViewMode('notes'); setToolsOpen(false); }}>项目笔记</button>
                   {isAdmin && <button onClick={() => {
                     const p = projects.find((x) => x.id === projectId);
                     setToolsOpen(false);
@@ -802,7 +806,10 @@ export default function App() {
             </button>
           </div>
           <BatchBar count={selectedRows.size} users={users} sets={taskSets} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
-          {viewMode === 'calendar' ? (
+          {viewMode === 'notes' ? (
+            <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
+              fixedScope="project" fixedProjectId={projectId} embedded />
+          ) : viewMode === 'calendar' ? (
             calendarCursor ? <CalendarView tasks={calendarTasks} today={businessTodayStr || calendarCursor}
               mode={calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
               onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
@@ -818,10 +825,10 @@ export default function App() {
               </div>
               <div className="task-scroll">
                 <Group title={`未完成 ${undone.length}`} open={showTodo} onToggle={() => setShowTodo(!showTodo)}>
-                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
+                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
                 </Group>
                 <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
-                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
+                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
                 </Group>
               </div>
             </>
@@ -835,6 +842,7 @@ export default function App() {
                 <button className="detail-back" onClick={() => setSelectedId('')}>‹ 返回</button>
                 <div className="detail-code">{projects.find((p) => p.id === projectId)?.name} / {selected.code}</div>
                 <h2>{selected.title}</h2>
+                <button className="link-btn detail-note-btn" disabled={cardBusy} onClick={() => void createNoteForTask()}>＋ 笔记</button>
               </div>
               <div className="detail-body">
                 <div className="prop-row">
@@ -1099,9 +1107,10 @@ function Group({ title, open, onToggle, children }: { title: string; open: boole
   );
 }
 
-const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck, onToggleStatus }: {
+const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck, onToggleStatus, noteCount = 0 }: {
   task: Task; selected: boolean; wide?: boolean; statuses: { key: string; label: string }[]; userName: string;
   onSelect: () => void; checked: boolean; onCheck: (c: boolean) => void; onToggleStatus: (status: TaskStatus) => void;
+  noteCount?: number;
 }) {
   const nextStatus: TaskStatus = task.status === 'DONE' ? 'TODO' : 'DONE';
   return (
@@ -1116,6 +1125,8 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
           <StatusDot status={task.status} />
         </button>
         <span>{task.title}</span>
+        {noteCount > 0 && <button type="button" className="note-count-badge" title={`${noteCount} 篇相关笔记`}
+          onClick={(e) => { e.stopPropagation(); onSelect(); }}>笔记 {noteCount}</button>}
         {(task.tagRefs ?? []).slice(0, 3).map((t) => (
           <span key={t.id} className="tag-chip mini" style={{ '--tag-color': t.color ?? '#2563EB' } as React.CSSProperties}>{t.name}</span>
         ))}

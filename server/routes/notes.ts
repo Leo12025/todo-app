@@ -23,6 +23,15 @@ noteRoutes.get('/notes/by-task/:taskId', (req, res) => {
   res.json(ok(notesByTask(req.authUser!, req.params.taskId)));
 });
 
+// 当前项目可见笔记的关联计数（用于任务行「笔记 N」徽标）
+noteRoutes.get('/notes/counts', (req, res) => {
+  const projectId = String((req.query as { projectId?: string }).projectId ?? '');
+  const list = listNotes(req.authUser!, { scope: 'project', projectId });
+  const counts: Record<string, number> = {};
+  for (const n of list) for (const id of n.taskIds ?? []) counts[id] = (counts[id] ?? 0) + 1;
+  res.json(ok({ counts, noteCount: list.length }));
+});
+
 noteRoutes.get('/notes/:id', (req, res) => {
   const note = getNote(req.authUser!, req.params.id);
   if (!note) return res.status(404).json(fail('笔记不存在或无权访问', 404));
