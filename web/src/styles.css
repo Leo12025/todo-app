@@ -185,6 +185,11 @@ button { cursor: pointer; }
 .status-popover { min-width: 168px; }
 .status-popover.above { top: auto; bottom: calc(100% + 6px); }
 .status-popover-title { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); }
+.status-quick-btn { border: 1px solid var(--border); background: var(--primary-soft); color: var(--primary); border-radius: 999px; padding: 2px 9px; font-size: 11px; line-height: 1.5; cursor: pointer; flex: 0 0 auto; }
+.status-quick-btn:hover { background: var(--primary); color: #fff; border-color: var(--primary); }
+.status-quick-btn:disabled { opacity: .5; cursor: default; }
+.status-confirm { min-width: 220px; padding: 4px 6px 6px; }
+.status-confirm-text { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 
 /* ===== 手机 UI（≤600px）：单列 + 底部导航 + 全屏详情 ===== */
 @media (max-width: 600px) {

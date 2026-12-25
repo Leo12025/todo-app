@@ -9,6 +9,10 @@ export const DEFAULT_STATUS_OPTIONS: StatusConfig[] = [
   { key: 'DONE', label: STATUS_LABEL.DONE, color: '#16A34A', icon: 'check' },
 ];
 
+function resolveStatuses(statuses?: StatusConfig[]): StatusConfig[] {
+  return statuses?.length ? statuses : DEFAULT_STATUS_OPTIONS;
+}
+
 export function StatusDot({ status, color }: { status: TaskStatus; color?: string }) {
   return <span className={`status-dot ${status === 'IN_PROGRESS' ? 'half' : status === 'DONE' ? 'check' : ''}`}
     style={color ? { '--status-color': color } as React.CSSProperties : undefined} />;
@@ -18,11 +22,52 @@ export function statusLabel(status: TaskStatus, statuses?: StatusConfig[]) {
   return statuses?.find((s) => s.key === status)?.label ?? STATUS_LABEL[status] ?? String(status);
 }
 
-/** 状态切换二次确认：展示任务名、原状态与目标状态，取消则不变更 */
-export function confirmStatusChange(from: TaskStatus, to: TaskStatus, title?: string, statuses?: StatusConfig[]): boolean {
+/** 按配置顺序判断流转方向：顺向（待开始→进行中→已完成）免确认，回退/重开需二次确认 */
+export function needsStatusConfirm(from: TaskStatus, to: TaskStatus, statuses?: StatusConfig[]): boolean {
   if (from === to) return false;
+  const options = resolveStatuses(statuses);
+  const fromIndex = options.findIndex((s) => s.key === from);
+  const toIndex = options.findIndex((s) => s.key === to);
+  if (fromIndex < 0 || toIndex < 0) return true;
+  return toIndex < fromIndex;
+}
+
+/** 一键推进动作：最后一步指向起始状态（重开，需二次确认） */
+export function nextStatusAction(status: TaskStatus, statuses?: StatusConfig[]):
+  { target: TaskStatus; label: string; needsConfirm: boolean } | null {
+  const options = resolveStatuses(statuses);
+  const index = options.findIndex((s) => s.key === status);
+  if (index < 0 || options.length < 2) return null;
+  if (index < options.length - 1) {
+    const next = options[index + 1];
+    return { target: next.key, label: next.key === 'DONE' ? '完成' : '开始', needsConfirm: false };
+  }
+  return { target: options[0].key, label: '重开', needsConfirm: true };
+}
+
+/** 顺向流转直接通过；回退/重开才弹窗二次确认，取消则不变更 */
+export function confirmStatusChange(from: TaskStatus, to: TaskStatus, title?: string, statuses?: StatusConfig[]): boolean {
+  if (!needsStatusConfirm(from, to, statuses)) return from !== to;
   const subject = title ? `「${title}」` : '该任务';
   return window.confirm(`确定将${subject}的状态从「${statusLabel(from, statuses)}」改为「${statusLabel(to, statuses)}」？`);
+}
+
+function StatusConfirmPanel({ from, to, title, statuses, onConfirm, onCancel }: {
+  from: TaskStatus; to: TaskStatus; title?: string; statuses?: StatusConfig[];
+  onConfirm: () => void; onCancel: () => void;
+}) {
+  const subject = title ? `「${title}」` : '该任务';
+  return (
+    <div className="status-confirm" onClick={(e) => e.stopPropagation()}>
+      <div className="status-confirm-text">
+        确定将{subject}从「{statusLabel(from, statuses)}」改为「{statusLabel(to, statuses)}」？
+      </div>
+      <div className="actions">
+        <button type="button" onClick={onCancel}>取消</button>
+        <button type="button" className="primary" onClick={onConfirm}>确认切换</button>
+      </div>
+    </div>
+  );
 }
 
 export function StatusSwitcher({ status, statuses, title, compact = false, disabled = false, className = '', onChange }: {
@@ -36,7 +81,9 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
 }) {
   const [open, setOpen] = useState(false);
   const [above, setAbove] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<TaskStatus | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const close = () => { setOpen(false); setConfirmTarget(null); };
   useLayoutEffect(() => {
     if (!open || !wrapRef.current) return;
     const rect = wrapRef.current.getBoundingClientRect();
@@ -44,19 +91,28 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) close(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open]);
-  const options = statuses?.length ? statuses : DEFAULT_STATUS_OPTIONS;
+  useEffect(() => {
+    if (!confirmTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') { e.preventDefault(); setOpen(false); setConfirmTarget(null); onChange(confirmTarget); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [confirmTarget, onChange]);
+  const options = resolveStatuses(statuses);
   const current = options.find((s) => s.key === status);
   const pick = (next: StatusConfig) => {
-    setOpen(false);
     const target = next.key as TaskStatus;
-    if (target === status) return;
-    if (confirmStatusChange(status, target, title, options)) onChange(target);
+    if (target === status) { close(); return; }
+    if (needsStatusConfirm(status, target, options)) { setConfirmTarget(target); return; }
+    close();
+    onChange(target);
   };
   return (
     <div className={`popover-wrap status-switcher${compact ? ' compact' : ''}${className ? ` ${className}` : ''}`} ref={wrapRef}>
@@ -65,20 +121,76 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
         title={compact ? `切换状态（当前：${statusLabel(status, options)}）` : '点击切换状态'}
         aria-label={compact ? `切换状态，当前为${statusLabel(status, options)}` : undefined}
         aria-haspopup="listbox" aria-expanded={open}
-        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}>
+        onClick={(e) => { e.stopPropagation(); if (open) close(); else setOpen(true); }}>
         <StatusDot status={status} color={current?.color} />
         {!compact && <>{statusLabel(status, options)} <span>▾</span></>}
       </button>
       {open && (
         <div className={`popover status-popover${above ? ' above' : ''}`} role="listbox" onClick={(e) => e.stopPropagation()}>
-          <div className="status-popover-title">切换状态</div>
-          {options.map((s) => (
-            <div key={s.key} className="item" role="option" aria-selected={s.key === status}
-              onClick={() => pick(s)}>
-              <StatusDot status={s.key as TaskStatus} color={s.color} />{s.label}
-              {s.key === status && <span className="check">✓</span>}
-            </div>
-          ))}
+          {confirmTarget ? (
+            <StatusConfirmPanel from={status} to={confirmTarget} title={title} statuses={options}
+              onConfirm={() => { const target = confirmTarget; close(); onChange(target); }}
+              onCancel={() => setConfirmTarget(null)} />
+          ) : (
+            <>
+              <div className="status-popover-title">切换状态</div>
+              {options.map((s) => (
+                <div key={s.key} className="item" role="option" aria-selected={s.key === status}
+                  onClick={() => pick(s)}>
+                  <StatusDot status={s.key as TaskStatus} color={s.color} />{s.label}
+                  {s.key === status && <span className="check">✓</span>}
+                  {needsStatusConfirm(status, s.key as TaskStatus, options) && <span className="tag">需确认</span>}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 一键推进到下一状态（开始 / 完成）；回退重开时弹出就近确认 */
+export function StatusQuickButton({ status, statuses, title, disabled = false, onChange }: {
+  status: TaskStatus;
+  statuses?: StatusConfig[];
+  title?: string;
+  disabled?: boolean;
+  onChange: (next: TaskStatus) => void;
+}) {
+  const options = resolveStatuses(statuses);
+  const action = nextStatusAction(status, options);
+  const [confirming, setConfirming] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!confirming) return;
+    const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) setConfirming(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setConfirming(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [confirming]);
+  useEffect(() => {
+    if (!confirming || !action) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') { e.preventDefault(); setConfirming(false); onChange(action.target); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [confirming, action, onChange]);
+  if (!action) return null;
+  return (
+    <div className="popover-wrap status-quick" ref={wrapRef} onClick={(e) => e.stopPropagation()}>
+      <button type="button" className="status-quick-btn" disabled={disabled}
+        title={action.needsConfirm ? `重开「${title ?? ''}」，需二次确认` : `推进到「${statusLabel(action.target, options)}」`}
+        onClick={() => { if (action.needsConfirm) setConfirming((v) => !v); else onChange(action.target); }}>
+        {action.label}
+      </button>
+      {confirming && (
+        <div className="popover status-popover" role="dialog">
+          <StatusConfirmPanel from={status} to={action.target} title={title} statuses={options}
+            onConfirm={() => { setConfirming(false); onChange(action.target); }}
+            onCancel={() => setConfirming(false)} />
         </div>
       )}
     </div>

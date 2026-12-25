@@ -20,7 +20,7 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { ProjectDialog } from './components/ProjectDialog';
-import { StatusSwitcher, STATUS_LABEL, confirmStatusChange, statusLabel } from './components/StatusSwitcher';
+import { StatusSwitcher, StatusQuickButton, STATUS_LABEL, confirmStatusChange, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
 
 type NavKey = 'home' | 'tasks' | 'calendar' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
@@ -551,7 +551,11 @@ export default function App() {
   const applyBatch = async (patch: { status?: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; archive?: boolean }) => {
     const ids = [...selectedRows];
     if (!ids.length) return;
-    if (patch.status && !window.confirm(`确定将选中的 ${ids.length} 条任务状态统一改为「${statusLabel(patch.status as TaskStatus, config?.task.statuses)}」？`)) return;
+    if (patch.status) {
+      const statuses = config?.task.statuses;
+      const backward = tasks.filter((t) => selectedRows.has(t.id) && needsStatusConfirm(t.status, patch.status as TaskStatus, statuses)).length;
+      if (backward > 0 && !window.confirm(`选中的 ${ids.length} 条任务中有 ${backward} 条将回退/重开状态，确定统一改为「${statusLabel(patch.status as TaskStatus, statuses)}」？`)) return;
+    }
     try {
       await api.post('/tasks/batch', { ids, patch });
       setSelectedRows(new Set());
@@ -924,8 +928,12 @@ export default function App() {
                 </div>
                 <div className="prop-row">
                   <span className="prop-label">状态</span>
-                  <StatusSwitcher status={selected.status} statuses={statusOptions} title={selected.title}
-                    onChange={(next) => void patchTask({ status: next })} />
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <StatusSwitcher status={selected.status} statuses={statusOptions} title={selected.title}
+                      onChange={(next) => void patchTask({ status: next })} />
+                    <StatusQuickButton status={selected.status} statuses={statusOptions} title={selected.title}
+                      onChange={(next) => void patchTask({ status: next })} />
+                  </span>
                 </div>
                 <div className="prop-row">
                   <span className="prop-label">分组</span>
@@ -1163,6 +1171,8 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
       <div className="task-name">
         <input type="checkbox" checked={checked} onClick={(e) => e.stopPropagation()} onChange={(e) => onCheck(e.target.checked)} />
         <StatusSwitcher compact status={task.status} statuses={statuses} title={task.title}
+          onChange={onToggleStatus} />
+        <StatusQuickButton status={task.status} statuses={statuses} title={task.title}
           onChange={onToggleStatus} />
         <span>{task.title}</span>
         {noteCount > 0 && <button type="button" className="note-count-badge" title={`${noteCount} 篇相关笔记`}

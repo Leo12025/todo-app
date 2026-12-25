@@ -18,7 +18,7 @@ import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '.
 import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
 import { db } from '../server/db.ts';
-import { confirmStatusChange, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
+import { confirmStatusChange, needsStatusConfirm, nextStatusAction, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
 
 test('业务时区自然日与去重起点一致', () => {
   const today = businessToday();
@@ -558,10 +558,25 @@ test('企微互动卡片按钮签名与点选完成回调', async () => {
   db.prepare('DELETE FROM users WHERE id=?').run('u-card');
 });
 
-test('三态切换与二次确认', () => {
+test('三态顺向免确认、回退/重开需二次确认', () => {
   assert.deepEqual(DEFAULT_STATUS_OPTIONS.map((s) => [s.key, s.label]), [
     ['TODO', '待开始'], ['IN_PROGRESS', '进行中'], ['DONE', '已完成'],
   ]);
+  assert.equal(needsStatusConfirm('TODO', 'TODO'), false);
+  assert.equal(needsStatusConfirm('TODO', 'IN_PROGRESS'), false);
+  assert.equal(needsStatusConfirm('IN_PROGRESS', 'DONE'), false);
+  assert.equal(needsStatusConfirm('TODO', 'DONE'), false);
+  assert.equal(needsStatusConfirm('DONE', 'TODO'), true);
+  assert.equal(needsStatusConfirm('DONE', 'IN_PROGRESS'), true);
+  assert.equal(needsStatusConfirm('IN_PROGRESS', 'TODO'), true);
+  const custom = DEFAULT_STATUS_OPTIONS.map((s) => s.key === 'DONE' ? { ...s, label: '已验收' } : s);
+  assert.equal(statusLabel('DONE', custom), '已验收');
+  assert.equal(needsStatusConfirm('IN_PROGRESS', 'DONE', custom), false);
+  assert.equal(needsStatusConfirm('DONE', 'TODO', custom), true);
+  assert.deepEqual(nextStatusAction('TODO'), { target: 'IN_PROGRESS', label: '开始', needsConfirm: false });
+  assert.deepEqual(nextStatusAction('IN_PROGRESS'), { target: 'DONE', label: '完成', needsConfirm: false });
+  assert.deepEqual(nextStatusAction('DONE'), { target: 'TODO', label: '重开', needsConfirm: true });
+
   const asked: string[] = [];
   let answer = true;
   (globalThis as unknown as { window: { confirm: (msg: string) => boolean } }).window = {
@@ -569,20 +584,19 @@ test('三态切换与二次确认', () => {
   };
   try {
     assert.equal(confirmStatusChange('TODO', 'TODO', '需求评审'), false);
-    assert.equal(asked.length, 0);
     assert.equal(confirmStatusChange('TODO', 'IN_PROGRESS', '需求评审'), true);
-    assert.match(asked[0], /需求评审/);
-    assert.match(asked[0], /待开始/);
-    assert.match(asked[0], /进行中/);
+    assert.equal(confirmStatusChange('IN_PROGRESS', 'DONE', '需求评审'), true);
+    assert.equal(confirmStatusChange('TODO', 'DONE', '需求评审'), true);
+    assert.equal(asked.length, 0);
     answer = false;
-    assert.equal(confirmStatusChange('IN_PROGRESS', 'DONE', '需求评审'), false);
-    const custom = DEFAULT_STATUS_OPTIONS.map((s) => s.key === 'DONE' ? { ...s, label: '已验收' } : s);
-    assert.equal(statusLabel('DONE', custom), '已验收');
-    assert.equal(confirmStatusChange('IN_PROGRESS', 'DONE', '需求评审', custom), false);
-    assert.match(asked[2], /已验收/);
     assert.equal(confirmStatusChange('DONE', 'TODO', '需求评审'), false);
-    assert.match(asked[3], /已完成/);
-    assert.match(asked[3], /待开始/);
+    assert.match(asked[0], /需求评审/);
+    assert.match(asked[0], /已完成/);
+    assert.match(asked[0], /待开始/);
+    assert.equal(confirmStatusChange('IN_PROGRESS', 'DONE', '需求评审', custom), true);
+    assert.equal(asked.length, 1);
+    assert.equal(confirmStatusChange('DONE', 'TODO', '需求评审', custom), false);
+    assert.match(asked[1], /已验收/);
   } finally {
     delete (globalThis as unknown as { window?: unknown }).window;
   }
