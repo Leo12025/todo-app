@@ -105,9 +105,9 @@ button { cursor: pointer; }
 .task-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot-btn { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; padding: 2px; border-radius: 50%; cursor: pointer; flex: 0 0 auto; }
 .status-dot-btn:hover { background: var(--primary-soft); box-shadow: 0 0 0 2px var(--primary-soft); }
-.status-dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--gray); flex: 0 0 auto; }
-.status-dot.half { border-color: var(--yellow); background: linear-gradient(90deg, var(--yellow) 50%, transparent 50%); }
-.status-dot.check { border-color: var(--green); background: var(--green); position: relative; }
+.status-dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--status-color, var(--gray)); flex: 0 0 auto; }
+.status-dot.half { background: linear-gradient(90deg, var(--status-color, var(--yellow)) 50%, transparent 50%); }
+.status-dot.check { background: var(--status-color, var(--green)); position: relative; }
 .status-dot.check::after { content: '✓'; position: absolute; color: #fff; font-size: 11px; left: 2px; top: -3px; }
 .cell-user { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .cell-date { color: var(--muted); font-size: 13px; }
@@ -511,8 +511,6 @@ button { cursor: pointer; }
 .dep-inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .dep-chip { background: #FEF3C7; color: #92400E; border-radius: 5px; padding: 2px 8px; font-size: 12px; }
 .dep-chip.done { background: #DCFCE7; color: #166534; }
-.link-btn { background: none; border: 0; color: var(--primary); font-size: 12px; padding: 0 4px; }
-.link-btn:hover { text-decoration: underline; }
 .muted { color: var(--muted); }
 .hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .dep-selected { background: var(--primary-soft); border-radius: 6px; padding: 8px 10px; margin: 10px 0; font-size: 13px; }
@@ -1103,17 +1101,25 @@ button.danger:hover { background: #FEE2E2; }
 .note-count-badge { border: 1px solid var(--primary); background: var(--primary-soft); color: var(--primary); border-radius: 999px; padding: 1px 6px; font-size: 10px; cursor: pointer; flex: 0 0 auto; }
 .detail-note-btn { margin-left: 8px; flex: 0 0 auto; }
 
-.my-task-list { display: flex; flex-direction: column; }
-.my-task-row { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-size: 13px; }
-.my-task-row:hover { background: var(--bg); }
-.my-task-row.done { opacity: .68; }
-.my-task-row.done strong { text-decoration: line-through; }
-.my-task-main { flex: 1; min-width: 0; cursor: pointer; }
-.my-task-main strong { font-weight: 500; }
-.my-task-main small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
-.my-task-row time { color: var(--muted); font-size: 12px; white-space: nowrap; }
-.my-task-row time.overdue { color: #DC2626; }
-.status-dot-btn { border: none; background: none; padding: 4px; cursor: pointer; flex: 0 0 auto; }
+/* ===== 通用任务行（我的任务 / 个人空间共用） ===== */
+.field-input { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font: inherit; font-size: 13px; background: #fff; }
+.task-list { display: flex; flex-direction: column; }
+.task-list-row { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-size: 13px; }
+.task-list-row:last-child { border-bottom: 0; }
+.task-list-row:hover { background: var(--bg); }
+.task-list-row.done .task-list-main strong { text-decoration: line-through; color: var(--muted); }
+.task-list-main { flex: 1; min-width: 0; }
+.task-list-main.clickable-row { cursor: pointer; }
+.task-list-main strong { font-weight: 500; overflow-wrap: anywhere; }
+.task-list-main small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
+.task-list-row time { flex: 0 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.task-list-row time.overdue { color: #DC2626; }
+@media (max-width: 600px) {
+  .task-list-row { flex-wrap: wrap; gap: 6px 10px; padding: 12px 4px; }
+  .task-list-main { flex: 1 1 calc(100% - 110px); }
+  .task-list-row time { margin-left: auto; }
+  .task-list-row .admin-actions { flex: 1 0 100%; justify-content: flex-end; }
+}
 
 @media print {
   @page { size: A4 portrait; margin: 0; }
@@ -1183,36 +1189,13 @@ button.danger:hover { background: #FEE2E2; }
 }
 
 /* ===== 个人空间（独立于正式项目与编号体系） ===== */
-@media (min-width: 601px) and (max-width: 1024px) {
-  .personal-row .admin-actions { width: auto; }
-  .personal-row .admin-actions button { flex: none; }
-}
-.personal-hint { font-size: 12px; color: var(--muted); }
 .personal-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.personal-form input { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font: inherit; font-size: 13px; }
 .personal-form input:nth-child(-n+2) { flex: 1 1 180px; }
 .personal-form input[type="date"] { flex: 0 0 auto; }
 .personal-summary { margin: 14px 0 8px; font-size: 12px; color: var(--muted); }
-.personal-list { display: flex; flex-direction: column; gap: 6px; }
-.personal-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
-.personal-row.done .personal-main strong { text-decoration: line-through; color: var(--muted); }
-.personal-status-switcher { flex: 0 0 auto; }
-.personal-status-switcher .status-switcher-btn { background: #fff; }
-.personal-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.personal-main strong { font-size: 13px; font-weight: 500; }
-.personal-main small { font-size: 12px; color: var(--muted); }
-.personal-due { flex: 0 0 auto; font-size: 12px; color: var(--muted); }
-.personal-edit { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.personal-edit input { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 13px; }
+.personal-edit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 4px; border-bottom: 1px solid #F1F5F9; }
+.personal-edit:last-child { border-bottom: 0; }
 .personal-edit input:first-child { flex: 1 1 180px; }
-@media (max-width: 600px) {
-  .personal-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto auto; gap: 6px 10px; align-items: center; padding: 12px 14px; }
-  .personal-status-switcher { grid-column: 1; grid-row: 1; }
-  .personal-main { grid-column: 2 / 4; grid-row: 1; flex: none; }
-  .personal-due { grid-column: 2 / 4; grid-row: 2; margin-left: 0; }
-  .personal-row .admin-actions { grid-column: 1 / 4; grid-row: 3; width: auto; justify-content: flex-end; }
-  .personal-row .admin-actions button { flex: none; padding: 4px 10px; font-size: 12px; }
-}
 
 /* 键盘焦点与长文本保护 */
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

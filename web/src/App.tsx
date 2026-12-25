@@ -707,7 +707,7 @@ export default function App() {
         onOpenNote={(id) => { setNoteFocusId(id); navigate('notes'); }}
         onOpenMyTasks={openMyTasks}
       />}
-      {nav === 'myTasks' && <MyTasksPage filter={myTaskFilter} onFilterChange={setMyTaskFilter}
+      {nav === 'myTasks' && <MyTasksPage filter={myTaskFilter} statuses={config?.task.statuses} onFilterChange={setMyTaskFilter}
         dueSoonDays={homeDueSoonDays}
         onOpenTask={(id, source) => {
           if (source === 'personal') { setPersonalFocusId(id); navigate('personal'); }
@@ -721,7 +721,7 @@ export default function App() {
         onBack={() => navigate('home')}
         onChange={() => { reloadBase().catch(() => {}); track('collection_changed'); }}
       />}
-      {nav === 'personal' && <PersonalPage focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
+      {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
       {nav === 'notes' && <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
         initialNoteId={noteFocusId} onFocusHandled={() => setNoteFocusId('')} />}
       {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}

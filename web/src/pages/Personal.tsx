@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
-import type { TaskStatus } from '@shared/types';
+import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
 import { DatePhraseChips, useBusinessToday } from '../components/Views';
-import { StatusSwitcher } from '../components/StatusSwitcher';
+import { TaskListRow } from '../components/TaskListRow';
 
-type PersonalStatus = TaskStatus;
 type PersonalTask = {
-  id: string; title: string; description: string | null; status: PersonalStatus;
+  id: string; title: string; description: string | null; status: TaskStatus;
   dueDate: string | null; createdAt: string; updatedAt: string; completedAt: string | null;
 };
 
-export function PersonalPage({ focusId = '', onFocusHandled }: { focusId?: string; onFocusHandled?: () => void }) {
+export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
+  statuses?: StatusConfig[]; focusId?: string; onFocusHandled?: () => void;
+}) {
   const [tasks, setTasks] = useState<PersonalTask[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -81,14 +82,14 @@ export function PersonalPage({ focusId = '', onFocusHandled }: { focusId?: strin
       <div className="page-card">
         <div className="page-card-head">
           <h2>个人空间</h2>
-          <span className="personal-hint">仅自己可见 · 不占用项目编号，不进入项目统计与合集</span>
+          <span className="home-head-hint">仅自己可见 · 不占用项目编号，不进入项目统计与合集</span>
         </div>
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
           <form className="personal-form" onSubmit={create}>
-            <input value={title} onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} placeholder="记下一件自己的事…" />
-            <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="备注（选填）" />
-            <input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} title="截止日期" />
+            <input className="field-input" value={title} onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} placeholder="记下一件自己的事…" />
+            <input className="field-input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="备注（选填）" />
+            <input className="field-input" type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} title="截止日期" />
             <button className="primary small" disabled={busy}>添加</button>
           </form>
           <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
@@ -99,35 +100,26 @@ export function PersonalPage({ focusId = '', onFocusHandled }: { focusId?: strin
             }} />
           <div className="personal-summary">未完成 {open} · 已完成 {done}</div>
           {tasks.length === 0 ? <div className="empty">暂无个人任务，从上面添加一条吧。</div> : (
-            <div className="personal-list">
-              {tasks.map((t) => (
-                <div key={t.id} className={`personal-row${t.status === 'DONE' ? ' done' : ''}`}>
-                  {editing?.id === t.id ? (
-                    <div className="personal-edit">
-                      <input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="任务标题" />
-                      <input value={editing.description ?? ''} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="备注" />
-                      <input type="date" value={editing.dueDate ?? ''} onChange={(e) => setEditing({ ...editing, dueDate: e.target.value })} />
-                      <div className="config-actions">
-                        <button className="primary small" disabled={busy} onClick={saveEdit}>保存</button>
-                        <button onClick={() => setEditing(null)}>取消</button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <StatusSwitcher status={t.status} title={t.title} className="personal-status-switcher"
-                        onChange={(next) => void update(t.id, { status: next })} />
-                      <div className="personal-main">
-                        <strong>{t.title}</strong>
-                        {t.description && <small>{t.description}</small>}
-                      </div>
-                      <span className="personal-due">{t.dueDate || '无截止日期'}</span>
-                      <div className="admin-actions">
-                        <button onClick={() => setEditing(t)}>编辑</button>
-                        <button className="danger" onClick={() => remove(t)}>删除</button>
-                      </div>
-                    </>
-                  )}
+            <div className="task-list">
+              {tasks.map((t) => editing?.id === t.id ? (
+                <div key={t.id} className="personal-edit">
+                  <input className="field-input" value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="任务标题" />
+                  <input className="field-input" value={editing.description ?? ''} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="备注" />
+                  <input className="field-input" type="date" value={editing.dueDate ?? ''} onChange={(e) => setEditing({ ...editing, dueDate: e.target.value })} />
+                  <div className="config-actions">
+                    <button className="primary small" disabled={busy} onClick={saveEdit}>保存</button>
+                    <button onClick={() => setEditing(null)}>取消</button>
+                  </div>
                 </div>
+              ) : (
+                <TaskListRow key={t.id}
+                  status={t.status} statuses={statuses} title={t.title} subtitle={t.description ?? undefined}
+                  dueDate={t.dueDate} overdue={!!t.dueDate && !!today && t.dueDate < today && t.status !== 'DONE'}
+                  onChangeStatus={(next) => void update(t.id, { status: next })}
+                  actions={<div className="admin-actions">
+                    <button onClick={() => setEditing(t)}>编辑</button>
+                    <button className="danger" onClick={() => remove(t)}>删除</button>
+                  </div>} />
               ))}
             </div>
           )}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { TaskStatus } from '@shared/types';
+import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
-import { StatusSwitcher } from '../components/StatusSwitcher';
+import { TaskListRow } from '../components/TaskListRow';
 
 export type MyTaskFilter = 'open' | 'overdue' | 'dueSoon' | 'doneToday';
 export type MyTaskItem = {
@@ -13,8 +13,8 @@ const LABELS: Record<MyTaskFilter, string> = {
   open: '我的待办', overdue: '已逾期', dueSoon: '即将到期', doneToday: '今日完成',
 };
 
-export function MyTasksPage({ filter, onFilterChange, dueSoonDays = 3, onOpenTask }: {
-  filter: MyTaskFilter; onFilterChange: (f: MyTaskFilter) => void;
+export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3, onOpenTask }: {
+  filter: MyTaskFilter; statuses?: StatusConfig[]; onFilterChange: (f: MyTaskFilter) => void;
   dueSoonDays?: number;
   onOpenTask: (id: string, source: 'project' | 'personal') => void;
 }) {
@@ -59,22 +59,17 @@ export function MyTasksPage({ filter, onFilterChange, dueSoonDays = 3, onOpenTas
             ))}
           </div>
           {items.length === 0 ? <div className="empty">当前筛选下暂无任务</div> : (
-            <div className="my-task-list">
-              {items.map((t) => {
-                const overdue = !!t.dueDate && t.dueDate < today && t.status !== 'DONE';
-                return (
-                  <div key={`${t.source}:${t.id}`} className={`my-task-row${t.status === 'DONE' ? ' done' : ''}`}>
-                    <StatusSwitcher compact status={t.status} title={t.title} disabled={busy === t.id}
-                      onChange={(next) => void changeStatus(t, next)} />
-                    <div className="my-task-main" onClick={() => onOpenTask(t.id, t.source)}>
-                      <strong>{t.title}</strong>
-                      <small>{t.code} · {t.projectName} · {t.status === 'DONE' ? '已完成' : t.status === 'IN_PROGRESS' ? '进行中' : '待开始'}</small>
-                    </div>
-                    {t.source === 'project' && <span className="tag-chip mini">{t.projectName}</span>}
-                    <time className={overdue ? 'overdue' : ''}>{t.dueDate ?? '无截止日'}</time>
-                  </div>
-                );
-              })}
+            <div className="task-list">
+              {items.map((t) => (
+                <TaskListRow key={`${t.source}:${t.id}`}
+                  status={t.status} statuses={statuses} title={t.title}
+                  subtitle={`${t.code} · ${t.projectName}`}
+                  dueDate={t.dueDate} overdue={!!t.dueDate && t.dueDate < today && t.status !== 'DONE'}
+                  statusDisabled={busy === t.id}
+                  tag={t.source === 'project' ? t.projectName : undefined}
+                  onOpen={() => onOpenTask(t.id, t.source)}
+                  onChangeStatus={(next) => void changeStatus(t, next)} />
+              ))}
             </div>
           )}
         </div>

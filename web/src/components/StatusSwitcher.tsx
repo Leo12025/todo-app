@@ -11,7 +11,7 @@ export const DEFAULT_STATUS_OPTIONS: StatusConfig[] = [
 
 export function StatusDot({ status, color }: { status: TaskStatus; color?: string }) {
   return <span className={`status-dot ${status === 'IN_PROGRESS' ? 'half' : status === 'DONE' ? 'check' : ''}`}
-    style={color ? { borderColor: color } : undefined} />;
+    style={color ? { '--status-color': color } as React.CSSProperties : undefined} />;
 }
 
 export function statusLabel(status: TaskStatus, statuses?: StatusConfig[]) {
