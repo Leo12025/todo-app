@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
+import type { TaskStatus } from '@shared/types';
 import { api } from '../api';
 import { DatePhraseChips, useBusinessToday } from '../components/Views';
+import { StatusSwitcher } from '../components/StatusSwitcher';
 
-type PersonalStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
+type PersonalStatus = TaskStatus;
 type PersonalTask = {
   id: string; title: string; description: string | null; status: PersonalStatus;
   dueDate: string | null; createdAt: string; updatedAt: string; completedAt: string | null;
 };
-const LABEL: Record<PersonalStatus, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
-const DOT: Record<PersonalStatus, string> = { TODO: '', IN_PROGRESS: 'half', DONE: 'check' };
 
 export function PersonalPage({ focusId = '', onFocusHandled }: { focusId?: string; onFocusHandled?: () => void }) {
   const [tasks, setTasks] = useState<PersonalTask[]>([]);
@@ -114,16 +114,12 @@ export function PersonalPage({ focusId = '', onFocusHandled }: { focusId?: strin
                     </div>
                   ) : (
                     <>
-                      <button className="personal-check" title="切换完成状态" onClick={() => update(t.id, { status: t.status === 'DONE' ? 'TODO' : 'DONE' })}>
-                        <span className={`status-dot ${DOT[t.status]}`} />
-                      </button>
+                      <StatusSwitcher status={t.status} title={t.title} className="personal-status-switcher"
+                        onChange={(next) => void update(t.id, { status: next })} />
                       <div className="personal-main">
                         <strong>{t.title}</strong>
                         {t.description && <small>{t.description}</small>}
                       </div>
-                      <select className="personal-status" value={t.status} onChange={(e) => update(t.id, { status: e.target.value as PersonalStatus })}>
-                        {(Object.keys(LABEL) as PersonalStatus[]).map((k) => <option key={k} value={k}>{LABEL[k]}</option>)}
-                      </select>
                       <span className="personal-due">{t.dueDate || '无截止日期'}</span>
                       <div className="admin-actions">
                         <button onClick={() => setEditing(t)}>编辑</button>

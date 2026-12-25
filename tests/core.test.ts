@@ -18,6 +18,7 @@ import { sendPasswordResetCode, verifyPasswordResetCode, hashResetCode } from '.
 import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
 import { db } from '../server/db.ts';
+import { confirmStatusChange, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
 
 test('业务时区自然日与去重起点一致', () => {
   const today = businessToday();
@@ -555,4 +556,34 @@ test('企微互动卡片按钮签名与点选完成回调', async () => {
   db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-card-main', 't-card-dep');
   db.prepare('DELETE FROM projects WHERE id=?').run('p-card');
   db.prepare('DELETE FROM users WHERE id=?').run('u-card');
+});
+
+test('三态切换与二次确认', () => {
+  assert.deepEqual(DEFAULT_STATUS_OPTIONS.map((s) => [s.key, s.label]), [
+    ['TODO', '待开始'], ['IN_PROGRESS', '进行中'], ['DONE', '已完成'],
+  ]);
+  const asked: string[] = [];
+  let answer = true;
+  (globalThis as unknown as { window: { confirm: (msg: string) => boolean } }).window = {
+    confirm: (msg: string) => { asked.push(msg); return answer; },
+  };
+  try {
+    assert.equal(confirmStatusChange('TODO', 'TODO', '需求评审'), false);
+    assert.equal(asked.length, 0);
+    assert.equal(confirmStatusChange('TODO', 'IN_PROGRESS', '需求评审'), true);
+    assert.match(asked[0], /需求评审/);
+    assert.match(asked[0], /待开始/);
+    assert.match(asked[0], /进行中/);
+    answer = false;
+    assert.equal(confirmStatusChange('IN_PROGRESS', 'DONE', '需求评审'), false);
+    const custom = DEFAULT_STATUS_OPTIONS.map((s) => s.key === 'DONE' ? { ...s, label: '已验收' } : s);
+    assert.equal(statusLabel('DONE', custom), '已验收');
+    assert.equal(confirmStatusChange('IN_PROGRESS', 'DONE', '需求评审', custom), false);
+    assert.match(asked[2], /已验收/);
+    assert.equal(confirmStatusChange('DONE', 'TODO', '需求评审'), false);
+    assert.match(asked[3], /已完成/);
+    assert.match(asked[3], /待开始/);
+  } finally {
+    delete (globalThis as unknown as { window?: unknown }).window;
+  }
 });

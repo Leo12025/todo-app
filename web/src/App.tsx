@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollection, ProjectRecord, Tag, TagGroup, Task, TaskSet, TaskStatus, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSet, TaskStatus, User } from '@shared/types';
 import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
@@ -20,6 +20,7 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { ProjectDialog } from './components/ProjectDialog';
+import { StatusSwitcher, STATUS_LABEL, confirmStatusChange, statusLabel } from './components/StatusSwitcher';
 
 type NavKey = 'home' | 'tasks' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
@@ -32,10 +33,6 @@ function track(event: string, payload?: Record<string, unknown>) {
 
 function Avatar({ name, small }: { name?: string; small?: boolean }) {
   return <div className={`avatar${small ? ' sm' : ''}`}>{name?.slice(0, 1) ?? '?'}</div>;
-}
-
-function StatusDot({ status }: { status: TaskStatus }) {
-  return <span className={`status-dot ${status === 'IN_PROGRESS' ? 'half' : status === 'DONE' ? 'check' : ''}`} />;
 }
 
 function formatDate(date: string | null) {
@@ -92,7 +89,7 @@ function isDueWithin(date: string | null, status: TaskStatus, days: number) {
 }
 
 type QuickFilter = 'all' | 'todo' | 'overdue' | 'dueSoon';
-const NO_STATUS_OPTIONS: { key: string; label: string }[] = [];
+const NO_STATUS_OPTIONS: StatusConfig[] = [];
 
 function timeOf(iso: string) {
   return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -121,9 +118,8 @@ export default function App() {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [showDone, setShowDone] = useState(true);
   const [showTodo, setShowTodo] = useState(true);
-  const [picker, setPicker] = useState<'assignee' | 'status' | 'taskSet' | null>(null);
+  const [picker, setPicker] = useState<'assignee' | 'taskSet' | null>(null);
   const [draftAssignee, setDraftAssignee] = useState('');
-  const [draftStatus, setDraftStatus] = useState<TaskStatus>('TODO');
   const [draftTaskSet, setDraftTaskSet] = useState<string>('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
@@ -547,6 +543,7 @@ export default function App() {
   const applyBatch = async (patch: { status?: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; archive?: boolean }) => {
     const ids = [...selectedRows];
     if (!ids.length) return;
+    if (patch.status && !window.confirm(`确定将选中的 ${ids.length} 条任务状态统一改为「${statusLabel(patch.status as TaskStatus, config?.task.statuses)}」？`)) return;
     try {
       await api.post('/tasks/batch', { ids, patch });
       setSelectedRows(new Set());
@@ -556,6 +553,9 @@ export default function App() {
   };
 
   const moveStatus = async (id: string, status: TaskStatus) => {
+    const current = tasks.find((t) => t.id === id);
+    if (!current || current.status === status) return;
+    if (!confirmStatusChange(current.status, status, current.title, config?.task.statuses)) return;
     setTasks((ts) => ts.map((t) => t.id === id ? { ...t, status } : t));
     try {
       const updated = await api.patch<Task>(`/tasks/${id}`, { status });
@@ -892,24 +892,8 @@ export default function App() {
                 </div>
                 <div className="prop-row">
                   <span className="prop-label">状态</span>
-                  <div className="popover-wrap">
-                    <button className="clickable" onClick={() => { setDraftStatus(selected.status); setPicker(picker === 'status' ? null : 'status'); }}>
-                      <StatusDot status={selected.status} />{config?.task.statuses.find((s) => s.key === selected.status)?.label ?? selected.status} <span>▾</span>
-                    </button>
-                    {picker === 'status' && (
-                      <div className="popover">
-                        {config?.task.statuses.map((s) => (
-                          <div key={s.key} className="item" onClick={() => setDraftStatus(s.key)}>
-                            <StatusDot status={s.key} />{s.label}{s.key === draftStatus && <span className="check">✓</span>}
-                          </div>
-                        ))}
-                        <div className="actions">
-                          <button onClick={() => setPicker(null)}>取消</button>
-                          <button className="primary" onClick={() => patchTask({ status: draftStatus })}>确定</button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  <StatusSwitcher status={selected.status} statuses={statusOptions} title={selected.title}
+                    onChange={(next) => void patchTask({ status: next })} />
                 </div>
                 <div className="prop-row">
                   <span className="prop-label">分组</span>
@@ -1136,22 +1120,17 @@ function Group({ title, open, onToggle, children }: { title: string; open: boole
 }
 
 const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck, onToggleStatus, noteCount = 0 }: {
-  task: Task; selected: boolean; wide?: boolean; statuses: { key: string; label: string }[]; userName: string;
+  task: Task; selected: boolean; wide?: boolean; statuses: StatusConfig[]; userName: string;
   onSelect: () => void; checked: boolean; onCheck: (c: boolean) => void; onToggleStatus: (status: TaskStatus) => void;
   noteCount?: number;
 }) {
-  const nextStatus: TaskStatus = task.status === 'DONE' ? 'TODO' : 'DONE';
   return (
     <div className={`task-row${selected ? ' selected' : ''}`} onClick={onSelect}>
       {wide && <div className="cell-code">{task.code}</div>}
       <div className="task-name">
         <input type="checkbox" checked={checked} onClick={(e) => e.stopPropagation()} onChange={(e) => onCheck(e.target.checked)} />
-        <button type="button" className="status-dot-btn"
-          title={task.status === 'DONE' ? '标记为未开始' : '标记为已完成'}
-          aria-label={task.status === 'DONE' ? '标记为未开始' : '标记为已完成'}
-          onClick={(e) => { e.stopPropagation(); onToggleStatus(nextStatus); }}>
-          <StatusDot status={task.status} />
-        </button>
+        <StatusSwitcher compact status={task.status} statuses={statuses} title={task.title}
+          onChange={onToggleStatus} />
         <span>{task.title}</span>
         {noteCount > 0 && <button type="button" className="note-count-badge" title={`${noteCount} 篇相关笔记`}
           onClick={(e) => { e.stopPropagation(); onSelect(); }}>笔记 {noteCount}</button>}
@@ -1168,7 +1147,6 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
   );
 });
 
-const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
 const PRIORITY_LABEL: Record<string, string> = { HIGH: '高', MEDIUM: '中', LOW: '低', URGENT: '紧急' };
 
 function describeActivity(type: string, payload: Record<string, unknown>, users: User[] = []) {

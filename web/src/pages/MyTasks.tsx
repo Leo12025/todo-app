@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TaskStatus } from '@shared/types';
 import { api } from '../api';
+import { StatusSwitcher } from '../components/StatusSwitcher';
 
 export type MyTaskFilter = 'open' | 'overdue' | 'dueSoon' | 'doneToday';
 export type MyTaskItem = {
@@ -31,8 +32,7 @@ export function MyTasksPage({ filter, onFilterChange, dueSoonDays = 3, onOpenTas
   };
   useEffect(() => { void load().catch((e) => setError(e instanceof Error ? e.message : '加载失败')); }, [filter, dueSoonDays]);
 
-  const toggle = async (item: MyTaskItem) => {
-    const status: TaskStatus = item.status === 'DONE' ? 'TODO' : 'DONE';
+  const changeStatus = async (item: MyTaskItem, status: TaskStatus) => {
     setBusy(item.id); setError('');
     try {
       if (item.source === 'personal') await api.patch(`/personal/tasks/${item.id}`, { status });
@@ -64,10 +64,8 @@ export function MyTasksPage({ filter, onFilterChange, dueSoonDays = 3, onOpenTas
                 const overdue = !!t.dueDate && t.dueDate < today && t.status !== 'DONE';
                 return (
                   <div key={`${t.source}:${t.id}`} className={`my-task-row${t.status === 'DONE' ? ' done' : ''}`}>
-                    <button className={`status-dot-btn`} disabled={busy === t.id} title={t.status === 'DONE' ? '标记为未完成' : '标记完成'}
-                      onClick={() => void toggle(t)}>
-                      <span className={`state-mark ${t.status}`} />
-                    </button>
+                    <StatusSwitcher compact status={t.status} title={t.title} disabled={busy === t.id}
+                      onChange={(next) => void changeStatus(t, next)} />
                     <div className="my-task-main" onClick={() => onOpenTask(t.id, t.source)}>
                       <strong>{t.title}</strong>
                       <small>{t.code} · {t.projectName} · {t.status === 'DONE' ? '已完成' : t.status === 'IN_PROGRESS' ? '进行中' : '待开始'}</small>
