@@ -551,7 +551,7 @@ button.danger:hover { background: #FEE2E2; }
 .member-chip { background: #F1F5F9; color: var(--muted); border-radius: 12px; padding: 3px 9px; font-size: 12px; white-space: nowrap; }
 .admin-actions { display: flex; gap: 6px; }
 .admin-actions button { border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 5px 12px; font-size: 13px; }
-.admin-form { padding: 8px 0 16px; }
+.admin-form { padding-top: 8px; padding-bottom: 16px; }
 .admin-form .field { display: flex; flex-direction: row; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #F1F5F9; font-size: 13px; color: var(--text); }
 .admin-form .field > span:first-child { width: 110px; flex: 0 0 110px; color: var(--muted); font-weight: 500; }
 .admin-form .field input:not([type=color]), .admin-form .field select, .admin-form .field textarea {
