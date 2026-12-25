@@ -34,6 +34,16 @@ export function HomePage({
   const [showLayout, setShowLayout] = useState(false);
   const [layoutError, setLayoutError] = useState('');
   useEffect(() => { api.get<HomeData>('/home').then(setData).catch(() => setData(null)); }, []);
+  const weekDays = useMemo(() => data ? Array.from({ length: 7 }, (_, i) => addCalendarDays(data.today, i)) : [], [data?.today]);
+  const scheduleByDate = useMemo(() => {
+    const map = new Map<string, HomeTask[]>();
+    for (const t of data?.schedule ?? []) {
+      if (!t.dueDate) continue;
+      const list = map.get(t.dueDate) ?? [];
+      list.push(t); map.set(t.dueDate, list);
+    }
+    return map;
+  }, [data?.schedule]);
 
   if (!data) return <div className="page home-page"><div className="empty">工作台加载中…</div></div>;
   const s = data.summary;
@@ -66,16 +76,6 @@ export function HomePage({
 
   const has = (m: string) => layout.modules.includes(m as never);
   const rank = (m: string) => layout.modules.indexOf(m as never);
-  const weekDays = useMemo(() => Array.from({ length: 7 }, (_, i) => addCalendarDays(data.today, i)), [data.today]);
-  const scheduleByDate = useMemo(() => {
-    const map = new Map<string, HomeTask[]>();
-    for (const t of data.schedule ?? []) {
-      if (!t.dueDate) continue;
-      const list = map.get(t.dueDate) ?? [];
-      list.push(t); map.set(t.dueDate, list);
-    }
-    return map;
-  }, [data.schedule]);
   const activeScheduleDay = (selectedScheduleDay && weekDays.includes(selectedScheduleDay)) ? selectedScheduleDay : data.today;
   const activeScheduleList = scheduleByDate.get(activeScheduleDay) ?? [];
 
