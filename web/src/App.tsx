@@ -18,6 +18,7 @@ import { Kanban, CalendarView, type CalendarTask,
 import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
+import { ProjectDialog } from './components/ProjectDialog';
 
 type NavKey = 'home' | 'tasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
@@ -168,6 +169,7 @@ export default function App() {
   const [recordProject, setRecordProject] = useState<Project | null>(null);
   const [recordList, setRecordList] = useState<ProjectRecord[]>([]);
   const [recordFocusVersion, setRecordFocusVersion] = useState(0);
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
   const [aiBusy, setAiBusy] = useState(false);
@@ -728,6 +730,7 @@ export default function App() {
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
             <span className="breadcrumb">{projects.find((p) => p.id === projectId)?.name}{selected ? ` / ${selected.code}` : ''}</span>
+            <button className="link-btn" onClick={() => setShowProjectSettings(true)}>项目设置</button>
           </div>
           <div className="list-head">
             <div className="list-title-row">
@@ -773,6 +776,7 @@ export default function App() {
                   <button onClick={() => { setShowArchive(true); setToolsOpen(false); }}>归档任务</button>
                   <button onClick={() => { navigate('stats'); setToolsOpen(false); }}>统计看板</button>
                   <button onClick={() => { setViewMode('notes'); setToolsOpen(false); }}>项目笔记</button>
+                  <button onClick={() => { setShowProjectSettings(true); setToolsOpen(false); }}>项目设置</button>
                   {isAdmin && <button onClick={() => {
                     const p = projects.find((x) => x.id === projectId);
                     setToolsOpen(false);
@@ -1081,6 +1085,12 @@ export default function App() {
           </div>
         </div>
       </div>}
+      {showProjectSettings && projects.find((p) => p.id === projectId) && <ProjectDialog
+        mode="settings" title="项目设置" submitLabel="保存项目信息"
+        project={projects.find((p) => p.id === projectId)!} projects={projects} users={users} meId={me.id}
+        canManageOwner={isAdmin || projects.find((p) => p.id === projectId)!.ownerId === me.id}
+        onClose={() => setShowProjectSettings(false)}
+        onSaved={() => { void reloadBase().catch(() => {}); setNotice('项目信息已更新'); }} />}
       {recordProject && <EventRecordDialog project={recordProject} existingRecords={recordList} focusVersion={recordFocusVersion}
         onOpenTask={(id) => { setRecordProject(null); void openTaskById(id); }}
         onClose={() => setRecordProject(null)}

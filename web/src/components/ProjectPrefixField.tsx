@@ -31,7 +31,7 @@ export function ProjectPrefixField({ name, value, onChange, disabled, excludeId,
           onChange={(e) => onChange(e.target.value.toUpperCase())} />
         {formatInvalid && <small className="inline-error">{PROJECT_PREFIX_ERROR}</small>}
         {taken && <small className="inline-error">编号前缀 {prefix} 已被其他项目使用，请更换</small>}
-        {disabled && <small>该项目已有任务，编号前缀不可修改（避免历史任务编号与新前缀不一致）</small>}
+        {disabled && <small>编号前缀创建后不可修改（保证历史任务编号与新前缀一致）</small>}
       </label>
       {!disabled && suggestions.length > 0 && (
         <div className="prefix-suggestions">

@@ -5,7 +5,7 @@ import { db, UPLOAD_DIR, DEFAULT_PASSWORD } from '../db.js';
 import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
 import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
-import { validateTaskFields, type TaskPatch } from '../validation.js';
+import { validateTaskFields, userExists, type TaskPatch } from '../validation.js';
 import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken, suggestProjectPrefixes } from '../projectPrefix.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
 import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
@@ -290,20 +290,18 @@ api.patch('/projects/:id', (req, res) => {
   };
   const sets: string[] = []; const values: unknown[] = [];
   if ('name' in patch) { sets.push('name=?'); values.push(patch.name?.trim() || row.name); }
-  if ('codePrefix' in patch) {
-    const prefixErr = validateProjectPrefix(patch.codePrefix);
-    if (prefixErr) return res.status(400).json(fail(prefixErr));
-    const prefix = normalizeProjectPrefix(patch.codePrefix);
-    if (prefix !== row.code_prefix.toUpperCase()) {
-      const taskCount = (db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id=?').get(req.params.id) as { n: number }).n;
-      if (taskCount > 0) return res.status(400).json(fail('该项目已有任务，不能修改编号前缀，以免历史任务编号与新前缀不一致'));
-      if (isPrefixTaken(prefix, req.params.id)) return res.status(400).json(fail('编号前缀已存在，请显式更换'));
-    }
-    sets.push('code_prefix=?'); values.push(prefix);
+  // 编号前缀一经创建不可修改，避免历史任务编号与新前缀不一致
+  if ('codePrefix' in patch && normalizeProjectPrefix(patch.codePrefix) !== row.code_prefix.toUpperCase()) {
+    return res.status(400).json(fail('项目编号前缀不可修改'));
   }
   if ('description' in patch) { sets.push('description=?'); values.push(patch.description || null); }
+  const canManage = req.authUser!.role === 'admin' || row.owner_id === req.authUser!.id;
+  if (!canManage && ('ownerId' in patch || 'memberIds' in patch || 'visibility' in patch)) {
+    return res.status(403).json(fail('仅管理员或项目负责人可修改负责人、成员与可见性', 403));
+  }
   // owner 变更或成员变更都重算成员列表，保证 owner 永远在成员内
   const newOwner = 'ownerId' in patch ? (patch.ownerId || row.owner_id) : row.owner_id;
+  if (newOwner !== row.owner_id && !userExists(newOwner)) return res.status(400).json(fail('负责人不存在'));
   const nextMembers = 'memberIds' in patch
     ? withOwner(patch.memberIds ?? [], newOwner)
     : withOwner(JSON.parse(row.member_ids as string) as string[], newOwner);
@@ -317,9 +315,6 @@ api.patch('/projects/:id', (req, res) => {
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
   try {
     db.transaction(() => {
-      if ('codePrefix' in patch && isPrefixTaken(normalizeProjectPrefix(patch.codePrefix), req.params.id)) {
-        throw new Error('编号前缀已存在，请显式更换');
-      }
       db.prepare(`UPDATE projects SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
       if ('memberIds' in patch || 'ownerId' in patch) {
         syncProjectMembersToUsers(JSON.parse(row.member_ids as string) as string[], nextMembers);
