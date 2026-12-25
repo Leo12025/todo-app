@@ -263,6 +263,7 @@ recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
     .get(req.params.taskId, req.params.id) as Record<string, unknown> | undefined;
   if (!origin) return res.status(404).json(fail('原任务不存在或不属于该项目', 404));
   const actorId = currentActor(req); const ts = now();
+  const targetAssignee = (origin.assignee_id as string | null) || actorId;
   const id = `t-${uid()}`;
   const created = db.transaction(() => {
     const { next_seq } = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq').get(project.id) as { next_seq: number };
@@ -272,14 +273,12 @@ recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       id, code, project.id, `遗留跟进：${String(origin.title)}`,
       `由结项记录单遗留问题「${String(origin.code)} ${String(origin.title)}」转出`,
-      'TODO', origin.assignee_id ?? null, origin.due_date ?? null, maxOrder + 1, actorId, ts, ts,
+      'TODO', targetAssignee, origin.due_date ?? null, maxOrder + 1, actorId, ts, ts,
     );
     db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)
       .run(uid(), id, project.id, actorId, 'TASK_CREATED', JSON.stringify({ code, title: `遗留跟进：${String(origin.title)}`, fromLeftover: String(origin.id) }), ts);
-    if (origin.assignee_id) {
-      db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
-        .run(uid(), origin.assignee_id as string, 'ASSIGNED', id, JSON.stringify({ title: `遗留跟进：${String(origin.title)}`, code }), ts);
-    }
+    db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
+      .run(uid(), targetAssignee, 'ASSIGNED', id, JSON.stringify({ title: `遗留跟进：${String(origin.title)}`, code }), ts);
     return db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Record<string, unknown>;
   })();
   res.json(ok({ id: created.id, code: created.code, title: created.title }, '已转为新任务'));

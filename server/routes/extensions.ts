@@ -152,7 +152,7 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
       const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=?').get(req.params.id) as { m: number | null }).m ?? 0;
       db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,status,assignee_id,due_date,sort_order,priority,priority_source,created_by,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        id, code, req.params.id, taskSetId || null, item.title, 'TODO', item.assigneeId ?? null, due, maxOrder + 1,
+        id, code, req.params.id, taskSetId || null, item.title, 'TODO', item.assigneeId ?? currentActor(req), due, maxOrder + 1,
         item.priority ?? null, 'manual', currentActor(req), ts, ts,
       );
       db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)')

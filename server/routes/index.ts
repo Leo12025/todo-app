@@ -533,6 +533,8 @@ api.post('/tasks', (req, res) => {
   if (depErr) return res.status(400).json(fail(depErr));
   const auto = applyAutoRules(input, config);
 
+  // 未显式指定负责人时默认指派给创建者；显式传 null / '' 仍可留空
+  const assigneeId = input.assigneeId === undefined ? currentActor(req) : (input.assigneeId || null);
   const create = db.transaction(() => {
     const { next_seq } = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq')
       .get(input.projectId) as { next_seq: number };
@@ -544,7 +546,7 @@ api.post('/tasks', (req, res) => {
       sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       id, code, input.projectId, taskSet.value, input.title.trim(), input.description ?? null,
-      'TODO', input.assigneeId ?? null, input.dueDate ?? null, maxOrder + 1,
+      'TODO', assigneeId, input.dueDate ?? null, maxOrder + 1,
       input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
       '[]', '[]', JSON.stringify(dependsOn), currentActor(req), ts, ts,
     );
@@ -552,7 +554,7 @@ api.post('/tasks', (req, res) => {
       try { setTaskTags(id, input.tagIds.map(String), currentActor(req)); } catch { /* 未知标签忽略 */ }
     }
     activity(id, input.projectId, currentActor(req), 'TASK_CREATED', { code, title: input.title });
-    if (input.assigneeId) inbox(input.assigneeId, 'ASSIGNED', id, { title: input.title, code });
+    if (assigneeId) inbox(assigneeId, 'ASSIGNED', id, { title: input.title, code });
     return code;
   });
   const code = create();

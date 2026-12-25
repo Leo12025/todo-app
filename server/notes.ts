@@ -196,7 +196,7 @@ export function noteToTask(user: AuthUser, noteId: string, extra: { projectId?: 
       const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=?').get(targetProjectId) as { m: number | null }).m ?? 0;
       db.prepare(`INSERT INTO tasks (id,code,project_id,title,description,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at)
         VALUES (?,?,?,?,?,'TODO',?,?,?,?,?,?)`).run(
-        id, code, targetProjectId, note.title, note.content, extra.assigneeId ?? null,
+        id, code, targetProjectId, note.title, note.content, extra.assigneeId ?? user.id,
         extra.dueDate ?? null, maxOrder + 1, user.id, ts, ts,
       );
       db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)

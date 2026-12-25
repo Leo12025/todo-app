@@ -379,10 +379,10 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
 export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
-  defaultProjectId, defaultTarget = 'project', initialDueDate, onCreatePersonal, onCreateProject, onClose }: {
+  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onClose }: {
   users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
   onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
-  defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string;
+  defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string; defaultAssigneeId?: string;
   onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
   onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
   onClose: () => void;
@@ -390,7 +390,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [assigneeId, setAssigneeId] = useState('');
+  const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? '');
   const today = useBusinessToday();
   const [dueDate, setDueDate] = useState(initialDueDate ?? '');
   const [dateTouched, setDateTouched] = useState(!!initialDueDate);

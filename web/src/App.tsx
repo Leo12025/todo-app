@@ -1053,7 +1053,7 @@ export default function App() {
       {showNewTask && <NewTaskDialog users={users} projects={projects} sets={taskSets}
         tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
         defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
-        initialDueDate={newTaskDueDate}
+        initialDueDate={newTaskDueDate} defaultAssigneeId={me.id}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
         onClose={() => { setNewTaskDueDate(undefined); setShowNewTask(false); }} />}
       {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
