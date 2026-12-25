@@ -19,6 +19,7 @@ const greeting = () => {
 
 export function HomePage({
   name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar, onOpenNote,
+  onOpenMyTasks,
 }: {
   name: string;
   onOpenTask: (id: string) => void;
@@ -28,6 +29,7 @@ export function HomePage({
   onOpenProject: (id: string) => void;
   onOpenCalendar?: (date?: string) => void;
   onOpenNote?: (id: string) => void;
+  onOpenMyTasks?: (filter: 'open' | 'overdue' | 'dueSoon' | 'doneToday') => void;
 }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [selectedScheduleDay, setSelectedScheduleDay] = useState('');
@@ -67,10 +69,10 @@ export function HomePage({
   };
 
   const metricDefs: Record<HomeMetric, { label: string; value: string; hint: string; cls: string; go: () => void }> = {
-    mine: { label: '我的待办', value: String(s.mine), hint: '跨项目未完成', cls: s.mine ? ' blue' : '', go: () => onNavigate('tasks') },
-    overdue: { label: '已逾期', value: String(s.overdue), hint: s.overdue ? '建议优先处理' : '没有逾期任务', cls: s.overdue ? ' red' : '', go: () => onNavigate('tasks') },
-    dueSoon: { label: `${layout.dueSoonDays} 天内到期`, value: String(s.dueSoon), hint: '临期提醒', cls: s.dueSoon ? ' yellow' : '', go: () => onNavigate('tasks') },
-    doneToday: { label: '今日完成', value: String(s.doneToday), hint: `我的完成率 ${s.completionRate}%`, cls: ' green', go: () => onNavigate('stats') },
+    mine: { label: '我的待办', value: String(s.mine), hint: '跨项目未完成', cls: s.mine ? ' blue' : '', go: () => onOpenMyTasks?.('open') },
+    overdue: { label: '已逾期', value: String(s.overdue), hint: s.overdue ? '建议优先处理' : '没有逾期任务', cls: s.overdue ? ' red' : '', go: () => onOpenMyTasks?.('overdue') },
+    dueSoon: { label: `${layout.dueSoonDays} 天内到期`, value: String(s.dueSoon), hint: '临期提醒', cls: s.dueSoon ? ' yellow' : '', go: () => onOpenMyTasks?.('dueSoon') },
+    doneToday: { label: '今日完成', value: String(s.doneToday), hint: `我的完成率 ${s.completionRate}%`, cls: ' green', go: () => onOpenMyTasks?.('doneToday') },
     unread: { label: '未读提醒', value: String(s.unread), hint: '收件箱', cls: '', go: () => onNavigate('inbox') },
     completionRate: { label: '完成率', value: `${s.completionRate}%`, hint: '我的任务完成率', cls: ' green', go: () => onNavigate('stats') },
   };
@@ -112,7 +114,7 @@ export function HomePage({
         <div className="page-card-head">
           <h2>需要关注</h2>
           <span className="home-head-hint">按紧急度排序 · 最多 {layout.attentionLimit} 条</span>
-          <button className="link-btn" onClick={() => onNavigate('tasks')}>查看全部 ›</button>
+          <button className="link-btn" onClick={() => onOpenMyTasks?.('open')}>查看全部 ›</button>
         </div>
         <div className="page-card-body">
           {data.attention.length === 0 ? <div className="empty">暂无待办任务</div> : data.attention.map((t) => {

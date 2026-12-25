@@ -1099,6 +1099,18 @@ button.danger:hover { background: #FEE2E2; }
 .note-count-badge { border: 1px solid var(--primary); background: var(--primary-soft); color: var(--primary); border-radius: 999px; padding: 1px 6px; font-size: 10px; cursor: pointer; flex: 0 0 auto; }
 .detail-note-btn { margin-left: 8px; flex: 0 0 auto; }
 
+.my-task-list { display: flex; flex-direction: column; }
+.my-task-row { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid #F1F5F9; font-size: 13px; }
+.my-task-row:hover { background: var(--bg); }
+.my-task-row.done { opacity: .68; }
+.my-task-row.done strong { text-decoration: line-through; }
+.my-task-main { flex: 1; min-width: 0; cursor: pointer; }
+.my-task-main strong { font-weight: 500; }
+.my-task-main small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
+.my-task-row time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.my-task-row time.overdue { color: #DC2626; }
+.status-dot-btn { border: none; background: none; padding: 4px; cursor: pointer; flex: 0 0 auto; }
+
 @media print {
   @page { size: A4 portrait; margin: 0; }
   body * { visibility: hidden !important; }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
 import { queryMyCalendar } from '../server/routes/home.ts';
+import { queryMyTasks } from '../server/routes/index.ts';
 import { foldActivities } from '../server/eventFold.ts';
 import { periodWindow, buildReport, saveReport, listReports } from '../server/reports.ts';
 import { createNote, updateNote, listNotes, getNote, pinNote, deleteNote, listRevisions, restoreRevision, noteToTask, createNoteFromWeCom, notesByTask } from '../server/notes.ts';
@@ -374,6 +375,41 @@ test('日/周/月报窗口、聚合与归档幂等', () => {
   assert.equal(saved.id, savedAgain.id); // 同周期 UPSERT
   assert.ok(listReports(100, 'day').some((r) => r.id === saved.id));
   db.prepare('DELETE FROM reports WHERE id=?').run(saved.id);
+});
+
+test('我的任务聚合：与工作台指标同口径且按可见性过滤', () => {
+  const ts = new Date().toISOString();
+  db.prepare('DELETE FROM personal_tasks WHERE user_id=?').run('u-mytask');
+  db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-mytask-open', 't-mytask-overdue');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-mytask');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-mytask');
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run('u-mytask', '我的任务用户', 'mytask', 'member', null, '[]', ts);
+  db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('p-mytask', '我的任务项目', 'MT', 1, 'u-mytask', '["u-mytask"]', 'private', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-mytask-open', 'MT-1', 'p-mytask', '未完成', 'TODO', 'u-mytask', '2026-12-28', 0, 'u-mytask', ts, ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-mytask-overdue', 'MT-2', 'p-mytask', '逾期', 'TODO', 'u-mytask', '2020-01-01', 1, 'u-mytask', ts, ts);
+  db.prepare(`INSERT INTO personal_tasks (id,user_id,title,status,due_date,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`)
+    .run('pt-mytask', 'u-mytask', '个人待办', 'TODO', '2026-12-26', 0, ts, ts);
+
+  const user = { id: 'u-mytask', name: '我的任务用户', role: 'member' as const };
+  const r = queryMyTasks(user, 'open', 3, new Date('2026-12-25T03:00:00.000Z'));
+  assert.equal(r.today, '2026-12-25');
+  assert.equal(r.inSoon, '2026-12-28');
+  assert.equal(r.counts.open, 3);
+  assert.equal(r.counts.overdue, 1);
+  assert.equal(r.counts.dueSoon, 2); // 12-26 个人 + 12-28 项目
+  assert.equal(r.items.length, 3);
+  assert.equal(r.items.filter((x) => x.source === 'personal').length, 1);
+  assert.equal(queryMyTasks(user, 'overdue', 3, new Date('2026-12-25T03:00:00.000Z')).items.length, 1);
+  assert.equal(queryMyTasks({ id: 'u-admin', name: '管理员', role: 'admin' }, 'open', 3, new Date('2026-12-25T03:00:00.000Z')).items.length, 0);
+
+  db.prepare('DELETE FROM personal_tasks WHERE id=?').run('pt-mytask');
+  db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run('t-mytask-open', 't-mytask-overdue');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-mytask');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-mytask');
 });
 
 test('笔记：个人隔离、项目可见性、版本恢复、任务关联与转任务', () => {

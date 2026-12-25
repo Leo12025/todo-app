@@ -2,7 +2,8 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, UPLOAD_DIR, DEFAULT_PASSWORD } from '../db.js';
-import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
+import { actor as currentActor, requireAdmin, asyncRoute, type AuthUser } from '../auth.js';
+import { businessToday } from '../env.js';
 import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
 import { validateTaskFields, userExists, type TaskPatch } from '../validation.js';
@@ -466,6 +467,68 @@ function parseTagIds(raw: unknown): string[] {
   if (Array.isArray(raw)) return raw.flatMap((v) => String(v).split(',')).map((s) => s.trim()).filter(Boolean);
   return String(raw ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 }
+
+type MyTaskFilter = 'open' | 'overdue' | 'dueSoon' | 'doneToday';
+export type MyTaskItem = {
+  id: string; code: string; title: string; status: TaskStatus; dueDate: string | null;
+  projectId: string; projectName: string; assigneeId: string | null;
+  source: 'project' | 'personal'; completedAt: string | null;
+};
+
+function myTaskCondition(filter: MyTaskFilter, alias: string, today: string, inSoon: string): { sql: string; params: string[] } {
+  switch (filter) {
+    case 'overdue': return { sql: `${alias}.status<>'DONE' AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date < ?`, params: [today] };
+    case 'dueSoon': return { sql: `${alias}.status<>'DONE' AND ${alias}.due_date >= ? AND ${alias}.due_date <= ?`, params: [today, inSoon] };
+    case 'doneToday': return { sql: `${alias}.status='DONE' AND substr(${alias}.completed_at,1,10) = ?`, params: [today] };
+    default: return { sql: `${alias}.status<>'DONE'`, params: [] };
+  }
+}
+
+/** 「我的任务」聚合：与首页指标卡同口径，跨可见项目 + 个人空间，按筛选返回列表与四项计数 */
+export function queryMyTasks(user: AuthUser, filter: MyTaskFilter, days = 3, at: Date = new Date()) {
+  const me = user.id;
+  const today = businessToday(at);
+  const inSoon = businessToday(new Date(at.getTime() + days * 86400000));
+  const vis = visibleTaskProjectWhere(user, 't');
+  const collect = (f: MyTaskFilter): MyTaskItem[] => {
+    const pc = myTaskCondition(f, 't', today, inSoon);
+    const rows = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name,
+        t.assignee_id, t.completed_at FROM tasks t JOIN projects p ON p.id=t.project_id
+      WHERE t.archived=0 AND t.assignee_id=? AND ${pc.sql} ${vis.sql}
+      ORDER BY ${f === 'doneToday' ? 't.completed_at DESC' : 't.due_date IS NULL, t.due_date, t.code'}`)
+      .all(me, ...pc.params, ...vis.params) as {
+        id: string; code: string; title: string; status: TaskStatus; due_date: string | null;
+        project_id: string; project_name: string; assignee_id: string | null; completed_at: string | null;
+      }[];
+    const sc = myTaskCondition(f, 'pt', today, inSoon);
+    const personal = db.prepare(`SELECT id, title, status, due_date, completed_at FROM personal_tasks pt
+      WHERE pt.user_id=? AND ${sc.sql} ORDER BY ${f === 'doneToday' ? 'pt.completed_at DESC' : 'pt.due_date IS NULL, pt.due_date, pt.created_at'}`)
+      .all(me, ...sc.params) as { id: string; title: string; status: TaskStatus; due_date: string | null; completed_at: string | null }[];
+    return [
+      ...rows.map((r) => ({
+        id: r.id, code: r.code, title: r.title, status: r.status, dueDate: r.due_date,
+        projectId: r.project_id, projectName: r.project_name, assigneeId: r.assignee_id,
+        source: 'project' as const, completedAt: r.completed_at,
+      })),
+      ...personal.map((r) => ({
+        id: r.id, code: '个人', title: r.title, status: r.status, dueDate: r.due_date,
+        projectId: '', projectName: '个人空间', assigneeId: me,
+        source: 'personal' as const, completedAt: r.completed_at,
+      })),
+    ];
+  };
+  const filters: MyTaskFilter[] = ['open', 'overdue', 'dueSoon', 'doneToday'];
+  const counts = Object.fromEntries(filters.map((f) => [f, collect(f).length])) as Record<MyTaskFilter, number>;
+  return { items: collect(filter), counts, today, inSoon };
+}
+
+api.get('/tasks/my', (req, res) => {
+  const q = req.query as { filter?: string; days?: string };
+  const filter = q.filter ?? 'open';
+  if (!['open', 'overdue', 'dueSoon', 'doneToday'].includes(filter)) return res.status(400).json(fail('筛选类型无效', 400));
+  const days = Math.min(30, Math.max(1, Number(q.days) || 3));
+  res.json(ok(queryMyTasks(req.authUser!, filter as MyTaskFilter, days)));
+});
 
 api.get('/projects/:id/tasks', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;

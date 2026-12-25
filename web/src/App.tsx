@@ -5,6 +5,7 @@ import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pag
 import { StatsPage, DependencyPicker } from './pages/Analytics';
 import { ReportsPage } from './pages/Reports';
 import { NotesPage } from './pages/Notes';
+import { MyTasksPage, type MyTaskFilter } from './pages/MyTasks';
 import { ProjectsPage, UsersPage } from './pages/Admin';
 import { PersonalPage } from './pages/Personal';
 import { LoginPage, BindPage, type MeUser } from './pages/Auth';
@@ -20,8 +21,8 @@ import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { ProjectDialog } from './components/ProjectDialog';
 
-type NavKey = 'home' | 'tasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
-const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
+type NavKey = 'home' | 'tasks' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
+const NAV_KEYS: NavKey[] = ['home', 'tasks', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
 // 轻量埋点：失败静默，不影响主流程
@@ -170,6 +171,8 @@ export default function App() {
   const [recordList, setRecordList] = useState<ProjectRecord[]>([]);
   const [recordFocusVersion, setRecordFocusVersion] = useState(0);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [myTaskFilter, setMyTaskFilter] = useState<MyTaskFilter>('open');
+  const [homeDueSoonDays, setHomeDueSoonDays] = useState(3);
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
   const [aiBusy, setAiBusy] = useState(false);
@@ -193,15 +196,17 @@ export default function App() {
   };
 
   const reloadBase = async () => {
-    const [p, col, u, c, tg, ts] = await Promise.all([
+    const [p, col, u, c, tg, ts, homeLayout] = await Promise.all([
       api.get<Project[]>('/projects'),
       api.get<ProjectCollection[]>('/collections'),
       api.get<User[]>('/users'),
       api.get<AppConfig>('/config'),
       api.get<TagGroup[]>('/tag-groups'),
       api.get<Tag[]>('/tags'),
+      api.get<{ layout: { dueSoonDays: number } }>('/home/layout').catch(() => ({ layout: { dueSoonDays: 3 } })),
     ]);
     setProjects(p); setCollections(col); setUsers(u); setConfig(c); setTagGroups(tg); setTags(ts);
+    setHomeDueSoonDays(homeLayout?.layout?.dueSoonDays ?? 3);
     return p;
   };
 
@@ -238,6 +243,10 @@ export default function App() {
     setNav(key);
     if (key === 'tasks') setTaskRouteId('');
     go(key === 'home' ? '/' : `/${key}`);
+  };
+
+  const openMyTasks = (filter: MyTaskFilter = 'open') => {
+    setMyTaskFilter(filter); navigate('myTasks');
   };
 
   // 日历深链：?view=calendar&date=YYYY-MM-DD 直接定位到项目任务页日历视图
@@ -663,6 +672,7 @@ export default function App() {
         <div className="brand"><div className="brand-mark"><BrandLogo size={20} /></div>{config?.brand.name ?? '序点'}</div>
         <nav className="nav">
           <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}>工作台</button>
+          <button className={nav === 'myTasks' ? 'active' : ''} onClick={() => navigate('myTasks')}>我的任务</button>
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
           <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}>个人空间</button>
           <button className={nav === 'notes' ? 'active' : ''} onClick={() => navigate('notes')}>笔记</button>
@@ -695,7 +705,14 @@ export default function App() {
         onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
         onOpenCalendar={openCalendarFromHome}
         onOpenNote={(id) => { setNoteFocusId(id); navigate('notes'); }}
+        onOpenMyTasks={openMyTasks}
       />}
+      {nav === 'myTasks' && <MyTasksPage filter={myTaskFilter} onFilterChange={setMyTaskFilter}
+        dueSoonDays={homeDueSoonDays}
+        onOpenTask={(id, source) => {
+          if (source === 'personal') { setPersonalFocusId(id); navigate('personal'); }
+          else void openTaskById(id);
+        }} />}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
         projects={projects} collections={collections} users={users} meId={me.id}
         isAdmin={isAdmin} tagGroups={tagGroups} tags={tags}
@@ -1034,6 +1051,7 @@ export default function App() {
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
           <button onClick={() => { navigate('reports'); setMobileMore(false); }}>报告中心</button>
           <button onClick={() => { navigate('notes'); setMobileMore(false); }}>笔记</button>
+          <button onClick={() => { navigate('myTasks'); setMobileMore(false); }}>我的任务</button>
           <button onClick={() => { navigate('activities'); setMobileMore(false); }}>操作记录</button>
           {isAdmin && <>
             <button onClick={() => { navigate('projects'); setMobileMore(false); }}>项目管理</button>

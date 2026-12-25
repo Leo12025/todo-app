@@ -12,12 +12,17 @@ type Stats = {
   trend: { day: string; created: number; completed: number }[];
 };
 
-export function StatsPage({ projects, projectId }: { projects: Project[]; projectId: string }) {
-  const [scope, setScope] = useState(projectId || '');
+export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
+  projects: Project[]; projectId: string; initialScope?: 'mine' | 'all' | 'project';
+}) {
+  const [scopeMode, setScopeMode] = useState<'mine' | 'all' | 'project'>(initialScope);
+  const [projectScope, setProjectScope] = useState(projectId);
   const [stats, setStats] = useState<Stats | null>(null);
   useEffect(() => {
-    api.get<Stats>(`/stats${scope ? `?projectId=${scope}` : ''}`).then(setStats).catch(() => setStats(null));
-  }, [scope]);
+    const qs = new URLSearchParams({ scope: scopeMode });
+    if (scopeMode === 'project' && projectScope) qs.set('projectId', projectScope);
+    api.get<Stats>(`/stats?${qs.toString()}`).then(setStats).catch(() => setStats(null));
+  }, [scopeMode, projectScope]);
 
   if (!stats) return <div className="page"><div className="empty">统计加载中…</div></div>;
 
@@ -31,10 +36,14 @@ export function StatsPage({ projects, projectId }: { projects: Project[]; projec
     <div className="page stats-page">
       <div className="stats-head">
         <h2>统计看板</h2>
-        <select className="mini-select" value={scope} onChange={(e) => setScope(e.target.value)}>
-          <option value="">全部项目</option>
+        <div className="segmented">
+          <button className={scopeMode === 'mine' ? 'on' : ''} onClick={() => setScopeMode('mine')}>我的</button>
+          <button className={scopeMode === 'all' ? 'on' : ''} onClick={() => setScopeMode('all')}>全部项目</button>
+          <button className={scopeMode === 'project' ? 'on' : ''} onClick={() => setScopeMode('project')}>当前项目</button>
+        </div>
+        {scopeMode === 'project' && <select className="mini-select" value={projectScope} onChange={(e) => setProjectScope(e.target.value)}>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
+        </select>}
       </div>
 
       <div className="stat-cards">
