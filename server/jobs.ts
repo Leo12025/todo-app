@@ -7,7 +7,8 @@ import { getConfig } from './config.js';
 import { BUSINESS_TZ, PUBLIC_BASE_URL, businessClock, businessDayStartIso, businessToday } from './env.js';
 import { sendWeComAppMessage } from './wecomApi.js';
 import { sendAutoTaskCard } from './wecomCard.js';
-import { buildWeComWebhookMessage } from './wecomMessages.js';
+import { pushWecom } from './wecomPush.js';
+import { generateAndPushReport } from './reports.js';
 import { syncWorkbenchAll } from './wecomWorkbench.js';
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backup');
@@ -42,49 +43,6 @@ function schedule(name: string, expression: string, fn: () => void | Promise<voi
     catch (e) { onCronError(name)(e); }
     finally { inFlight = false; }
   }, { ...OPTIONS, name });
-}
-
-async function pushWecom(text: string, ctx: { title?: string; url?: string } = {}) {
-  const config = getConfig();
-  if (!config.notification.wecomEnabled) return false;
-  let sent = false;
-
-  // 渠道一：企微应用消息（推送给所有已绑定企微的成员）
-  const n = config.notification;
-  if (n.wecomCorpId && n.wecomAgentId && n.wecomSecret && n.wecomSecret !== '******') {
-    const users = (db.prepare(`SELECT wecom_user_id FROM users WHERE wecom_user_id IS NOT NULL AND wecom_user_id<>''`).all() as { wecom_user_id: string }[]).map((r) => r.wecom_user_id);
-    if (users.length) {
-      const result = await sendWeComAppMessage(config, users.join('|'), text, ctx);
-      log('REMINDER', 'app', result.ok ? 'SUCCESS' : 'FAILED', result.ok ? undefined : result.errmsg ?? `errcode ${result.errcode ?? 'unknown'}`);
-      sent = sent || result.ok;
-    }
-  }
-
-  // 渠道二：企微群机器人 Webhook
-  const webhook = n.groupRobotWebhook;
-  if (webhook && webhook !== '******') {
-    try {
-      // 只向企微官方 Webhook 域名发起请求，并禁用重定向，防止出站 SSRF
-      const u = new URL(webhook);
-      if (u.protocol !== 'https:' || u.hostname !== 'qyapi.weixin.qq.com' || u.pathname !== '/cgi-bin/webhook/send') {
-        log('REMINDER', 'webhook', 'FAILED', 'Webhook 地址不受信任');
-      } else {
-        const res = await fetch(webhook, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildWeComWebhookMessage(config, text, ctx)),
-          redirect: 'manual',
-          signal: AbortSignal.timeout(5000),
-        });
-        const ok = res.ok;
-        log('REMINDER', 'webhook', ok ? 'SUCCESS' : 'FAILED', ok ? undefined : `HTTP ${res.status}`);
-        sent = sent || ok;
-      }
-    } catch (e) {
-      log('REMINDER', 'webhook', 'FAILED', e instanceof Error ? e.message : 'unknown');
-    }
-  }
-  return sent;
 }
 
 // 每 10 分钟扫描到期 / 逾期任务，生成站内收件箱消息（按业务自然日去重）
@@ -182,17 +140,25 @@ schedule('workbench', '*/10 * * * *', async () => {
   await syncWorkbenchAll(config);
 });
 
-// 每天 09:00 企微群机器人进度摘要（日期口径与业务时区一致）
+// 日 / 周 / 月报：统一聚合落库并推企微摘要（按设置页订阅开关）
+function cronReporter() {
+  return db.prepare(`SELECT id, name, role, username, wecom_user_id FROM users WHERE role='admin' ORDER BY created_at LIMIT 1`)
+    .get() as { id: string; name: string; role: 'admin'; username?: string; wecom_user_id?: string | null } | undefined;
+}
 schedule('daily', '0 9 * * *', async () => {
-  const today = businessToday();
-  const row = db.prepare(`SELECT
-      SUM(CASE WHEN status<>'DONE' THEN 1 ELSE 0 END) AS undone,
-      SUM(CASE WHEN status<>'DONE' AND due_date < ? THEN 1 ELSE 0 END) AS overdue,
-      SUM(CASE WHEN status<>'DONE' AND due_date = ? THEN 1 ELSE 0 END) AS today
-    FROM tasks WHERE archived=0`).get(today, today) as { undone: number; overdue: number; today: number };
-  await pushWecom(`【任务进度日报】未完成 ${row.undone ?? 0} / 逾期 ${row.overdue ?? 0} / 今日到期 ${row.today ?? 0}`, {
-    title: '任务进度日报', url: `${PUBLIC_BASE_URL}/stats`,
-  });
+  if (getConfig().notification.reportDailyEnabled === false) return;
+  const actor = cronReporter();
+  if (actor) await generateAndPushReport('day', actor);
+});
+schedule('weekly', '0 9 * * 1', async () => {
+  if (!getConfig().notification.reportWeeklyEnabled) return;
+  const actor = cronReporter();
+  if (actor) await generateAndPushReport('week', actor);
+});
+schedule('monthly', '0 9 1 * *', async () => {
+  if (!getConfig().notification.reportMonthlyEnabled) return;
+  const actor = cronReporter();
+  if (actor) await generateAndPushReport('month', actor);
 });
 
 // 每天 02:00 SQLite 在线备份（db.backup 避免 SQL 拼接与长阻塞）+ 保留轮转 + WAL checkpoint

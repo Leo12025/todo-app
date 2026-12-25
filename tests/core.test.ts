@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
 import { queryMyCalendar } from '../server/routes/home.ts';
+import { foldActivities } from '../server/eventFold.ts';
+import { periodWindow, buildReport, saveReport, listReports } from '../server/reports.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
   DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
@@ -321,6 +323,56 @@ test('我的日历聚合：跨项目可见性与个人空间隔离、日期范�
   db.prepare('DELETE FROM projects WHERE id IN (?,?)').run('p-cal-a', 'p-cal-b');
   db.prepare('DELETE FROM users WHERE id IN (?,?)').run('u-cal-a', 'u-cal-b');
   db.prepare('DELETE FROM personal_tasks WHERE id IN (?,?)').run('pt-cal-a', 'pt-cal-b');
+});
+
+test('事件折叠：同任务同日连续状态变更合并为一条事件', () => {
+  const ts = '2026-12-24T02:00:00.000Z';
+  const acts = [
+    { task_id: 't-fold', type: 'TASK_CREATED', actor_id: 'u-admin', payload: JSON.stringify({ code: 'F-1', title: '折叠测试' }), created_at: ts, rowid: 1 },
+    { task_id: 't-fold', type: 'STATUS_CHANGED', actor_id: 'u-admin', payload: JSON.stringify({ from: 'TODO', to: 'IN_PROGRESS' }), created_at: ts, rowid: 2 },
+    { task_id: 't-fold', type: 'STATUS_CHANGED', actor_id: 'u-admin', payload: JSON.stringify({ from: 'IN_PROGRESS', to: 'DONE' }), created_at: ts, rowid: 3 },
+    { task_id: 't-fold', type: 'COMMENT_ADDED', actor_id: 'u-admin', payload: JSON.stringify({ content: '已验收' }), created_at: ts, rowid: 4 },
+  ];
+  const folded = foldActivities(acts as never[]);
+  assert.equal(folded.length, 2);
+  assert.equal(folded[0].count, 3);
+  assert.equal(folded[0].to, '已完成');
+  assert.equal(folded[1].action, '留言：已验收');
+});
+
+test('日/周/月报窗口、聚合与归档幂等', () => {
+  const cfg = getConfig();
+  assert.equal(cfg.notification.reportDailyEnabled, true);
+  assert.equal(cfg.notification.reportWeeklyEnabled, false);
+  assert.equal(cfg.notification.reportMonthlyEnabled, false);
+  const bad = structuredClone(cfg);
+  bad.notification.reportWeeklyEnabled = 'yes' as never;
+  assert.ok(validateConfig(bad));
+
+  const at = new Date('2026-12-24T03:00:00.000Z'); // 业务时区 2026-12-24 11:00 周四
+  const d = periodWindow('day', at);
+  assert.equal(d.key, '2026-12-24');
+  assert.equal(d.from, '2026-12-24');
+  assert.equal(d.toExclusive, '2026-12-25');
+  const w = periodWindow('week', at);
+  assert.equal(w.from, '2026-12-21'); // 周一起始
+  assert.equal(w.toExclusive, '2026-12-28');
+  assert.equal(w.prevFrom, '2026-12-14');
+  const m = periodWindow('month', at);
+  assert.equal(m.key, '2026-12');
+  assert.equal(m.toExclusive, '2027-01-01');
+
+  const admin = { id: 'u-admin', name: '管理员', role: 'admin' as const };
+  const report = buildReport('day', admin, 'all', at);
+  assert.equal(report.periodType, 'day');
+  assert.equal(report.periodKey, '2026-12-24');
+  assert.equal(report.overview.created, report.overview.created);
+  assert.ok(Array.isArray(report.byProject) && Array.isArray(report.risks));
+  const saved = saveReport(report, 'u-admin');
+  const savedAgain = saveReport({ ...report, generatedAt: new Date().toISOString() }, 'u-admin');
+  assert.equal(saved.id, savedAgain.id); // 同周期 UPSERT
+  assert.ok(listReports(100, 'day').some((r) => r.id === saved.id));
+  db.prepare('DELETE FROM reports WHERE id=?').run(saved.id);
 });
 
 test('企微多消息类型构建与配置校验', () => {

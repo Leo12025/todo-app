@@ -290,12 +290,20 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <div className="field row"><span style={{ width: 140 }}>回调 URL</span><code>{window.location.origin}/api/wecom/callback</code><button onClick={() => navigator.clipboard?.writeText(`${window.location.origin}/api/wecom/callback`)}>复制</button></div>
         <label className="field"><span>提前提醒天数</span><input type="number" min="0" max="30" value={draft.notification.remindBeforeDays} onChange={(e) => set(['notification', 'remindBeforeDays'], Number(e.target.value))} /></label>
         <label className="field"><span>今日到期提醒时点</span><input type="time" value={draft.notification.dueTodayRemindTime ?? '09:00'} onChange={(e) => set(['notification', 'dueTodayRemindTime'], e.target.value)} /><small>今天到期的任务在该时点后才提醒（含企微推送），逾期与提前到期提醒不受影响</small></label>
+        <label className="field"><span>报告订阅</span><span className="report-subscribe">
+          <label><input type="checkbox" checked={draft.notification.reportDailyEnabled !== false} onChange={(e) => set(['notification', 'reportDailyEnabled'], e.target.checked)} /> 日报（每天 09:00）</label>
+          <label><input type="checkbox" checked={!!draft.notification.reportWeeklyEnabled} onChange={(e) => set(['notification', 'reportWeeklyEnabled'], e.target.checked)} /> 周报（周一 09:00）</label>
+          <label><input type="checkbox" checked={!!draft.notification.reportMonthlyEnabled} onChange={(e) => set(['notification', 'reportMonthlyEnabled'], e.target.checked)} /> 月报（每月 1 日 09:00）</label>
+        </span><small>自动归档到「报告中心」并推送企微摘要，含环比、风险与遗留问题闭环率</small></label>
         <div className="field row"><span style={{ width: 140 }}>运维操作</span><button onClick={wecomLogin}>企微扫码登录</button><button onClick={syncContacts}>同步通讯录</button>
           <select value={testMsgType} onChange={(e) => setTestMsgType(e.target.value as typeof testMsgType)} aria-label="测试推送消息类型">
             <option value="text">text</option><option value="markdown">markdown</option><option value="textcard">textcard</option>
             <option value="news">news</option><option value="template_card">template_card</option>
           </select>
           <button onClick={testPush}>测试应用推送</button><button onClick={showSyncLogs}>同步日志</button>
+          <button onClick={() => void api.post('/reports/generate', { periodType: 'day', push: false })
+            .then(() => setWecomInfo('日报已重新生成并归档到「报告中心」'))
+            .catch((e) => setWecomInfo(e instanceof Error ? e.message : '生成失败'))}>立即生成日报</button>
           {wecomInfo && <small className="wecom-tip">{wecomInfo}</small>}
         </div>
       </Card>

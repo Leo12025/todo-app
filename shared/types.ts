@@ -233,7 +233,7 @@ export interface EventRecordPayload {
   confidentiality: string;
   retention: string;
   timeline: { time: string; text: string }[];
-  leftover: { problem: string; owner: string; nextStep: string; deadline: string }[];
+  leftover: { taskId?: string; problem: string; owner: string; nextStep: string; deadline: string }[];
   communications: { time: string; target: string; summary: string; conclusion: string }[];
   lessons: string;
   seal: { sealedBy: string; sealedDate: string; openedBy: string; openedDate: string };
@@ -247,6 +247,36 @@ export interface ProjectRecord {
   payload: EventRecordPayload;
   generatedBy: string;
   generatedAt: string;
+}
+
+export type ReportPeriodType = 'day' | 'week' | 'month';
+export interface FoldedEvent {
+  taskId: string; code: string; title: string; day: string;
+  from: string; to: string; action: string; actors: string[]; count: number;
+}
+export interface ReportPayload {
+  periodType: ReportPeriodType;
+  periodKey: string;
+  from: string; to: string;
+  scope: string;
+  generatedAt: string;
+  overview: {
+    total: number; done: number; open: number; overdue: number;
+    created: number; completed: number; completionRate: number;
+    prevCreated: number; prevCompleted: number;
+    createdDelta: number; completedDelta: number;
+    closedProjects: number; leftoverTotal: number; leftoverClosed: number; leftoverClosureRate: number;
+  };
+  byProject: { id: string; name: string; codePrefix: string; total: number; done: number; created: number; completed: number; overdue: number }[];
+  byMember: { id: string; name: string; total: number; done: number; created: number; completed: number; overdue: number }[];
+  risks: { taskId: string; code: string; title: string; kind: 'OVERDUE' | 'STALLED' | 'BLOCKED'; detail: string; assigneeName: string }[];
+  highlights: FoldedEvent[];
+  events: FoldedEvent[];
+  recordVersions: { projectId: string; projectName: string; version: number; eventNo: string; generatedAt: string }[];
+}
+export interface ReportRecord {
+  id: string; periodType: ReportPeriodType; periodKey: string; scope: string;
+  payload: ReportPayload; generatedBy: string; generatedAt: string;
 }
 
 export type WecomWorkbenchMetric = 'mine' | 'overdue' | 'dueSoon' | 'doneToday' | 'unread';
@@ -286,6 +316,9 @@ export interface AppConfig {
     events: Record<string, boolean>;
     remindBeforeDays: number;
     dueTodayRemindTime?: string;
+    reportDailyEnabled?: boolean;
+    reportWeeklyEnabled?: boolean;
+    reportMonthlyEnabled?: boolean;
   };
   home?: HomeLayout;
   updatedAt: string;

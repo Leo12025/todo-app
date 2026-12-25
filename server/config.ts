@@ -23,6 +23,9 @@ export function getConfig(): AppConfig {
         wecomCardAutoPush: parsed.notification?.wecomCardAutoPush ?? false,
         dueTodayRemindTime: isValidClock(parsed.notification?.dueTodayRemindTime)
           ? parsed.notification!.dueTodayRemindTime : '09:00',
+        reportDailyEnabled: parsed.notification?.reportDailyEnabled ?? true,
+        reportWeeklyEnabled: parsed.notification?.reportWeeklyEnabled ?? false,
+        reportMonthlyEnabled: parsed.notification?.reportMonthlyEnabled ?? false,
       },
     };
   }
@@ -211,6 +214,9 @@ export function validateConfig(c: AppConfig): string | null {
   }
   if (c.notification?.wecomCardAutoPush !== undefined && typeof c.notification.wecomCardAutoPush !== 'boolean') {
     return '企微卡片自动推送开关应为布尔值';
+  }
+  for (const key of ['reportDailyEnabled', 'reportWeeklyEnabled', 'reportMonthlyEnabled'] as const) {
+    if (c.notification?.[key] !== undefined && typeof c.notification[key] !== 'boolean') return '报告订阅开关应为布尔值';
   }
   const webhook = c.notification?.groupRobotWebhook;
   if (webhook && webhook !== '******' && !isWeComWebhook(webhook)) {

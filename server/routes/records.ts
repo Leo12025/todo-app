@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { guardProjectView, guardProjectWrite, memberIdsOf, type ProjectRow } from '../visibility.js';
+import { foldActivities, describeAction, userName } from '../eventFold.js';
 import type { ApiResponse, EventRecordPayload, ProjectRecord } from '@shared/types';
 
 export const recordRoutes = Router();
@@ -13,26 +14,6 @@ const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: nu
 const day = (iso: string | null | undefined) => iso ? iso.slice(0, 10) : '—';
 const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
 
-const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
-
-function userName(id: string | null | undefined): string {
-  if (!id) return '—';
-  return (db.prepare('SELECT name FROM users WHERE id=?').get(id) as { name: string } | undefined)?.name ?? id;
-}
-
-function describeAction(type: string, payload: Record<string, unknown>): string {
-  switch (type) {
-    case 'TASK_CREATED': return `创建任务 ${String(payload.code ?? '')}：${String(payload.title ?? '')}`;
-    case 'STATUS_CHANGED': return `状态由 ${STATUS_LABEL[String(payload.from)] ?? String(payload.from)} 改为 ${STATUS_LABEL[String(payload.to)] ?? String(payload.to)}`;
-    case 'ASSIGNEE_CHANGED': return `负责人由 ${userName(String(payload.from ?? '') || null)} 改为 ${userName(String(payload.to ?? '') || null)}`;
-    case 'DUE_DATE_CHANGED': return `调整截止日期 ${String(payload.from ?? '—')} → ${String(payload.to ?? '—')}`;
-    case 'COMMENT_ADDED': return `留言：${String(payload.content ?? '')}`;
-    case 'ATTACHMENT_ADDED': return `上传附件 ${String(payload.fileName ?? '')}`;
-    case 'PROJECT_CLOSED': return '项目结项并生成事件折叠记录单';
-    default: return type;
-  }
-}
-
 interface CloseBody {
   category?: string; location?: string; level?: string; source?: string; reporter?: string;
   closureStatus?: string; responseDuration?: string; closureDuration?: string; handlerSign?: string;
@@ -41,7 +22,7 @@ interface CloseBody {
   seal?: { sealedBy?: string; sealedDate?: string; openedBy?: string; openedDate?: string };
 }
 
-function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string): EventRecordPayload {
+export function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string): EventRecordPayload {
   const pid = project.id;
   const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? AND archived=0 ORDER BY created_at, sort_order').all(pid) as Record<string, unknown>[];
   const activities = db.prepare('SELECT * FROM activities WHERE project_id=? ORDER BY created_at, rowid').all(pid) as Record<string, unknown>[];
@@ -55,12 +36,13 @@ function buildPayload(project: ProjectRow, version: number, meta: CloseBody, gen
   const dueDate = (t: Record<string, unknown>) => String(t.due_date ?? '—');
   const overdue = openTasks.filter((t) => t.due_date && String(t.due_date) < today);
 
-  // 正面① 事件处理过程：取前 5 条关键活动；全部活动进入背面时间轴
-  const process = activities.slice(0, 5).map((a) => ({
-    time: time(a.created_at as string),
-    action: describeAction(a.type as string, JSON.parse((a.payload as string) || '{}')),
-    executor: userName(a.actor_id as string),
-    result: a.type === 'STATUS_CHANGED' ? '状态已更新' : '已记录',
+  // 正面① 事件处理过程：折叠后的关键事件取前 5 条；全部活动进入背面时间轴
+  const folded = foldActivities(activities);
+  const process = folded.slice(0, 5).map((e) => ({
+    time: e.day,
+    action: e.action,
+    executor: e.actors.join('、'),
+    result: e.to,
   }));
   while (process.length < 5) process.push({ time: '', action: '', executor: '', result: '' });
 
@@ -75,6 +57,7 @@ function buildPayload(project: ProjectRow, version: number, meta: CloseBody, gen
   if (comments.length) evidenceKinds.add('聊天');
 
   const leftover = openTasks.map((t) => ({
+    taskId: String(t.id),
     problem: `${String(t.code)} ${String(t.title)}`,
     owner: userName(t.assignee_id as string | null),
     nextStep: '继续跟进并完成',
@@ -179,6 +162,46 @@ recordRoutes.get('/projects/:id/records', (req, res) => {
   res.json(ok(rows.map(mapRecord)));
 });
 
+// 实时预览当前项目事件折叠记录单（不落库、不改项目状态）
+recordRoutes.get('/projects/:id/records/preview', (req, res) => {
+  const project = guardProjectView(req, res, req.params.id);
+  if (!project) return;
+  const payload = buildPayload(project, 0, {}, currentActor(req));
+  res.json(ok({ projectId: project.id, version: 0, payload, generatedBy: currentActor(req), generatedAt: payload.generatedAt, preview: true }));
+});
+
+// 记录单版本对比：关键统计、结论、遗留问题与事件数变化
+recordRoutes.get('/projects/:id/records/diff', (req, res) => {
+  if (!guardProjectView(req, res, req.params.id)) return;
+  const from = Number((req.query as { from?: string }).from);
+  const to = Number((req.query as { to?: string }).to);
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < 1) {
+    return res.status(400).json(fail('请指定有效的对比版本号', 400));
+  }
+  const get = (v: number) => db.prepare('SELECT * FROM project_records WHERE project_id=? AND version=?')
+    .get(req.params.id, v) as Record<string, unknown> | undefined;
+  const a = get(from), b = get(to);
+  if (!a || !b) return res.status(404).json(fail('记录单版本不存在', 404));
+  const pa = mapRecord(a).payload, pb = mapRecord(b).payload;
+  const key = (x: { taskId?: string; problem: string }) => x.taskId || x.problem;
+  const setA = new Set(pa.leftover.map(key));
+  const setB = new Set(pb.leftover.map(key));
+  res.json(ok({
+    from, to,
+    stats: {
+      total: pb.stats.total - pa.stats.total, done: pb.stats.done - pa.stats.done,
+      open: pb.stats.open - pa.stats.open, overdue: pb.stats.overdue - pa.stats.overdue,
+      completionRate: pb.stats.completionRate - pa.stats.completionRate,
+    },
+    summaryChanged: pa.summary !== pb.summary,
+    conclusionChanged: pa.conclusion !== pb.conclusion,
+    timelineDelta: pb.timeline.length - pa.timeline.length,
+    processDelta: pb.process.length - pa.process.length,
+    leftoverAdded: pb.leftover.filter((x) => !setA.has(key(x))).map((x) => x.problem),
+    leftoverRemoved: pa.leftover.filter((x) => !setB.has(key(x))).map((x) => x.problem),
+  }));
+});
+
 recordRoutes.get('/projects/:id/records/:version', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
   const row = db.prepare('SELECT * FROM project_records WHERE project_id=? AND version=?')
@@ -227,4 +250,34 @@ recordRoutes.post('/projects/:id/reopen', (req, res) => {
       .run(uid(), '', project.id, actorId, 'PROJECT_REOPENED', JSON.stringify({}), ts);
   })();
   res.json(ok({ id: project.id, status: 'ACTIVE' }));
+});
+
+// 遗留问题一键转为新任务（沿用项目编号序列与任务创建审计）
+recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
+  const project = guardProjectWrite(req, res, req.params.id);
+  if (!project) return;
+  const origin = db.prepare('SELECT * FROM tasks WHERE id=? AND project_id=?')
+    .get(req.params.taskId, req.params.id) as Record<string, unknown> | undefined;
+  if (!origin) return res.status(404).json(fail('原任务不存在或不属于该项目', 404));
+  const actorId = currentActor(req); const ts = now();
+  const id = `t-${uid()}`;
+  const created = db.transaction(() => {
+    const { next_seq } = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq').get(project.id) as { next_seq: number };
+    const code = `${project.code_prefix}-${next_seq}`;
+    const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=?').get(project.id) as { m: number | null }).m ?? 0;
+    db.prepare(`INSERT INTO tasks (id,code,project_id,title,description,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      id, code, project.id, `遗留跟进：${String(origin.title)}`,
+      `由结项记录单遗留问题「${String(origin.code)} ${String(origin.title)}」转出`,
+      'TODO', origin.assignee_id ?? null, origin.due_date ?? null, maxOrder + 1, actorId, ts, ts,
+    );
+    db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)
+      .run(uid(), id, project.id, actorId, 'TASK_CREATED', JSON.stringify({ code, title: `遗留跟进：${String(origin.title)}`, fromLeftover: String(origin.id) }), ts);
+    if (origin.assignee_id) {
+      db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
+        .run(uid(), origin.assignee_id as string, 'ASSIGNED', id, JSON.stringify({ title: `遗留跟进：${String(origin.title)}`, code }), ts);
+    }
+    return db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Record<string, unknown>;
+  })();
+  res.json(ok({ id: created.id, code: created.code, title: created.title }, '已转为新任务'));
 });

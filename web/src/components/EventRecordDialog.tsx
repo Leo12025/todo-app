@@ -2,6 +2,37 @@ import { useEffect, useState } from 'react';
 import type { EventRecordPayload, Project, ProjectRecord } from '@shared/types';
 import { api } from '../api';
 
+type RecordDiff = {
+  from: number; to: number;
+  stats: { total: number; done: number; open: number; overdue: number; completionRate: number };
+  summaryChanged: boolean; conclusionChanged: boolean;
+  timelineDelta: number; processDelta: number;
+  leftoverAdded: string[]; leftoverRemoved: string[];
+};
+
+function download(filename: string, content: string, mime: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function toMarkdown(p: EventRecordPayload): string {
+  return [
+    `# 事件折叠记录单 · ${p.index.projectName}（v${p.version}）`,
+    '',
+    `- 单号：${p.index.eventNo} · 归档日期：${p.index.archiveDate} · 闭环状态：${p.index.closureStatus}`,
+    `- 任务：共 ${p.stats.total} / 完成 ${p.stats.done} / 未完成 ${p.stats.open} / 逾期 ${p.stats.overdue} / 完成率 ${p.stats.completionRate}%`,
+    '',
+    '## 概要', p.summary, '',
+    '## 结论', p.conclusion, '',
+    '## 关键事件', ...p.process.filter((x) => x.action).map((x) => `- ${x.time} ${x.action}（${x.executor} · ${x.result}）`), '',
+    '## 遗留问题', ...(p.leftover.length ? p.leftover.map((x) => `- ${x.problem} · ${x.owner} · 截止 ${x.deadline}`) : ['- 无']), '',
+    '## 经验与改进', p.lessons || '—',
+  ].join('\n');
+}
+
 type DraftResult = { summary?: string; conclusion?: string; lessons?: string } | null;
 
 const emptyMeta = () => ({
@@ -25,7 +56,9 @@ function Field({ label, value, onChange, placeholder, multiline }: {
 }
 
 /** 事件折叠记录单：A4 双面三折，正面归档面 + 背面流转与审批 */
-export function EventRecordSheet({ payload }: { payload: EventRecordPayload }) {
+export function EventRecordSheet({ payload, onOpenTask, onConvert }: {
+  payload: EventRecordPayload; onOpenTask?: (id: string) => void; onConvert?: (taskId: string) => void;
+}) {
   const p = payload;
   const idx = p.index;
   return (
@@ -111,7 +144,10 @@ export function EventRecordSheet({ payload }: { payload: EventRecordPayload }) {
             <thead><tr><th style={{ width: '36%' }}>问题 / 待办</th><th style={{ width: '16%' }}>责任人</th><th style={{ width: '28%' }}>下一步</th><th>期限</th></tr></thead>
             <tbody>
               {(p.leftover.length ? p.leftover : [{ problem: '无', owner: '', nextStep: '', deadline: '' }]).map((r, i) => (
-                <tr key={i}><td>{r.problem}</td><td>{r.owner}</td><td>{r.nextStep}</td><td>{r.deadline}</td></tr>
+                <tr key={i}><td>{r.problem}{r.taskId && <div style={{ marginTop: 4 }}>
+                  {onOpenTask && <button className="link-btn" onClick={() => onOpenTask(r.taskId!)}>查看任务 ›</button>}
+                  {onConvert && <button className="link-btn" onClick={() => onConvert(r.taskId!)}>转为新任务</button>}
+                </div>}</td><td>{r.owner}</td><td>{r.nextStep}</td><td>{r.deadline}</td></tr>
               ))}
             </tbody>
           </table>
@@ -140,13 +176,15 @@ export function EventRecordSheet({ payload }: { payload: EventRecordPayload }) {
 }
 
 export function EventRecordDialog({
-  project, existingRecords, onClose, onClosed, onAiDraft,
+  project, existingRecords, focusVersion = 0, onClose, onClosed, onAiDraft, onOpenTask,
 }: {
   project: Project;
   existingRecords: ProjectRecord[];
+  focusVersion?: number;
   onClose: () => void;
   onClosed: () => void;
   onAiDraft?: (kind: 'summarize_project') => Promise<DraftResult>;
+  onOpenTask?: (id: string) => void;
 }) {
   const [meta, setMeta] = useState(emptyMeta());
   const [error, setError] = useState('');
@@ -154,12 +192,17 @@ export function EventRecordDialog({
   const [aiBusy, setAiBusy] = useState(false);
   const [records, setRecords] = useState(existingRecords);
   const [viewing, setViewing] = useState<ProjectRecord | null>(
-    project.status === 'CLOSED' ? existingRecords[0] ?? null : null,
+    focusVersion ? existingRecords.find((r) => r.version === focusVersion) ?? null
+      : project.status === 'CLOSED' ? existingRecords[0] ?? null : null,
   );
+  const [preview, setPreview] = useState<ProjectRecord | null>(null);
+  const [diff, setDiff] = useState<RecordDiff | null>(null);
   useEffect(() => {
     setRecords(existingRecords);
-    setViewing(project.status === 'CLOSED' ? existingRecords[0] ?? null : null);
-  }, [project.id, project.status, existingRecords]);
+    setPreview(null); setDiff(null);
+    setViewing(focusVersion ? existingRecords.find((r) => r.version === focusVersion) ?? null
+      : project.status === 'CLOSED' ? existingRecords[0] ?? null : null);
+  }, [project.id, project.status, existingRecords, focusVersion]);
   const set = (k: string, v: string) => setMeta((m) => ({ ...m, [k]: v }));
   const isClosed = project.status === 'CLOSED';
 
@@ -196,6 +239,33 @@ export function EventRecordDialog({
     finally { setBusy(false); }
   };
 
+  const loadPreview = async () => {
+    setBusy(true); setError(''); setDiff(null);
+    try {
+      const rec = await api.get<ProjectRecord>(`/projects/${project.id}/records/preview`);
+      setPreview(rec); setViewing(rec);
+    } catch (e) { setError(e instanceof Error ? e.message : '预览失败'); }
+    finally { setBusy(false); }
+  };
+  const loadDiff = async () => {
+    if (records.length < 2) return;
+    setBusy(true); setError('');
+    try {
+      const from = records[records.length - 1].version;
+      const to = records[0].version;
+      setDiff(await api.get<RecordDiff>(`/projects/${project.id}/records/diff?from=${from}&to=${to}`));
+    } catch (e) { setError(e instanceof Error ? e.message : '对比失败'); }
+    finally { setBusy(false); }
+  };
+  const convertLeftover = async (taskId: string) => {
+    setBusy(true); setError('');
+    try {
+      await api.post(`/projects/${project.id}/leftover/${taskId}/convert`, {});
+      onClosed(); setError('已转为新任务，请刷新记录单查看');
+    } catch (e) { setError(e instanceof Error ? e.message : '转任务失败'); }
+    finally { setBusy(false); }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal record-modal" role="dialog" aria-modal="true" aria-label="结项记录单" onClick={(e) => e.stopPropagation()}>
@@ -209,13 +279,28 @@ export function EventRecordDialog({
             <>
               <div className="record-toolbar">
                 <button className="primary" onClick={() => window.print()}>打印 / 另存为 PDF</button>
-                {records.length > 1 && <select value={viewing.version} onChange={(e) => setViewing(records.find((r) => r.version === Number(e.target.value)) ?? viewing)}>
+                <button onClick={() => download(`记录单-${project.name}-v${viewing.version}.md`, toMarkdown(viewing.payload), 'text/markdown;charset=utf-8')}>导出 Markdown</button>
+                <button onClick={() => download(`记录单-${project.name}-v${viewing.version}.json`, JSON.stringify(viewing.payload, null, 2), 'application/json;charset=utf-8')}>导出 JSON</button>
+                <button disabled={busy} onClick={() => void loadPreview()}>实时预览当前</button>
+                {records.length > 1 && <select value={viewing.version} onChange={(e) => { setDiff(null); setViewing(records.find((r) => r.version === Number(e.target.value)) ?? viewing); }}>
                   {records.map((r) => <option key={r.id} value={r.version}>版本 v{r.version} · {r.generatedAt.slice(0, 16).replace('T', ' ')}</option>)}
                 </select>}
+                {records.length > 1 && <button disabled={busy} onClick={() => void loadDiff()}>{diff ? '收起版本对比' : '版本对比'}</button>}
                 {isClosed && <button onClick={reopen}>重新开放项目</button>}
                 {!isClosed && <button onClick={() => setViewing(null)}>返回结项表单</button>}
               </div>
-              <div className="record-preview-scroll"><EventRecordSheet payload={viewing.payload} /></div>
+              {diff && <div className="rec-notice">
+                <strong>版本对比 v{diff.from} → v{diff.to}：</strong>
+                总数 {diff.stats.total >= 0 ? '+' : ''}{diff.stats.total} · 完成 {diff.stats.done >= 0 ? '+' : ''}{diff.stats.done} ·
+                未完成 {diff.stats.open >= 0 ? '+' : ''}{diff.stats.open} · 完成率 {diff.stats.completionRate >= 0 ? '+' : ''}{diff.stats.completionRate}% ·
+                时间轴 +{diff.timelineDelta} 条
+                {diff.summaryChanged ? ' · 概要已修改' : ''}{diff.conclusionChanged ? ' · 结论已修改' : ''}
+                {diff.leftoverAdded.length ? <div>新增遗留：{diff.leftoverAdded.join('；')}</div> : null}
+                {diff.leftoverRemoved.length ? <div>消除遗留：{diff.leftoverRemoved.join('；')}</div> : null}
+              </div>}
+              <div className="record-preview-scroll">
+                <EventRecordSheet payload={viewing.payload} onOpenTask={onOpenTask} onConvert={convertLeftover} />
+              </div>
             </>
           ) : (
             <div className="rec-form">
@@ -223,6 +308,7 @@ export function EventRecordDialog({
                 结项后将生成「事件折叠记录单」只读快照，项目转为归档只读状态。允许带未完成任务结项，未完成任务会自动写入记录单背面「遗留问题跟踪」。
               </div>
               {records.length > 0 && <div className="rec-notice">已有 {records.length} 版记录单：<button className="link-btn" onClick={() => setViewing(records[0])}>查看最新版本</button></div>}
+              <div className="rec-notice"><button className="link-btn" disabled={busy} onClick={() => void loadPreview()}>实时预览当前事件折叠记录单（不结项）</button></div>
               <div className="rec-form-grid">
                 <Field label="事件类别" value={meta.category} onChange={(v) => set('category', v)} placeholder="如：项目任务 / 活动执行" />
                 <Field label="发生地点" value={meta.location} onChange={(v) => set('location', v)} placeholder="选填" />

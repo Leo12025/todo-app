@@ -3,6 +3,7 @@ import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollecti
 import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
+import { ReportsPage } from './pages/Reports';
 import { ProjectsPage, UsersPage } from './pages/Admin';
 import { PersonalPage } from './pages/Personal';
 import { LoginPage, BindPage, type MeUser } from './pages/Auth';
@@ -17,8 +18,8 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 
-type NavKey = 'home' | 'tasks' | 'personal' | 'inbox' | 'messages' | 'activities' | 'stats' | 'projects' | 'users' | 'config';
-const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'inbox', 'messages', 'activities', 'stats', 'projects', 'users', 'config'];
+type NavKey = 'home' | 'tasks' | 'personal' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
+const NAV_KEYS: NavKey[] = ['home', 'tasks', 'personal', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
 // 轻量埋点：失败静默，不影响主流程
@@ -162,6 +163,7 @@ export default function App() {
   const [detailTagOpen, setDetailTagOpen] = useState(false);
   const [recordProject, setRecordProject] = useState<Project | null>(null);
   const [recordList, setRecordList] = useState<ProjectRecord[]>([]);
+  const [recordFocusVersion, setRecordFocusVersion] = useState(0);
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
   const [aiBusy, setAiBusy] = useState(false);
@@ -265,6 +267,9 @@ export default function App() {
     setTaskRouteId(key === 'tasks' ? (seg[1] ?? '') : '');
     if (adminOnly && u.role !== 'admin') setError('需要管理员权限');
     go(valid ? location.pathname : (adminOnly ? '/tasks' : '/'), replace);
+    if (qs.get('view') === 'reports' && ['day', 'week', 'month'].includes(qs.get('period') ?? '')) {
+      setNav('reports'); go('/reports', true);
+    }
     setLoading(true);
     try {
       const p = await reloadBase();
@@ -433,7 +438,7 @@ export default function App() {
   const openRecordDialog = async (p: Project) => {
     try {
       const list = await api.get<ProjectRecord[]>(`/projects/${p.id}/records`);
-      setRecordList(list); setRecordProject(p);
+      setRecordFocusVersion(0); setRecordList(list); setRecordProject(p);
     } catch (e) { setError(e instanceof Error ? e.message : '读取记录单失败'); }
   };
 
@@ -643,6 +648,7 @@ export default function App() {
           <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}>收件箱</button>
           <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}>私信</button>
           <button className={nav === 'stats' ? 'active' : ''} onClick={() => { navigate('stats'); track('nav_stats'); }}>统计</button>
+          <button className={nav === 'reports' ? 'active' : ''} onClick={() => { navigate('reports'); track('nav_reports'); }}>报告</button>
           <button className={nav === 'activities' ? 'active' : ''} onClick={() => { navigate('activities'); track('nav_activities'); }}>操作记录</button>
         </nav>
         <div className="topbar-right">
@@ -681,6 +687,11 @@ export default function App() {
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
       {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
       {nav === 'stats' && <StatsPage projects={projects} projectId={projectId} />}
+      {nav === 'reports' && <ReportsPage isAdmin={isAdmin} onOpenTask={(id) => void openTaskById(id)}
+        onOpenRecord={(pid, version) => {
+          const p = projects.find((x) => x.id === pid);
+          if (p) { void api.get<ProjectRecord[]>(`/projects/${pid}/records`).then((list) => { setRecordProject(p); setRecordList(list); setRecordFocusVersion(version ?? 0); }); }
+        }} />}
       {isAdmin && nav === 'projects' && <ProjectsPage projects={projects} users={users} meId={me.id}
         onChange={() => { reloadBase().catch(() => {}); track('project_changed'); }}
         onRecord={(p) => { void openRecordDialog(p); }} />}
@@ -980,6 +991,7 @@ export default function App() {
         {mobileMore && <div className="mobile-more">
           <button onClick={() => { navigate('messages'); setMobileMore(false); }}>私信</button>
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
+          <button onClick={() => { navigate('reports'); setMobileMore(false); }}>报告中心</button>
           <button onClick={() => { navigate('activities'); setMobileMore(false); }}>操作记录</button>
           {isAdmin && <>
             <button onClick={() => { navigate('projects'); setMobileMore(false); }}>项目管理</button>
@@ -1031,7 +1043,8 @@ export default function App() {
           </div>
         </div>
       </div>}
-      {recordProject && <EventRecordDialog project={recordProject} existingRecords={recordList}
+      {recordProject && <EventRecordDialog project={recordProject} existingRecords={recordList} focusVersion={recordFocusVersion}
+        onOpenTask={(id) => { setRecordProject(null); void openTaskById(id); }}
         onClose={() => setRecordProject(null)}
         onAiDraft={aiDraft}
         onClosed={() => {
