@@ -6,6 +6,7 @@ import path from 'node:path';
 import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { guardTaskWrite } from '../visibility.js';
+import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, DM_INBOX_WINDOW_MS, lastMessageOf } from '../messageCenter.js';
 import type { ApiResponse } from '@shared/types';
 
 export const social = Router();
@@ -165,15 +166,30 @@ social.post('/conversations/:id/messages', (req, res) => {
   if (!members) return;
   const { content } = req.body as { content: string };
   if (!content?.trim()) return res.status(400).json(fail('消息不能为空'));
-  const id = uid(); const ts = now(); const me = currentActor(req);
+  const id = uid();
+  // 时间戳必须严格晚于上一条消息与所有已读水位线，否则同一毫秒内的新消息会被误判为已读
+  const prevTs = lastMessageOf(req.params.id)?.created_at ?? '';
+  const readTs = (db.prepare('SELECT MAX(last_read_at) AS t FROM conversation_reads WHERE conversation_id=?')
+    .get(req.params.id) as { t: string | null }).t ?? '';
+  let ts = now();
+  for (const t of [prevTs, readTs]) {
+    if (t && t >= ts) ts = new Date(Date.parse(t) + 1).toISOString();
+  }
+  const me = currentActor(req);
+  // 同一会话、同一窗口内只保留一条收件箱提醒（更新为未读并刷新时间），payload 只存会话指针
+  const windowStart = new Date(Date.parse(ts) - DM_INBOX_WINDOW_MS).toISOString();
+  const findNotice = db.prepare(`SELECT id FROM inbox WHERE user_id=? AND type IN (${DM_INBOX_TYPE_SQL}) AND conversation_id=? AND created_at>=? ORDER BY created_at DESC LIMIT 1`);
+  const insertNotice = db.prepare('INSERT INTO inbox (id,user_id,type,conversation_id,payload,created_at) VALUES (?,?,?,?,?,?)');
+  const touchNotice = db.prepare("UPDATE inbox SET is_read=0, created_at=?, payload='{}' WHERE id=?");
   db.transaction(() => {
     db.prepare('INSERT INTO messages (id,conversation_id,sender_id,type,content,created_at) VALUES (?,?,?,?,?,?)')
       .run(id, req.params.id, me, 'TEXT', content.trim(), ts);
     db.prepare('UPDATE conversations SET last_message_at=? WHERE id=?').run(ts, req.params.id);
     for (const m of members) {
       if (m === me) continue;
-      db.prepare('INSERT INTO inbox (id,user_id,type,conversation_id,payload,created_at) VALUES (?,?,?,?,?,?)')
-        .run(uid(), m, 'MENTIONED', req.params.id, JSON.stringify({ content: content.trim().slice(0, 40) }), ts);
+      const existing = findNotice.get(m, ...DM_INBOX_TYPES, req.params.id, windowStart) as { id: string } | undefined;
+      if (existing) touchNotice.run(ts, existing.id);
+      else insertNotice.run(uid(), m, 'DIRECT_MESSAGE', req.params.id, '{}', ts);
     }
   })();
   res.json(ok({ id, conversationId: req.params.id, senderId: me, type: 'TEXT', content: content.trim(), createdAt: ts }));
@@ -181,8 +197,14 @@ social.post('/conversations/:id/messages', (req, res) => {
 
 social.patch('/conversations/:id/read', (req, res) => {
   if (!assertMember(req, res, req.params.id)) return;
-  db.prepare(`INSERT INTO conversation_reads (conversation_id,user_id,last_read_at) VALUES (?,?,?)
-    ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_read_at=excluded.last_read_at`)
-    .run(req.params.id, currentActor(req), now());
+  const me = currentActor(req);
+  db.transaction(() => {
+    db.prepare(`INSERT INTO conversation_reads (conversation_id,user_id,last_read_at) VALUES (?,?,?)
+      ON CONFLICT(conversation_id,user_id) DO UPDATE SET last_read_at=excluded.last_read_at`)
+      .run(req.params.id, me, now());
+    // 会话已读后同步清掉指向该会话的收件箱提醒，避免两套未读数打架
+    db.prepare(`UPDATE inbox SET is_read=1 WHERE user_id=? AND conversation_id=? AND type IN (${DM_INBOX_TYPE_SQL})`)
+      .run(me, req.params.id, ...DM_INBOX_TYPES);
+  })();
   res.json(ok({ id: req.params.id }));
 });

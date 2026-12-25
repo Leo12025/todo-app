@@ -2,6 +2,7 @@ import { db } from './db.js';
 import { getConfig, saveConfig } from './config.js';
 import { PUBLIC_BASE_URL, businessToday } from './env.js';
 import { visibleTaskProjectWhere } from './visibility.js';
+import { computeUnread } from './messageCenter.js';
 import type { AuthUser } from './auth.js';
 import { getWorkbenchData, setWorkbenchData, setWorkbenchTemplate, type WorkbenchKeydata, type WeComResult } from './wecomApi.js';
 import type { AppConfig, WecomWorkbenchItem, WecomWorkbenchMetric } from '@shared/types';
@@ -44,7 +45,7 @@ export function computeWorkbenchKeydata(user: AuthUser, config: AppConfig = getC
       SUM(CASE WHEN status='DONE' AND substr(completed_at,1,10)=? THEN 1 ELSE 0 END) AS doneToday
     FROM tasks t WHERE t.archived=0 AND t.assignee_id=?${vis.sql}`)
     .get(today, today, soon, today, user.id, ...vis.params) as Record<string, number | null>;
-  const unread = (db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id=? AND is_read=0').get(user.id) as { n: number }).n;
+  const unread = computeUnread(user.id).total;
   const values: Record<WecomWorkbenchMetric, number> = {
     mine: counts.mine ?? 0, overdue: counts.overdue ?? 0, dueSoon: counts.dueSoon ?? 0,
     doneToday: counts.doneToday ?? 0, unread,

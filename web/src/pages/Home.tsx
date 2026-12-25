@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { addCalendarDays, weekdayIndex } from '@shared/datePhrase';
-import type { HomeData, HomeLayout, HomeMetric, HomeTask } from '@shared/types';
+import type { HomeData, HomeLayout, HomeMetric, HomeNotice, HomeTask } from '@shared/types';
 import { api } from '../api';
 import { HomeLayoutDialog } from '../components/HomeLayoutDialog';
 
 const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
 const NOTICE_LABEL: Record<string, string> = {
   ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言',
-  MENTIONED: '消息提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期',
+  MENTIONED: '消息提醒', DIRECT_MESSAGE: '私信提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期',
 };
 const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const dayText = (d: string | null) => d ? `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日` : '无截止日';
@@ -19,7 +19,7 @@ const greeting = () => {
 
 export function HomePage({
   name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar, onOpenNote,
-  onOpenMyTasks,
+  onOpenMyTasks, onOpenConversation,
 }: {
   name: string;
   onOpenTask: (id: string) => void;
@@ -30,6 +30,7 @@ export function HomePage({
   onOpenCalendar?: (date?: string) => void;
   onOpenNote?: (id: string) => void;
   onOpenMyTasks?: (filter: 'open' | 'overdue' | 'dueSoon' | 'doneToday') => void;
+  onOpenConversation?: (id: string) => void;
 }) {
   const [data, setData] = useState<HomeData | null>(null);
   const [selectedScheduleDay, setSelectedScheduleDay] = useState('');
@@ -62,10 +63,11 @@ export function HomePage({
     : s.dueSoon > 0 ? `今天有 ${s.mine} 项待办，其中 ${s.dueSoon} 项即将到期`
       : s.mine > 0 ? `今天有 ${s.mine} 项待办，按节奏推进就好` : '当前没有待办，今天很轻松';
 
-  const openNotice = (id: string, taskId?: string) => {
-    setNoticeRead((xs) => new Set(xs).add(id));
-    api.patch(`/inbox/${id}/read`, {}).catch(() => {});
-    if (taskId) onOpenTask(taskId);
+  const openNotice = (n: HomeNotice) => {
+    setNoticeRead((xs) => new Set(xs).add(n.id));
+    api.patch(`/inbox/${n.id}/read`, {}).catch(() => {});
+    if (n.conversationId && onOpenConversation) onOpenConversation(n.conversationId);
+    else if (n.taskId) onOpenTask(n.taskId);
   };
 
   const metricDefs: Record<HomeMetric, { label: string; value: string; hint: string; cls: string; go: () => void }> = {
@@ -73,7 +75,7 @@ export function HomePage({
     overdue: { label: '已逾期', value: String(s.overdue), hint: s.overdue ? '建议优先处理' : '没有逾期任务', cls: s.overdue ? ' red' : '', go: () => onOpenMyTasks?.('overdue') },
     dueSoon: { label: `${layout.dueSoonDays} 天内到期`, value: String(s.dueSoon), hint: '临期提醒', cls: s.dueSoon ? ' yellow' : '', go: () => onOpenMyTasks?.('dueSoon') },
     doneToday: { label: '今日完成', value: String(s.doneToday), hint: `我的完成率 ${s.completionRate}%`, cls: ' green', go: () => onOpenMyTasks?.('doneToday') },
-    unread: { label: '未读提醒', value: String(s.unread), hint: '收件箱', cls: '', go: () => onNavigate('inbox') },
+    unread: { label: '未读提醒', value: String(s.unread), hint: '消息中心', cls: '', go: () => onNavigate('inbox') },
     completionRate: { label: '完成率', value: `${s.completionRate}%`, hint: '我的任务完成率', cls: ' green', go: () => onNavigate('stats') },
   };
 
@@ -193,14 +195,14 @@ export function HomePage({
       <section key="notices" className="page-card">
         <div className="page-card-head">
           <h2>提醒与消息</h2>
-          <span className="home-head-hint">{s.unread} 条未读</span>
-          <button className="link-btn" onClick={() => onNavigate('inbox')}>收件箱 ›</button>
+          <span className="home-head-hint">消息中心 {s.unread} 条未读</span>
+          <button className="link-btn" onClick={() => onNavigate('inbox')}>消息中心 ›</button>
         </div>
         <div className="page-card-body">
           {data.notices.filter((n) => !noticeRead.has(n.id)).length === 0
             ? <div className="empty">暂无未读提醒</div>
             : data.notices.filter((n) => !noticeRead.has(n.id)).map((n) => (
-              <div key={n.id} className="home-notice" onClick={() => openNotice(n.id, n.taskId)}>
+              <div key={n.id} className="home-notice" onClick={() => openNotice(n)}>
                 <span className={`badge badge-${n.type.toLowerCase()}`}>{NOTICE_LABEL[n.type] ?? n.type}</span>
                 <div className="home-task-main"><strong>{n.title}</strong><small>{n.code ? `${n.code} · ` : ''}{time(n.createdAt)}</small></div>
               </div>
@@ -226,7 +228,7 @@ export function HomePage({
     );
     if (mod === 'recent') return (
       <section key="recent" className="page-card">
-        <div className="page-card-head"><h2>最近动态</h2><button className="link-btn" onClick={() => onNavigate('messages')}>私信 ›</button></div>
+        <div className="page-card-head"><h2>最近动态</h2><button className="link-btn" onClick={() => onNavigate('messages')}>会话 ›</button></div>
         <div className="page-card-body">
           {data.recent.length === 0 ? <div className="empty">暂无动态</div> : data.recent.map((a) => (
             <div key={a.id} className={`home-activity${a.taskId ? ' clickable-row' : ''}`} onClick={() => a.taskId && onOpenTask(a.taskId)}>

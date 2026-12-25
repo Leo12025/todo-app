@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppConfig, User, Project } from '@shared/types';
+import type { AppConfig, UnreadSummary, User, Project } from '@shared/types';
 import { api } from '../api';
 
 type InboxItem = {
@@ -26,45 +26,65 @@ function Card({ title, actions, children }: { title: string; actions?: React.Rea
   );
 }
 
-export function InboxPage({ users, onOpenTask }: { users: UserLite[]; onOpenTask: (id: string) => void }) {
+export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, embedded }: {
+  users: UserLite[]; onOpenTask: (id: string) => void;
+  onOpenConversation?: (id: string) => void; onChanged?: () => void; embedded?: boolean;
+}) {
   const [items, setItems] = useState<InboxItem[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('ALL');
   const [markAllBusy, setMarkAllBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { api.get<InboxItem[]>('/inbox').then(setItems).catch(() => setItems([])); }, []);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
-  const label: Record<string, string> = { ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言', MENTIONED: '消息提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期' };
+  const label: Record<string, string> = {
+    ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言',
+    DIRECT_MESSAGE: '私信提醒', MENTIONED: '消息提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期',
+  };
   const unreadCount = items.filter((i) => !i.isRead).length;
+  const noticeUnread = items.filter((i) => !i.conversationId && !i.isRead).length;
   const shown = items.filter((i) => filter === 'ALL' || !i.isRead);
+  const titleOf = (i: InboxItem) => {
+    const base = i.payload.title ?? i.payload.content ?? '任务动态';
+    return i.conversationId && i.payload.senderId ? `${name(i.payload.senderId)}：${i.payload.content ?? base}` : base;
+  };
+  const open = (i: InboxItem) => {
+    // 会话提醒直达对应会话，任务通知仍跳任务详情
+    if (i.conversationId && onOpenConversation) onOpenConversation(i.conversationId);
+    else if (i.taskId) onOpenTask(i.taskId);
+    api.patch(`/inbox/${i.id}/read`, {}).then(() => {
+      setItems((xs) => xs.map((x) => x.id === i.id ? { ...x, isRead: true } : x));
+      onChanged?.();
+    }).catch(() => {});
+  };
   const markAllRead = async () => {
-    if (markAllBusy || !unreadCount) return;
+    if (markAllBusy || !noticeUnread) return;
     setMarkAllBusy(true); setError('');
     try {
       await api.post('/inbox/read-all', {});
-      setItems((xs) => xs.map((x) => ({ ...x, isRead: true })));
+      setItems((xs) => xs.map((x) => x.conversationId ? x : { ...x, isRead: true }));
+      onChanged?.();
     } catch (e) { setError(e instanceof Error ? e.message : '操作失败'); }
     finally { setMarkAllBusy(false); }
   };
-  return (
-    <div className="page">
+  const card = (
       <Card title="收件箱" actions={<div className="toolbar"><button className={filter === 'ALL' ? 'on' : ''} onClick={() => setFilter('ALL')}>全部</button><button className={filter === 'UNREAD' ? 'on' : ''} onClick={() => setFilter('UNREAD')}>未读 {unreadCount}</button></div>}>
         {filter === 'UNREAD' && unreadCount > 0 && (
           <div className="toolbar" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-            <span className="home-head-hint">共 {unreadCount} 条未读消息</span>
-            <button className="primary small" disabled={markAllBusy} onClick={markAllRead}>{markAllBusy ? '处理中…' : '一键全部已读'}</button>
+            <span className="home-head-hint">共 {unreadCount} 条未读消息{unreadCount > noticeUnread ? `（含 ${unreadCount - noticeUnread} 条会话提醒，请在会话中查看）` : ''}</span>
+            <button className="primary small" disabled={markAllBusy || !noticeUnread} onClick={markAllRead}>{markAllBusy ? '处理中…' : '一键全部已读（通知）'}</button>
           </div>
         )}
         {error && <div className="inline-error">{error}</div>}
         {shown.length === 0 ? <div className="empty">暂无消息</div> : shown.map((i) => (
-          <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`} onClick={() => { if (i.taskId) onOpenTask(i.taskId); api.patch(`/inbox/${i.id}/read`, {}).then(() => setItems((xs) => xs.map((x) => x.id === i.id ? { ...x, isRead: true } : x))); }}>
+          <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`} onClick={() => open(i)}>
             <span className={`badge badge-${i.type.toLowerCase()}`}>{label[i.type] ?? i.type}</span>
-            <div className="list-item-main"><strong>{i.payload.title ?? i.payload.content ?? '任务动态'}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}</small></div>
+            <div className="list-item-main"><strong>{titleOf(i)}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}</small></div>
             <time>{time(i.createdAt)}</time>
           </div>
         ))}
       </Card>
-    </div>
   );
+  return embedded ? <>{card}</> : <div className="page">{card}</div>;
 }
 
 export function ActivitiesPage({ users, projects }: { users: UserLite[]; projects: Project[] }) {
@@ -100,7 +120,10 @@ export function ActivitiesPage({ users, projects }: { users: UserLite[]; project
 type Conversation = { id: string; type: 'DIRECT' | 'GROUP'; name?: string; memberIds: string[]; lastMessage: string; unread: number; lastMessageAt: string };
 type ChatMessage = { id: string; conversationId: string; senderId: string; content: string; createdAt: string };
 
-export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string }) {
+export function MessagesPage({ users, meId, initialConversationId, onChanged, embedded }: {
+  users: UserLite[]; meId: string; initialConversationId?: string;
+  onChanged?: () => void; embedded?: boolean;
+}) {
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [active, setActive] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -113,9 +136,20 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
   const [mobileChat, setMobileChat] = useState(false);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
 
-  const loadConvs = () => api.get<Conversation[]>('/conversations').then((cs) => { setConvs(cs); if (!active && cs.length) setActive(cs[0].id); });
+  // 从收件箱/工作台跳转过来时按 ?conversation= 选中会话，会话不存在则回落到第一条
+  const loadConvs = () => api.get<Conversation[]>('/conversations').then((cs) => {
+    setConvs(cs);
+    const wanted = initialConversationId && cs.some((c) => c.id === initialConversationId) ? initialConversationId : '';
+    setActive((cur) => wanted || (cur && cs.some((c) => c.id === cur) ? cur : (cs[0]?.id ?? '')));
+    if (wanted) setMobileChat(true);
+  });
   useEffect(() => { loadConvs().catch(() => {}); }, []);
-  useEffect(() => { if (active) { api.get<ChatMessage[]>(`/conversations/${active}/messages`).then(setMessages).catch(() => setMessages([])); api.patch(`/conversations/${active}/read`, {}).then(loadConvs); } }, [active]);
+  useEffect(() => {
+    if (active) {
+      api.get<ChatMessage[]>(`/conversations/${active}/messages`).then(setMessages).catch(() => setMessages([]));
+      api.patch(`/conversations/${active}/read`, {}).then(loadConvs).then(() => onChanged?.()).catch(() => {});
+    }
+  }, [active]);
 
   const send = async () => {
     if (!draft.trim() || !active) return;
@@ -142,7 +176,7 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
 
   const current = convs.find((c) => c.id === active);
   return (
-    <div className={`page messages-page${mobileChat && current ? ' chat-open' : ''}`}>
+    <div className={`${embedded ? '' : 'page '}messages-page${mobileChat && current ? ' chat-open' : ''}`}>
       <div className="msg-sidebar">
         <div className="msg-side-head"><strong>消息</strong><button onClick={() => setNewOpen(!newOpen)}>+ 新建</button></div>
         {newOpen && <div className="new-conv">
@@ -165,6 +199,29 @@ export function MessagesPage({ users, meId }: { users: UserLite[]; meId: string 
           <div className="msg-composer"><input placeholder="发消息... （输入 @ 提及成员）" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} /><button onClick={send}>发送</button></div>
         </>}
       </div>
+    </div>
+  );
+}
+
+// 消息中心：一个入口、两个 Tab；/inbox 与 /messages 深链分别落到对应 Tab
+export type MessageCenterTab = 'notices' | 'chats';
+export function MessageCenterPage({ tab, onTabChange, unread, users, meId, onOpenTask, onOpenConversation, conversationId, onChanged }: {
+  tab: MessageCenterTab; onTabChange: (tab: MessageCenterTab) => void; unread: UnreadSummary;
+  users: UserLite[]; meId: string; onOpenTask: (id: string) => void;
+  onOpenConversation: (id: string) => void; conversationId?: string; onChanged?: () => void;
+}) {
+  return (
+    <div className="page message-center-page">
+      <div className="msg-center-head">
+        <div><h2>消息中心</h2><span className="home-head-hint">任务通知与会话消息集中处理</span></div>
+        <div className="segmented">
+          <button className={tab === 'notices' ? 'on' : ''} onClick={() => onTabChange('notices')}>通知{unread.notices ? ` ${unread.notices}` : ''}</button>
+          <button className={tab === 'chats' ? 'on' : ''} onClick={() => onTabChange('chats')}>会话{unread.chats ? ` ${unread.chats}` : ''}</button>
+        </div>
+      </div>
+      {tab === 'notices'
+        ? <InboxPage embedded users={users} onOpenTask={onOpenTask} onOpenConversation={onOpenConversation} onChanged={onChanged} />
+        : <MessagesPage embedded users={users} meId={meId} initialConversationId={conversationId} onChanged={onChanged} />}
     </div>
   );
 }

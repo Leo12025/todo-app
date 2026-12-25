@@ -4,6 +4,7 @@ import { actor as currentActor } from '../auth.js';
 import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js';
 import { businessToday } from '../env.js';
 import { visibleProjectWhere, visibleTaskProjectWhere } from '../visibility.js';
+import { computeUnread, dmInboxPayload, isConversationMember } from '../messageCenter.js';
 import { validDate } from '../validation.js';
 import { listNotes } from '../notes.js';
 import type { AuthUser } from '../auth.js';
@@ -101,15 +102,24 @@ home.get('/home', (req, res) => {
   const doneToday = projectDoneToday + personalDoneToday;
 
   const noticeRows = db.prepare(`SELECT * FROM inbox WHERE user_id = ? AND is_read = 0
-    ORDER BY created_at DESC LIMIT ?`).all(me, layout.noticeLimit) as Record<string, unknown>[];
-  const notices: HomeNotice[] = noticeRows.map((r) => {
+    ORDER BY created_at DESC LIMIT ?`).all(me, layout.noticeLimit + 5) as Record<string, unknown>[];
+  const notices: HomeNotice[] = noticeRows.flatMap((r) => {
+    const conversationId = (r.conversation_id as string) || undefined;
+    if (conversationId && !isConversationMember(conversationId, me)) return [];
     const p = JSON.parse(r.payload as string) as Record<string, string>;
-    return {
+    const dm = conversationId ? dmInboxPayload(conversationId) : {};
+    const senderName = dm.senderId
+      ? (db.prepare('SELECT name FROM users WHERE id=?').get(dm.senderId) as { name: string } | undefined)?.name
+      : '';
+    return [{
       id: r.id as string, type: r.type as string, taskId: (r.task_id as string) ?? undefined,
-      title: p.title ?? p.content ?? '任务动态', code: p.code, createdAt: r.created_at as string,
-    };
-  });
-  const unread = (db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id = ? AND is_read = 0').get(me) as { n: number }).n;
+      conversationId, senderId: dm.senderId,
+      title: p.title ?? p.content ?? (dm.content ? (senderName ? `${senderName}：${dm.content}` : dm.content) : '任务动态'),
+      code: p.code, createdAt: r.created_at as string,
+    }];
+  }).slice(0, layout.noticeLimit);
+  // 与顶栏、企微工作台共用同一口径：通知未读 + 会话未读
+  const unread = computeUnread(me).total;
 
   const activityRows = db.prepare(`SELECT a.*, u.name AS actor_name, p.name AS project_name
     FROM activities a LEFT JOIN users u ON u.id = a.actor_id JOIN projects p ON p.id = a.project_id

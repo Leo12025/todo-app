@@ -10,6 +10,7 @@ import { validateTaskFields, userExists, type TaskPatch } from '../validation.js
 import { normalizeSubtasks, sameSubtasks, suggestSubtasksFromRules, subtaskStats } from '@shared/subtasks';
 import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken, suggestProjectPrefixes } from '../projectPrefix.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
+import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, dmInboxPayload, isConversationMember, lastMessageOf } from '../messageCenter.js';
 import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
 import {
   canViewProject, guardProjectView, guardProjectWrite, guardProjectTaskWrite, guardTaskView, guardTaskWrite,
@@ -828,22 +829,45 @@ api.get('/inbox', (req, res) => {
   const visCond = vis.sql.replace(/^\s*AND\s+/, '');
   // 管理员的可见性条件为空，不能拼出空的 OR () 子句
   const extra = visCond ? ` AND (i.task_id IS NULL OR i.task_id='' OR (${visCond}))` : '';
+  const me = currentActor(req);
   const rows = db.prepare(`SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id
     WHERE i.user_id=?${extra}
-    ORDER BY i.created_at DESC LIMIT 100`).all(currentActor(req), ...vis.params) as Record<string, unknown>[];
-  res.json(ok(rows.map((r) => ({
-    id: r.id, userId: r.user_id, type: r.type, taskId: r.task_id,
-    payload: JSON.parse(r.payload as string), isRead: !!r.is_read, createdAt: r.created_at,
-  }))));
+    ORDER BY i.created_at DESC LIMIT 100`).all(me, ...vis.params) as Record<string, unknown>[];
+  // 会话提醒：校验成员身份、返回会话指针，并从 messages 富化展示内容
+  res.json(ok(rows
+    .filter((r) => !r.conversation_id || isConversationMember(r.conversation_id as string, me))
+    .map((r) => ({
+      id: r.id, userId: r.user_id, type: r.type, taskId: r.task_id,
+      conversationId: r.conversation_id ?? undefined,
+      payload: r.conversation_id
+        ? { ...JSON.parse(r.payload as string), ...dmInboxPayload(r.conversation_id as string) }
+        : JSON.parse(r.payload as string),
+      isRead: !!r.is_read, createdAt: r.created_at,
+    }))));
 });
 
 api.post('/inbox/read-all', (req, res) => {
-  const result = db.prepare('UPDATE inbox SET is_read=1 WHERE user_id=? AND is_read=0').run(currentActor(req));
+  // 私信提醒由会话已读状态驱动，一键全部已读不能制造「假已读」
+  const result = db.prepare('UPDATE inbox SET is_read=1 WHERE user_id=? AND is_read=0 AND conversation_id IS NULL').run(currentActor(req));
   res.json(ok({ updated: result.changes }));
 });
 
 api.patch('/inbox/:id/read', (req, res) => {
-  db.prepare('UPDATE inbox SET is_read=1 WHERE id=? AND user_id=?').run(req.params.id, currentActor(req));
+  const me = currentActor(req);
+  db.transaction(() => {
+    const row = db.prepare('SELECT conversation_id FROM inbox WHERE id=? AND user_id=?').get(req.params.id, me) as { conversation_id: string | null } | undefined;
+    db.prepare('UPDATE inbox SET is_read=1 WHERE id=? AND user_id=?').run(req.params.id, me);
+    const convId = row?.conversation_id;
+    if (!convId || !isConversationMember(convId, me)) return;
+    // 从收件箱点开私信提醒等价于读完整个会话：推进水位线并清掉该会话的其它提醒
+    const at = lastMessageOf(convId)?.created_at ?? now();
+    db.prepare(`INSERT INTO conversation_reads (conversation_id,user_id,last_read_at) VALUES (?,?,?)
+      ON CONFLICT(conversation_id,user_id) DO UPDATE SET
+        last_read_at=CASE WHEN excluded.last_read_at>conversation_reads.last_read_at THEN excluded.last_read_at ELSE conversation_reads.last_read_at END`)
+      .run(convId, me, at);
+    db.prepare(`UPDATE inbox SET is_read=1 WHERE user_id=? AND conversation_id=? AND type IN (${DM_INBOX_TYPE_SQL})`)
+      .run(me, convId, ...DM_INBOX_TYPES);
+  })();
   res.json(ok({ id: req.params.id }));
 });
 

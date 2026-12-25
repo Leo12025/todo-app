@@ -833,3 +833,97 @@ test('自己的操作不给自己生成收件箱提醒', async () => {
     db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
   }
 });
+
+test('消息中心：私信提醒聚合、会话直达与未读双向同步', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { social } = await import('../server/routes/social.ts');
+  const { messageCenter, computeUnread } = await import('../server/messageCenter.ts');
+  const a = { id: 'u-mc-a', name: '消息甲', role: 'admin' as const };
+  const b = { id: 'u-mc-b', name: '消息乙', role: 'member' as const };
+  const ts = new Date().toISOString();
+  const insertUser = 'INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)';
+  db.prepare(insertUser).run(a.id, a.name, 'mc_a', a.role, null, '[]', ts);
+  db.prepare(insertUser).run(b.id, b.name, 'mc_b', b.role, null, '[]', ts);
+  db.prepare('DELETE FROM inbox WHERE user_id IN (?,?)').run(a.id, b.id);
+  db.prepare('DELETE FROM conversation_reads WHERE user_id IN (?,?)').run(a.id, b.id);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.authUser = req.header('x-test-actor') === b.id ? b : a;
+    next();
+  });
+  app.use('/api', api, social, messageCenter);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = async (method: string, url: string, body?: unknown, actor = a.id) => {
+    const res = await fetch(`${base}${url}`, {
+      method, headers: { 'content-type': 'application/json', 'x-test-actor': actor }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, data: (await res.json() as { data: unknown }).data };
+  };
+  const dmNotices = () => db.prepare(`SELECT id, type, payload, is_read, created_at FROM inbox WHERE user_id=? AND conversation_id=?`).all(b.id, convId) as { id: string; type: string; payload: string; is_read: number; created_at: string }[];
+  let convId = '';
+  try {
+    const conv = (await call('POST', '/conversations', { type: 'DIRECT', memberIds: [b.id] })).data as { id: string };
+    convId = conv.id;
+
+    // 私信提醒只存会话指针，且同一会话窗口内聚合为一条
+    assert.equal((await call('POST', `/conversations/${convId}/messages`, { content: '第一条' })).status, 200);
+    assert.equal(dmNotices().length, 1);
+    assert.equal(dmNotices()[0].type, 'DIRECT_MESSAGE');
+    assert.equal(dmNotices()[0].payload, '{}');
+    const first = dmNotices()[0];
+    assert.equal((await call('POST', `/conversations/${convId}/messages`, { content: '第二条' })).status, 200);
+    assert.equal(dmNotices().length, 1);
+    assert.equal(dmNotices()[0].id, first.id);
+    assert.ok(dmNotices()[0].created_at >= first.created_at);
+
+    // 收件箱返回会话指针，并从 messages 富化正文与发送人
+    const items = (await call('GET', '/inbox', undefined, b.id)).data as { conversationId?: string; payload: Record<string, string>; isRead: boolean }[];
+    const dm = items.find((i) => i.conversationId === convId);
+    assert.ok(dm);
+    assert.equal(dm!.payload.content, '第二条');
+    assert.equal(dm!.payload.senderId, a.id);
+    assert.equal(dm!.isRead, false);
+
+    // 一键全部已读不制造「假已读」：只清任务通知
+    db.prepare('INSERT INTO inbox (id,user_id,type,payload,created_at) VALUES (?,?,?,?,?)')
+      .run('inbox-mc-task', b.id, 'ASSIGNED', '{}', ts);
+    assert.equal((await call('POST', '/inbox/read-all', {}, b.id)).status, 200);
+    assert.equal(dmNotices()[0].is_read, 0);
+    assert.equal((db.prepare('SELECT is_read FROM inbox WHERE id=?').get('inbox-mc-task') as { is_read: number }).is_read, 1);
+    assert.equal(computeUnread(b.id).chats, 2);
+
+    // 会话已读同步清掉收件箱私信提醒
+    assert.equal((await call('PATCH', `/conversations/${convId}/read`, {}, b.id)).status, 200);
+    assert.equal(dmNotices()[0].is_read, 1);
+    assert.equal(computeUnread(b.id).total, 0);
+
+    // 反向：收件箱点开私信提醒等价于读完整个会话
+    assert.equal((await call('POST', `/conversations/${convId}/messages`, { content: '第三条' })).status, 200);
+    assert.equal(computeUnread(b.id).chats, 1);
+    const fresh = dmNotices().find((n) => n.is_read === 0);
+    assert.ok(fresh);
+    assert.equal((await call('PATCH', `/inbox/${fresh!.id}/read`, {}, b.id)).status, 200);
+    assert.equal(computeUnread(b.id).chats, 0);
+    assert.equal(dmNotices().every((n) => n.is_read === 1), true);
+
+    // 成员被移出会话后，历史提醒不再出现在收件箱与工作台
+    db.prepare('UPDATE conversations SET member_ids=? WHERE id=?').run(JSON.stringify([a.id]), convId);
+    const filtered = (await call('GET', '/inbox', undefined, b.id)).data as { conversationId?: string }[];
+    assert.equal(filtered.some((i) => i.conversationId), false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.prepare('DELETE FROM messages WHERE conversation_id=?').run(convId);
+    db.prepare('DELETE FROM conversations WHERE id=?').run(convId);
+    db.prepare('DELETE FROM inbox WHERE user_id IN (?,?)').run(a.id, b.id);
+    db.prepare('DELETE FROM conversation_reads WHERE user_id IN (?,?)').run(a.id, b.id);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
+  }
+});

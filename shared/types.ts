@@ -376,9 +376,17 @@ export interface HomeNotice {
   id: string;
   type: string;
   taskId?: string;
+  conversationId?: string;
+  senderId?: string;
   title: string;
   code?: string;
   createdAt: string;
+}
+// 消息中心统一未读口径：通知未读 + 会话未读
+export interface UnreadSummary {
+  notices: number;
+  chats: number;
+  total: number;
 }
 export interface HomeActivity {
   id: string;

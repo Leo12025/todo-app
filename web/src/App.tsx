@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSet, TaskStatus, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSet, TaskStatus, UnreadSummary, User } from '@shared/types';
 import { api } from './api';
-import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
+import { ActivitiesPage, MessageCenterPage, ConfigPage, type MessageCenterTab } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
 import { ReportsPage } from './pages/Reports';
 import { NotesPage } from './pages/Notes';
@@ -177,6 +177,9 @@ export default function App() {
   const [aiBusy, setAiBusy] = useState(false);
   const [suggestionSource, setSuggestionSource] = useState<'ai' | 'rule'>('ai');
   const [subtaskDraft, setSubtaskDraft] = useState('');
+  // 消息中心：统一未读口径与跨 Tab 的会话深链
+  const [unread, setUnread] = useState<UnreadSummary>({ notices: 0, chats: 0, total: 0 });
+  const [centerConversation, setCenterConversation] = useState('');
   const selectedTagIdsRef = useRef<string[]>([]);
   selectedTagIdsRef.current = selectedTagIds;
 
@@ -197,7 +200,7 @@ export default function App() {
   };
 
   const reloadBase = async () => {
-    const [p, col, u, c, tg, ts, homeLayout] = await Promise.all([
+    const [p, col, u, c, tg, ts, homeLayout, unreadSummary] = await Promise.all([
       api.get<Project[]>('/projects'),
       api.get<ProjectCollection[]>('/collections'),
       api.get<User[]>('/users'),
@@ -205,10 +208,16 @@ export default function App() {
       api.get<TagGroup[]>('/tag-groups'),
       api.get<Tag[]>('/tags'),
       api.get<{ layout: { dueSoonDays: number } }>('/home/layout').catch(() => ({ layout: { dueSoonDays: 3 } })),
+      api.get<UnreadSummary>('/message-center/unread').catch(() => ({ notices: 0, chats: 0, total: 0 })),
     ]);
     setProjects(p); setCollections(col); setUsers(u); setConfig(c); setTagGroups(tg); setTags(ts);
+    setUnread(unreadSummary);
     setHomeDueSoonDays(homeLayout?.layout?.dueSoonDays ?? 3);
     return p;
+  };
+
+  const refreshUnread = () => {
+    api.get<UnreadSummary>('/message-center/unread').then(setUnread).catch(() => {});
   };
 
   const [route, setRoute] = useState(location.pathname);
@@ -221,6 +230,7 @@ export default function App() {
         setNav('tasks'); go('/tasks', true); return;
       }
       if (NAV_KEYS.includes(key)) setNav(key);
+      if (key === 'messages') setCenterConversation(new URLSearchParams(location.search).get('conversation') ?? '');
       if (key === 'tasks') {
         setTaskRouteId(seg[1] ?? '');
         // 前进/后退到其他项目时，任务数据与当前项目要一起同步
@@ -249,7 +259,14 @@ export default function App() {
   const navigate = (key: NavKey) => {
     setNav(key);
     if (key === 'tasks' || key === 'calendar') setTaskRouteId('');
+    if (key === 'messages') setCenterConversation('');
     go(key === 'home' ? '/' : `/${key}`);
+  };
+
+  // 消息中心两个 Tab 复用 /inbox 与 /messages 深链，手动切换时不带会话参数
+  const changeCenterTab = (tab: MessageCenterTab) => {
+    if (tab === 'chats') setCenterConversation('');
+    navigate(tab === 'notices' ? 'inbox' : 'messages');
   };
 
   const openMyTasks = (filter: MyTaskFilter = 'open') => {
@@ -288,8 +305,12 @@ export default function App() {
     setMe(u);
     setNav(valid ? key : 'home');
     setTaskRouteId(key === 'tasks' ? (seg[1] ?? '') : '');
+    // 刷新 /messages?conversation=... 时仍停在对应会话
+    const conversationParam = qs.get('conversation');
+    if (conversationParam) { setCenterConversation(conversationParam); setNav('messages'); }
     if (adminOnly && u.role !== 'admin') setError('需要管理员权限');
-    go(valid ? location.pathname : (adminOnly ? '/tasks' : '/'), replace);
+    const path = valid ? `${location.pathname}${location.search}` : (adminOnly ? '/tasks' : '/');
+    go(conversationParam && key !== 'messages' ? `/messages?conversation=${encodeURIComponent(conversationParam)}` : path, replace);
     if (qs.get('view') === 'reports' && ['day', 'week', 'month'].includes(qs.get('period') ?? '')) {
       setNav('reports'); go('/reports', true);
     }
@@ -651,6 +672,13 @@ export default function App() {
     } catch (e) { setError(e instanceof Error ? e.message : '任务打开失败'); }
   };
 
+  // 私信提醒直达消息中心的会话 Tab 并选中对应会话
+  const openConversation = (conversationId: string) => {
+    setCenterConversation(conversationId);
+    setNav('messages');
+    go(`/messages?conversation=${encodeURIComponent(conversationId)}`);
+  };
+
   const saveConfig = async (next: AppConfig) => {
     const saved = await api.patch<AppConfig>('/config', next);
     setConfig(saved);
@@ -737,8 +765,9 @@ export default function App() {
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
           <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}>个人空间</button>
           <button className={nav === 'notes' ? 'active' : ''} onClick={() => navigate('notes')}>笔记</button>
-          <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}>收件箱</button>
-          <button className={nav === 'messages' ? 'active' : ''} onClick={() => navigate('messages')}>私信</button>
+          <button className={nav === 'inbox' || nav === 'messages' ? 'active' : ''} onClick={() => navigate('inbox')}>
+            消息{unread.total > 0 && <span className="nav-badge">{unread.total > 99 ? '99+' : unread.total}</span>}
+          </button>
           <button className={nav === 'stats' ? 'active' : ''} onClick={() => { navigate('stats'); track('nav_stats'); }}>统计</button>
           <button className={nav === 'reports' ? 'active' : ''} onClick={() => { navigate('reports'); track('nav_reports'); }}>报告</button>
           <button className={nav === 'activities' ? 'active' : ''} onClick={() => { navigate('activities'); track('nav_activities'); }}>操作记录</button>
@@ -767,6 +796,7 @@ export default function App() {
         onOpenCalendar={openCalendarFromHome}
         onOpenNote={(id) => { setNoteFocusId(id); navigate('notes'); }}
         onOpenMyTasks={openMyTasks}
+        onOpenConversation={openConversation}
       />}
       {nav === 'myTasks' && <MyTasksPage filter={myTaskFilter} statuses={config?.task.statuses} onFilterChange={setMyTaskFilter}
         dueSoonDays={homeDueSoonDays}
@@ -808,9 +838,12 @@ export default function App() {
       {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
       {nav === 'notes' && <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
         initialNoteId={noteFocusId} onFocusHandled={() => setNoteFocusId('')} />}
-      {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
+      {(nav === 'inbox' || nav === 'messages') && <MessageCenterPage
+        key={nav === 'messages' ? `chats:${centerConversation}` : 'notices'}
+        tab={nav === 'inbox' ? 'notices' : 'chats'} onTabChange={changeCenterTab} unread={unread}
+        users={users} meId={me.id} onOpenTask={openTaskById}
+        onOpenConversation={openConversation} conversationId={centerConversation} onChanged={refreshUnread} />}
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
-      {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
       {nav === 'stats' && <StatsPage projects={projects} projectId={projectId} />}
       {nav === 'reports' && <ReportsPage isAdmin={isAdmin} onOpenTask={(id) => void openTaskById(id)}
         onOpenRecord={(pid, version) => {
@@ -1142,12 +1175,14 @@ export default function App() {
         <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}><span>⌂</span>工作台</button>
         <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}><span>☰</span>任务</button>
         <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}><span>☑</span>个人空间</button>
-        <button className={nav === 'inbox' ? 'active' : ''} onClick={() => navigate('inbox')}><span>▣</span>收件箱</button>
-        <button className={mobileMore || ['calendar', 'messages', 'stats', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
+        <button className={nav === 'inbox' || nav === 'messages' ? 'active' : ''} onClick={() => navigate('inbox')}>
+          <span>▣</span>消息{unread.total > 0 && <i className="mobile-nav-badge">{unread.total > 99 ? '99+' : unread.total}</i>}
+        </button>
+        <button className={mobileMore || ['calendar', 'stats', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
           onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
         {mobileMore && <div className="mobile-more">
           <button onClick={() => { navigate('calendar'); setMobileMore(false); }}>日历</button>
-          <button onClick={() => { navigate('messages'); setMobileMore(false); }}>私信</button>
+          <button onClick={() => { navigate('messages'); setMobileMore(false); }}>会话消息</button>
           <button onClick={() => { navigate('stats'); setMobileMore(false); }}>统计看板</button>
           <button onClick={() => { navigate('reports'); setMobileMore(false); }}>报告中心</button>
           <button onClick={() => { navigate('notes'); setMobileMore(false); }}>笔记</button>
