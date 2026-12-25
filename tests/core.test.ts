@@ -8,8 +8,10 @@ import { foldActivities } from '../server/eventFold.ts';
 import { periodWindow, buildReport, saveReport, listReports } from '../server/reports.ts';
 import { createNote, updateNote, listNotes, getNote, pinNote, deleteNote, listRevisions, restoreRevision, noteToTask, createNoteFromWeCom, notesByTask } from '../server/notes.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
-import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
+import { getConfig, saveConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
   DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
+import { validateSubtasksFormat, normalizeSubtasks, subtaskStats, sameSubtasks, parseRuleTitles, suggestSubtasksFromRules } from '@shared/subtasks';
+import type { Subtask, Task } from '@shared/types';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
 import { buildWeComAppMessage, buildWeComWebhookMessage } from '../server/wecomMessages.ts';
@@ -600,5 +602,134 @@ test('三态顺向免确认、回退/重开需二次确认', () => {
     assert.match(asked[1], /已验收/);
   } finally {
     delete (globalThis as unknown as { window?: unknown }).window;
+  }
+});
+
+test('子任务校验、归一化、进度统计与规则建议', () => {
+  const config = getConfig();
+  assert.equal(validateTaskFields({ title: '任务', subtasks: [{ title: '核对资料' }] }, config), null);
+  assert.equal(validateTaskFields({ status: 'TODO', subtasks: [] }, config, { partial: true }), null);
+  assert.equal(validateTaskFields({ status: 'TODO', subtasks: 'bad' }, config, { partial: true }), '子任务格式无效');
+  assert.equal(validateTaskFields({ status: 'TODO', subtasks: [{}] }, config, { partial: true }), '子任务标题不能为空');
+  assert.equal(validateTaskFields({ status: 'TODO', subtasks: [{ title: 'x'.repeat(201) }] }, config, { partial: true }), '子任务标题不能超过 200 字');
+  assert.equal(validateTaskFields({ status: 'TODO', subtasks: [{ title: '甲', done: 'yes' }] }, config, { partial: true }), '子任务完成状态无效');
+  assert.equal(validateTaskFields({ status: 'TODO', subtasks: Array.from({ length: 51 }, (_, i) => ({ title: `子${i}` })) }, config, { partial: true }), '子任务最多 50 条');
+  assert.equal(validateSubtasksFormat([{ id: 'bad id!!', title: '甲' }]), '子任务标识无效');
+
+  const list = normalizeSubtasks([
+    { title: '  核对资料  ' },
+    { id: 's1', title: '确认签字', done: true },
+    { id: 's1', title: '补充归档' },
+  ]);
+  assert.equal(list.length, 3);
+  assert.equal(list[0].title, '核对资料');
+  assert.equal(list[0].done, false);
+  assert.match(list[0].id, /^sub-/);
+  assert.equal(list[1].done, true);
+  assert.notEqual(list[1].id, list[2].id);
+  assert.deepEqual(subtaskStats(list), { total: 3, done: 1, percent: 33 });
+  assert.deepEqual(subtaskStats([]), { total: 0, done: 0, percent: 0 });
+  assert.equal(sameSubtasks(list, [...list].reverse()), true);
+  assert.equal(sameSubtasks(list, list.map((s) => ({ ...s, done: !s.done }))), false);
+  assert.deepEqual(parseRuleTitles('核对资料、确认签字，补充归档\n提交'), ['核对资料', '确认签字', '补充归档', '提交']);
+
+  const rules = [
+    { id: 'r1', field: 'subtasks' as const, keyword: ['清单', '检查'], value: '核对资料、确认签字', enabled: true },
+    { id: 'r2', field: 'subtasks' as const, keyword: ['核对'], value: '重复项', enabled: true },
+    { id: 'r3', field: 'priority' as const, keyword: ['清单'], value: 'HIGH', enabled: true },
+    { id: 'r4', field: 'subtasks' as const, keyword: ['清单'], value: '禁用项', enabled: false },
+  ];
+  const drafts = suggestSubtasksFromRules({ title: '上线前检查清单' }, rules, [list[0]]);
+  assert.deepEqual(drafts.map((s) => s.title), ['确认签字']);
+  assert.equal(drafts[0].done, false);
+  assert.deepEqual(suggestSubtasksFromRules({ title: '普通任务' }, rules), []);
+
+  const cfg = structuredClone(config);
+  cfg.task.subtasks.rules = rules.filter((r) => r.field === 'subtasks');
+  cfg.task.subtasks.autoSuggest = true;
+  assert.equal(validateConfig(cfg), null);
+  cfg.task.subtasks.rules = [{ id: 'bad', field: 'priority', keyword: ['x'], value: 'y', enabled: true }];
+  assert.equal(validateConfig(cfg), '子任务规则字段无效');
+});
+
+test('子任务接口：创建、更新、规则建议与 SUBTASK_CHANGED 审计', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const admin = db.prepare(`SELECT id, name, role FROM users WHERE role='admin' LIMIT 1`).get() as { id: string; name: string; role: 'admin' };
+  assert.ok(admin);
+  const projectId = 'p-subtask-test';
+  db.prepare(`INSERT OR REPLACE INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,created_at,visibility)
+    VALUES (?,?,?,?,?,?,?, 'public')`).run(projectId, '子任务测试项目', 'SUBTEST', 1, admin.id, JSON.stringify([admin.id]), new Date().toISOString());
+  const project = { id: projectId };
+  const originalConfig = getConfig();
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = admin; next(); });
+  app.use('/api', api);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const post = (url: string, body: unknown) => fetch(`${base}${url}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const patch = (url: string, body: unknown) => fetch(`${base}${url}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  let taskId = '';
+  try {
+    const createdRes = await post('/tasks', {
+      projectId: project.id, title: '子任务接口测试',
+      subtasks: [{ title: '核对资料' }, { id: 's-ok', title: '确认签字', done: true }],
+    });
+    assert.equal(createdRes.status, 200);
+    const created = await createdRes.json() as { data: Task };
+    taskId = created.data.id;
+    assert.deepEqual(created.data.subtasks?.map((s) => [s.title, s.done]), [['核对资料', false], ['确认签字', true]]);
+
+    const invalid = await patch(`/tasks/${taskId}`, { subtasks: [{ title: '' }] });
+    assert.equal(invalid.status, 400);
+
+    const next = [...(created.data.subtasks ?? []), { title: '补充归档', done: false }];
+    const updatedRes = await patch(`/tasks/${taskId}`, { subtasks: next });
+    assert.equal(updatedRes.status, 200);
+    const updated = await updatedRes.json() as { data: Task };
+    assert.equal(updated.data.subtasks?.length, 3);
+    const act = db.prepare(`SELECT payload FROM activities WHERE task_id=? AND type='SUBTASK_CHANGED'`).get(taskId) as { payload: string } | undefined;
+    assert.ok(act);
+    assert.deepEqual(JSON.parse(act.payload).done, 1);
+    assert.equal(JSON.parse(act.payload).total, 3);
+
+    // 未变化时不应重复写审计
+    const beforeCount = (db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE task_id=? AND type='SUBTASK_CHANGED'`).get(taskId) as { n: number }).n;
+    await patch(`/tasks/${taskId}`, { subtasks: updated.data.subtasks });
+    const afterCount = (db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE task_id=? AND type='SUBTASK_CHANGED'`).get(taskId) as { n: number }).n;
+    assert.equal(afterCount, beforeCount);
+
+    // 关闭自动建议时不返回草稿；开启并按规则命中时返回草稿且不写库
+    const off = await post('/tasks/suggest-subtasks', { title: '上线前检查清单', projectId: project.id });
+    assert.equal(off.status, 200);
+    assert.deepEqual((await off.json() as { data: { subtasks: unknown[] } }).data.subtasks, []);
+
+    const cfg = structuredClone(originalConfig);
+    cfg.task.subtasks.enabled = true;
+    cfg.task.subtasks.autoSuggest = true;
+    cfg.task.subtasks.rules = [{ id: 'sub-rule', field: 'subtasks', keyword: ['检查清单'], value: '核对资料、确认签字、生成草稿', enabled: true }];
+    saveConfig(cfg);
+    const on = await post('/tasks/suggest-subtasks', { title: '上线前检查清单', projectId: project.id, existing: updated.data.subtasks });
+    assert.equal(on.status, 200);
+    assert.deepEqual((await on.json() as { data: { subtasks: Subtask[] } }).data.subtasks.map((s) => s.title), ['生成草稿']);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    saveConfig(originalConfig);
+    if (taskId) {
+      db.prepare('DELETE FROM activities WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM inbox WHERE task_id=?').run(taskId);
+      db.prepare('DELETE FROM tasks WHERE id=?').run(taskId);
+    }
+    db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
   }
 });

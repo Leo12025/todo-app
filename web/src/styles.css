@@ -1220,3 +1220,25 @@ button.danger:hover { background: #FEE2E2; }
 /* 键盘焦点与长文本保护 */
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .detail-head h2, .comment p, .bubble p, .kanban-title, .home-task-main strong { overflow-wrap: anywhere; }
+
+/* ===== 子任务 ===== */
+.subtask-row { align-items: flex-start; }
+.subtask-panel { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.subtask-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.subtask-progress-text { white-space: nowrap; }
+.subtask-progress { flex: 1; max-width: 140px; height: 6px; border-radius: 999px; background: #E2E8F0; overflow: hidden; }
+.subtask-progress i { display: block; height: 100%; background: var(--primary); border-radius: 999px; transition: width .2s; }
+.subtask-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.subtask-list li { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.subtask-list li label { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; cursor: pointer; }
+.subtask-list li label input { accent-color: var(--primary); flex: 0 0 auto; }
+.subtask-list li label span { overflow-wrap: anywhere; }
+.subtask-list li.done span { text-decoration: line-through; color: var(--muted); }
+.subtask-del { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; padding: 2px 6px; }
+.subtask-del:hover { color: #DC2626; }
+.subtask-add { display: flex; gap: 6px; }
+.subtask-add input { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 13px; background: #fff; }
+.subtask-add button { border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 6px 12px; font-size: 13px; }
+.subtask-add button:disabled { opacity: .5; cursor: not-allowed; }
+.subtask-count-badge { border: 1px solid var(--border); background: #F8FAFC; color: var(--muted); border-radius: 999px; padding: 1px 6px; font-size: 10px; flex: 0 0 auto; }
+.config-page .field.row button { flex: 0 0 auto; border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 6px 10px; font-size: 12px; }

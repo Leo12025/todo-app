@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Project, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
+import type { Project, Subtask, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
+import { makeSubtaskId } from '@shared/subtasks';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
 import { StatusConfirmPanel, needsStatusConfirm } from './StatusSwitcher';
@@ -401,13 +402,15 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
 export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
-  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onClose }: {
+  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onClose,
+  subtasksEnabled = false, subtasksAutoSuggest = false }: {
   users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
   onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
   defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string; defaultAssigneeId?: string;
   onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
-  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
+  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => Promise<boolean | void>;
   onClose: () => void;
+  subtasksEnabled?: boolean; subtasksAutoSuggest?: boolean;
 }) {
   const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
   const [title, setTitle] = useState('');
@@ -422,6 +425,9 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [showTagPicker, setShowTagPicker] = useState(false);
   const [recommendations, setRecommendations] = useState<Tag[]>([]);
+  const [subtasks, setSubtasks] = useState<Subtask[]>([]);
+  const [subtaskDraft, setSubtaskDraft] = useState('');
+  const [ruleDrafts, setRuleDrafts] = useState<Subtask[]>([]);
   const [projectSets, setProjectSets] = useState<TaskSet[]>(sets);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -455,6 +461,28 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
     return () => { alive = false; clearTimeout(timer); };
   }, [title, target, tagIds]);
 
+  // 命中自动建议规则时生成子任务草稿，仅提示、不自动写入表单
+  useEffect(() => {
+    if (!subtasksEnabled || !subtasksAutoSuggest || target !== 'project' || title.trim().length < 2) {
+      setRuleDrafts([]); return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      api.post<{ subtasks: Subtask[] }>('/tasks/suggest-subtasks', {
+        title: title.trim(), description: description.trim() || undefined, projectId, existing: subtasks,
+      }).then((res) => { if (alive) setRuleDrafts(res.subtasks); })
+        .catch(() => { if (alive) setRuleDrafts([]); });
+    }, 250);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [title, description, projectId, target, subtasksEnabled, subtasksAutoSuggest, subtasks]);
+
+  const addSubtaskDraft = () => {
+    const value = subtaskDraft.trim();
+    if (!value) return;
+    setSubtasks((xs) => [...xs, { id: makeSubtaskId(), title: value, done: false }]);
+    setSubtaskDraft('');
+  };
+
   const submit = async () => {
     if (!title.trim() || busy) return;
     setBusy(true); setError('');
@@ -462,7 +490,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
       const ok = target === 'personal'
         ? await onCreatePersonal?.({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null })
         : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
-          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds });
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks });
       if (ok !== false) onClose();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
     finally { setBusy(false); }
@@ -527,6 +555,31 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
                 {showTagPicker && <TagPicker groups={tagGroups} tags={tags} selectedIds={tagIds}
                   onChange={setTagIds} onQuickCreate={onQuickCreateTag} />}
               </div>
+              {subtasksEnabled && <div className="tool-group">
+                <strong>子任务（选填）</strong>
+                {subtasks.length > 0 && <ul className="subtask-list">
+                  {subtasks.map((s) => <li key={s.id} className={s.done ? 'done' : ''}>
+                    <label><input type="checkbox" checked={s.done}
+                      onChange={() => setSubtasks((xs) => xs.map((x) => x.id === s.id ? { ...x, done: !x.done } : x))} />
+                      <span>{s.title}</span></label>
+                    <button type="button" className="subtask-del" onClick={() => setSubtasks((xs) => xs.filter((x) => x.id !== s.id))}>×</button>
+                  </li>)}
+                </ul>}
+                <div className="subtask-add">
+                  <input value={subtaskDraft} placeholder="添加子任务…" onChange={(e) => setSubtaskDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSubtaskDraft(); } }} />
+                  <button type="button" disabled={!subtaskDraft.trim()} onClick={addSubtaskDraft}>添加</button>
+                </div>
+                {ruleDrafts.length > 0 && <div className="recommended-tags">
+                  <small>按规则生成的子任务草稿：</small>
+                  <div className="tag-options">
+                    {ruleDrafts.map((s) => <button key={s.id} type="button" className="tag-option" onClick={() => {
+                      setSubtasks((xs) => [...xs, s]);
+                      setRuleDrafts((rs) => rs.filter((r) => r.id !== s.id));
+                    }}>+ {s.title}</button>)}
+                  </div>
+                </div>}
+              </div>}
             </>
           )}
           {error && <div className="inline-error">{error}</div>}

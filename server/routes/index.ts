@@ -7,6 +7,7 @@ import { businessToday } from '../env.js';
 import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
 import { validateTaskFields, userExists, type TaskPatch } from '../validation.js';
+import { normalizeSubtasks, sameSubtasks, suggestSubtasksFromRules, subtaskStats } from '@shared/subtasks';
 import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken, suggestProjectPrefixes } from '../projectPrefix.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
 import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
@@ -16,7 +17,7 @@ import {
   detachUserFromMemberLists, ownerRelationsOf, refreshUsersProjectIds, setUserProjectMemberships,
   syncProjectMembersToUsers, withOwner,
 } from '../visibility.js';
-import type { AppConfig, Tag, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
+import type { AppConfig, Subtask, Tag, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
 
 export const api = Router();
 
@@ -577,6 +578,7 @@ api.post('/tasks', (req, res) => {
   const input = req.body as {
     projectId: string; title: string; assigneeId?: string; dueDate?: string;
     taskSetId?: string; description?: string; priority?: Priority; dependsOn?: string[]; tagIds?: string[];
+    subtasks?: unknown;
   };
   if (!input.projectId || !input.title?.trim()) return res.status(400).json(fail('项目与任务标题必填'));
   const project = guardProjectTaskWrite(req, res, input.projectId);
@@ -590,6 +592,7 @@ api.post('/tasks', (req, res) => {
   const depErr = validateDependencies(null, input.projectId, dependsOn, req.authUser!);
   if (depErr) return res.status(400).json(fail(depErr));
   const auto = applyAutoRules(input, config);
+  const subtasks = normalizeSubtasks(input.subtasks);
 
   // 未显式指定负责人时默认指派给创建者；显式传 null / '' 仍可留空
   const assigneeId = input.assigneeId === undefined ? currentActor(req) : (input.assigneeId || null);
@@ -606,7 +609,7 @@ api.post('/tasks', (req, res) => {
       id, code, input.projectId, taskSet.value, input.title.trim(), input.description ?? null,
       'TODO', assigneeId, input.dueDate ?? null, maxOrder + 1,
       input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
-      '[]', '[]', JSON.stringify(dependsOn), currentActor(req), ts, ts,
+      '[]', JSON.stringify(subtasks), JSON.stringify(dependsOn), currentActor(req), ts, ts,
     );
     if (Array.isArray(input.tagIds)) {
       try { setTaskTags(id, input.tagIds.map(String), currentActor(req)); } catch { /* 未知标签忽略 */ }
@@ -618,6 +621,25 @@ api.post('/tasks', (req, res) => {
   const code = create();
   const row = db.prepare(`${TASK_SELECT} WHERE code=?`).get(code) as Record<string, unknown>;
   res.json(ok(mapTask(row)));
+});
+
+/** 按配置中的子任务自动建议规则生成草稿，仅返回建议、不写库 */
+api.post('/tasks/suggest-subtasks', (req, res) => {
+  const { title, description, projectId, existing } = req.body as {
+    title?: string; description?: string; projectId?: string; existing?: unknown;
+  };
+  if (!title?.trim()) return res.status(400).json(fail('请输入任务标题'));
+  if (projectId && !guardProjectView(req, res, projectId)) return;
+  const cfg = getConfig();
+  if (!cfg.task.subtasks?.enabled || !cfg.task.subtasks?.autoSuggest) {
+    return res.json(ok({ subtasks: [] }));
+  }
+  const draft = suggestSubtasksFromRules(
+    { title: title.trim(), description },
+    cfg.task.subtasks.rules ?? [],
+    normalizeSubtasks(existing),
+  );
+  res.json(ok({ subtasks: draft }));
 });
 
 api.patch('/tasks/:id', (req, res) => {
@@ -655,7 +677,8 @@ api.patch('/tasks/:id', (req, res) => {
   for (const [key, col] of Object.entries(allowed)) {
     if (!(key in patch)) continue;
     let value = (patch as Record<string, unknown>)[key];
-    if (key === 'subtasks' || key === 'dependsOn') value = JSON.stringify(value ?? []);
+    if (key === 'subtasks') value = JSON.stringify(normalizeSubtasks(value));
+    else if (key === 'dependsOn') value = JSON.stringify(value ?? []);
     sets.push(`${col}=?`);
     values.push(value ?? null);
   }
@@ -701,6 +724,14 @@ api.patch('/tasks/:id', (req, res) => {
   }
   if ('dependsOn' in patch) {
     activity(req.params.id, current.project_id as string, actor, 'DEPENDENCY_CHANGED', { dependsOn: patch.dependsOn });
+  }
+  if ('subtasks' in patch) {
+    let before: Subtask[] = [];
+    try { before = JSON.parse((current.subtasks as string) || '[]') as Subtask[]; } catch { /* 容错为空 */ }
+    const after = normalizeSubtasks(patch.subtasks);
+    if (!sameSubtasks(before, after)) {
+      activity(req.params.id, current.project_id as string, actor, 'SUBTASK_CHANGED', subtaskStats(after));
+    }
   }
   if (Array.isArray(patch.tagIds)) {
     try { setTaskTags(req.params.id, patch.tagIds.map(String), actor); } catch { /* 未知标签忽略 */ }

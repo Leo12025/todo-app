@@ -10,6 +10,14 @@ export function getConfig(): AppConfig {
     // 兼容升级前已存在的配置：补齐 AI 默认配置，不改动用户原有字段
     cache = {
       ...parsed,
+      task: {
+        ...parsed.task,
+        subtasks: {
+          enabled: parsed.task?.subtasks?.enabled ?? true,
+          autoSuggest: parsed.task?.subtasks?.autoSuggest ?? false,
+          rules: parsed.task?.subtasks?.rules ?? [],
+        },
+      },
       ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) },
       home: normalizeHomeLayout(parsed.home),
       notification: {
@@ -176,6 +184,13 @@ export function validateConfig(c: AppConfig): string | null {
         return '自动规则关键词应为字符串数组（最多 20 项）';
       }
     }
+  }
+  if (typeof c.task.subtasks?.enabled !== 'boolean' || typeof c.task.subtasks?.autoSuggest !== 'boolean') {
+    return '子任务配置无效';
+  }
+  for (const r of c.task.subtasks.rules) {
+    if (r.field !== 'subtasks') return '子任务规则字段无效';
+    if (typeof r.value !== 'string' || r.value.length > 2000) return '子任务建议内容应为不超过 2000 字的文本';
   }
   const days = c.notification?.remindBeforeDays;
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 0 || days > 30) return '提前提醒天数应为 0–30 的整数';

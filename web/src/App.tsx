@@ -14,6 +14,8 @@ import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
 import { shiftCalendarMonth } from '@shared/datePhrase';
+import { makeSubtaskId, normalizeSubtasks, subtaskStats } from '@shared/subtasks';
+import type { Subtask } from '@shared/types';
 import { Kanban, CalendarView, type CalendarTask,
   BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel, useBusinessToday } from './components/Views';
 import { TagPicker } from './components/TagPicker';
@@ -173,6 +175,8 @@ export default function App() {
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
   const [aiBusy, setAiBusy] = useState(false);
+  const [suggestionSource, setSuggestionSource] = useState<'ai' | 'rule'>('ai');
+  const [subtaskDraft, setSubtaskDraft] = useState('');
   const selectedTagIdsRef = useRef<string[]>([]);
   selectedTagIdsRef.current = selectedTagIds;
 
@@ -464,6 +468,41 @@ export default function App() {
     } catch (e) { setError(e instanceof Error ? e.message : '读取记录单失败'); }
   };
 
+  const updateSubtasks = (next: Subtask[]) => {
+    if (!selected) return;
+    try { void patchTask({ subtasks: normalizeSubtasks(next) }); }
+    catch (e) { setError(e instanceof Error ? e.message : '子任务格式无效'); }
+  };
+  const addSubtask = () => {
+    const title = subtaskDraft.trim();
+    if (!title || !selected) return;
+    updateSubtasks([...(selected.subtasks ?? []), { id: makeSubtaskId(), title, done: false }]);
+    setSubtaskDraft('');
+  };
+  const toggleSubtask = (id: string) => {
+    if (!selected) return;
+    updateSubtasks((selected.subtasks ?? []).map((s) => s.id === id ? { ...s, done: !s.done } : s));
+  };
+  const removeSubtask = (id: string) => {
+    if (!selected) return;
+    updateSubtasks((selected.subtasks ?? []).filter((s) => s.id !== id));
+  };
+  const suggestByRule = async () => {
+    if (!selected) return;
+    setAiBusy(true);
+    try {
+      const res = await api.post<{ subtasks: Subtask[] }>('/tasks/suggest-subtasks', {
+        title: selected.title, description: selected.description,
+        projectId: selected.projectId, existing: selected.subtasks ?? [],
+      });
+      if (!res.subtasks.length) { setNotice('当前任务未命中子任务建议规则'); return; }
+      setSuggestionSource('rule');
+      setAiSuggestions(res.subtasks.map((s) => ({ title: s.title })));
+      setAiPicked(new Set(res.subtasks.map((_, i) => i)));
+    } catch (e) { setError(e instanceof Error ? e.message : '生成子任务草稿失败'); }
+    finally { setAiBusy(false); }
+  };
+
   const splitWithAi = async () => {
     if (!selected) return;
     setAiBusy(true);
@@ -471,6 +510,7 @@ export default function App() {
       const res = await api.post<{ subtasks: { title: string; hint?: string }[] }>('/ai/tasks/split', {
         title: selected.title, description: selected.description, projectId: selected.projectId,
       });
+      setSuggestionSource('ai');
       setAiSuggestions(res.subtasks);
       setAiPicked(new Set(res.subtasks.map((_, i) => i)));
     } catch (e) { setError(e instanceof Error ? e.message : 'AI 拆分失败'); }
@@ -616,7 +656,7 @@ export default function App() {
     setConfig(saved);
   };
 
-  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => {
+  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => {
     const { projectId: pid, ...rest } = input;
     try {
       const task = await api.post<Task>('/tasks', { projectId: pid, ...rest });
@@ -647,6 +687,8 @@ export default function App() {
 
   const isAdmin = me.role === 'admin';
   const statusOptions = config?.task.statuses ?? NO_STATUS_OPTIONS;
+  const subtasksEnabled = config?.task.subtasks.enabled !== false;
+  const selectedSubtaskStats = subtaskStats(selected?.subtasks ?? []);
   const doneAll = tasks.filter((t) => t.status === 'DONE').length;
   const overview = {
     todo: tasks.length - doneAll,
@@ -888,10 +930,10 @@ export default function App() {
               </div>
               <div className="task-scroll">
                 <Group title={`未完成 ${undone.length}`} open={showTodo} onToggle={() => setShowTodo(!showTodo)}>
-                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
+                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} subtasksEnabled={subtasksEnabled} />)}
                 </Group>
                 <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
-                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} />)}
+                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} subtasksEnabled={subtasksEnabled} />)}
                 </Group>
               </div>
             </>
@@ -978,6 +1020,33 @@ export default function App() {
                     </div>}
                   </div>
                 </div>
+                {subtasksEnabled && <div className="prop-row subtask-row">
+                  <span className="prop-label">子任务</span>
+                  <div className="subtask-panel">
+                    <div className="subtask-head">
+                      <span className="subtask-progress-text">完成 {selectedSubtaskStats.done}/{selectedSubtaskStats.total}</span>
+                      <div className="subtask-progress"><i style={{ width: `${selectedSubtaskStats.percent}%` }} /></div>
+                      {config?.task.subtasks.autoSuggest && (
+                        <button className="link-btn" disabled={aiBusy} onClick={() => void suggestByRule()}>
+                          {aiBusy ? '生成中…' : '按规则生成草稿'}
+                        </button>
+                      )}
+                    </div>
+                    {(selected.subtasks ?? []).length > 0 && <ul className="subtask-list">
+                      {(selected.subtasks ?? []).map((s) => (
+                        <li key={s.id} className={s.done ? 'done' : ''}>
+                          <label><input type="checkbox" checked={s.done} onChange={() => toggleSubtask(s.id)} /><span>{s.title}</span></label>
+                          <button type="button" className="subtask-del" title="删除子任务" onClick={() => removeSubtask(s.id)}>×</button>
+                        </li>
+                      ))}
+                    </ul>}
+                    <div className="subtask-add">
+                      <input value={subtaskDraft} placeholder="添加子任务…" onChange={(e) => setSubtaskDraft(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') addSubtask(); }} />
+                      <button type="button" disabled={!subtaskDraft.trim()} onClick={addSubtask}>添加</button>
+                    </div>
+                  </div>
+                </div>}
                 <div className="prop-row">
                   <span className="prop-label">AI 辅助</span>
                   <button className="link-btn" disabled={aiBusy} onClick={() => void splitWithAi()}>
@@ -1112,13 +1181,16 @@ export default function App() {
         tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
         defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
         initialDueDate={newTaskDueDate} defaultAssigneeId={me.id}
+        subtasksEnabled={subtasksEnabled} subtasksAutoSuggest={!!config?.task.subtasks.autoSuggest}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
         onClose={() => { setNewTaskDueDate(undefined); setShowNewTask(false); }} />}
       {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
         <div className="modal" onClick={(e) => e.stopPropagation()}>
-          <div className="modal-head"><h3>AI 任务拆分建议</h3><button onClick={() => setAiSuggestions(null)}>×</button></div>
+          <div className="modal-head"><h3>{suggestionSource === 'ai' ? 'AI 任务拆分建议' : '子任务草稿建议'}</h3><button onClick={() => setAiSuggestions(null)}>×</button></div>
           <div className="modal-body">
-            <div className="rec-notice">以下为 AI 生成的草稿建议，不会自动写入任务；勾选后确认才会添加为子任务。</div>
+            <div className="rec-notice">{suggestionSource === 'ai'
+              ? '以下为 AI 生成的草稿建议，不会自动写入任务；勾选后确认才会添加为子任务。'
+              : '以下为按自动建议规则生成的子任务草稿，勾选后确认才会添加，不会自动写库。'}</div>
             {aiSuggestions.length === 0 ? <div className="empty">未获得有效建议</div> : aiSuggestions.map((s, i) => (
               <label key={i} className="ai-suggest-row">
                 <input type="checkbox" checked={aiPicked.has(i)} onChange={(e) => setAiPicked((prev) => {
@@ -1132,7 +1204,7 @@ export default function App() {
             <button onClick={() => setAiSuggestions(null)}>取消</button>
             <button className="primary" disabled={!aiPicked.size} onClick={() => {
               const picked = aiSuggestions.filter((_, i) => aiPicked.has(i));
-              const extra = picked.map((s) => ({ id: `sub-${crypto.randomUUID().slice(0, 8)}`, title: s.title, done: false }));
+              const extra = picked.map((s) => ({ id: makeSubtaskId(), title: s.title.trim(), done: false }));
               void patchTask({ subtasks: [...(selected?.subtasks ?? []), ...extra] });
               setAiSuggestions(null);
             }}>添加 {aiPicked.size} 条子任务</button>
@@ -1171,11 +1243,12 @@ function Group({ title, open, onToggle, children }: { title: string; open: boole
   );
 }
 
-const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck, onToggleStatus, noteCount = 0 }: {
+const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName, onSelect, checked, onCheck, onToggleStatus, noteCount = 0, subtasksEnabled = true }: {
   task: Task; selected: boolean; wide?: boolean; statuses: StatusConfig[]; userName: string;
   onSelect: () => void; checked: boolean; onCheck: (c: boolean) => void; onToggleStatus: (status: TaskStatus) => void;
-  noteCount?: number;
+  noteCount?: number; subtasksEnabled?: boolean;
 }) {
+  const subStats = subtaskStats(task.subtasks ?? []);
   return (
     <div className={`task-row${selected ? ' selected' : ''}`} onClick={onSelect}>
       {wide && <div className="cell-code">{task.code}</div>}
@@ -1188,6 +1261,8 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
         <span>{task.title}</span>
         {noteCount > 0 && <button type="button" className="note-count-badge" title={`${noteCount} 篇相关笔记`}
           onClick={(e) => { e.stopPropagation(); onSelect(); }}>笔记 {noteCount}</button>}
+        {subtasksEnabled && subStats.total > 0 && <span className="subtask-count-badge" title={`子任务完成 ${subStats.done}/${subStats.total}`}>
+          子任务 {subStats.done}/{subStats.total}</span>}
         {(task.tagRefs ?? []).slice(0, 3).map((t) => (
           <span key={t.id} className="tag-chip mini" style={{ '--tag-color': t.color ?? '#2563EB' } as React.CSSProperties}>{t.name}</span>
         ))}

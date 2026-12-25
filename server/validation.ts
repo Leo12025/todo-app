@@ -1,4 +1,5 @@
 import { db } from './db.js';
+import { validateSubtasksFormat } from '@shared/subtasks';
 import type { AppConfig, Priority, TaskStatus } from '@shared/types';
 
 const PRIORITIES = new Set<string>(['LOW', 'MEDIUM', 'HIGH', 'URGENT']);
@@ -50,7 +51,10 @@ export function validateTaskFields(
     if (!userExists(patch.assigneeId)) return '负责人不存在';
   }
   if ('tags' in patch && patch.tags !== undefined && !Array.isArray(patch.tags)) return '标签格式无效';
-  if ('subtasks' in patch && patch.subtasks !== undefined && !Array.isArray(patch.subtasks)) return '子任务格式无效';
+  if ('subtasks' in patch && patch.subtasks !== undefined) {
+    const subtaskErr = validateSubtasksFormat(patch.subtasks);
+    if (subtaskErr) return subtaskErr;
+  }
   if ('dependsOn' in patch && patch.dependsOn !== undefined && !Array.isArray(patch.dependsOn)) return '前置任务格式无效';
   return null;
 }

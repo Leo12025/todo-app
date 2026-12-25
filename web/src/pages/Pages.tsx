@@ -268,9 +268,26 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
       <Card title="任务字段">
         <label className="field"><span>优先级</span><input type="checkbox" checked={draft.task.priority.enabled} onChange={(e) => set(['task', 'priority', 'enabled'], e.target.checked)} /><small>启用后可在任务中显示优先级</small></label>
         <label className="field"><span>标签</span><input type="checkbox" checked={draft.task.tags.enabled} onChange={(e) => set(['task', 'tags', 'enabled'], e.target.checked)} /></label>
-        <label className="field"><span>子任务</span><input type="checkbox" checked={draft.task.subtasks.enabled} onChange={(e) => set(['task', 'subtasks', 'enabled'], e.target.checked)} /></label>
+        <label className="field"><span>子任务</span><input type="checkbox" checked={draft.task.subtasks.enabled} onChange={(e) => set(['task', 'subtasks', 'enabled'], e.target.checked)} /><small>启用后可在任务详情中显示并勾选子任务</small></label>
+        <label className="field"><span>自动建议子任务</span><input type="checkbox" checked={!!draft.task.subtasks.autoSuggest} onChange={(e) => set(['task', 'subtasks', 'autoSuggest'], e.target.checked)} /><small>标题或描述命中规则时提示生成子任务草稿，不自动写库</small></label>
         <div className="sub-section"><strong>状态定义</strong>{draft.task.statuses.map((s, i) => <div key={s.key} className="field row"><input value={s.label} onChange={(e) => set(['task', 'statuses', String(i), 'label'], e.target.value)} /><input type="color" value={statusColor(s)} onChange={(e) => set(['task', 'statuses', String(i), 'color'], e.target.value)} /><code>{statusColor(s)}</code><code>{s.key}</code></div>)}</div>
         <div className="sub-section"><strong>自动判断规则</strong>{draft.task.priority.rules.map((r, i) => <div key={r.id} className="field row"><input value={r.keyword.join('、')} onChange={(e) => set(['task', 'priority', 'rules', String(i), 'keyword'], e.target.value.split(/[、,]/).map((s) => s.trim()).filter(Boolean))} /><code>→ {r.value}</code></div>)}</div>
+        <div className="sub-section"><strong>子任务自动建议规则</strong>
+          {(draft.task.subtasks.rules ?? []).map((r, i) => (
+            <div key={r.id} className="field row">
+              <input placeholder="关键词，多个用顿号分隔" value={r.keyword.join('、')}
+                onChange={(e) => set(['task', 'subtasks', 'rules', String(i), 'keyword'], e.target.value.split(/[、,]/).map((s) => s.trim()).filter(Boolean))} />
+              <code>→</code>
+              <input placeholder="建议子任务，多个用顿号分隔" value={r.value}
+                onChange={(e) => set(['task', 'subtasks', 'rules', String(i), 'value'], e.target.value)} />
+              <button type="button" onClick={() => set(['task', 'subtasks', 'rules'], (draft.task.subtasks.rules ?? []).filter((_, j) => j !== i))}>删除</button>
+            </div>
+          ))}
+          <button type="button" onClick={() => set(['task', 'subtasks', 'rules'], [...(draft.task.subtasks.rules ?? []), {
+            id: `sr-${crypto.randomUUID().slice(0, 8)}`, field: 'subtasks', keyword: [], value: '', enabled: true,
+          }])}>+ 新增规则</button>
+          <small>命中关键词时提示生成草稿（如关键词「清单、检查」，建议「核对资料、确认签字」），由用户确认后才添加</small>
+        </div>
       </Card>
       <Card title="企业微信通知">
         <label className="field"><span>启用</span><input type="checkbox" checked={draft.notification.wecomEnabled} onChange={(e) => set(['notification', 'wecomEnabled'], e.target.checked)} /></label>
