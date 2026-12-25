@@ -1,18 +1,7 @@
 import { db } from './db.js';
+import { PROJECT_PREFIX_RE, normalizeProjectPrefix, validateProjectPrefixFormat } from '@shared/projectPrefix';
 
-/** 项目编号前缀：2–12 位、字母开头，仅含字母/数字/下划线/连字符 */
-export const PROJECT_PREFIX_RE = /^[A-Za-z][A-Za-z0-9_-]{1,11}$/;
-
-export function normalizeProjectPrefix(raw: unknown): string {
-  return typeof raw === 'string' ? raw.trim().toUpperCase() : '';
-}
-
-export function validateProjectPrefix(raw: unknown): string | null {
-  const prefix = normalizeProjectPrefix(raw);
-  if (!prefix) return '编号前缀不能为空';
-  if (!PROJECT_PREFIX_RE.test(prefix)) return '编号前缀须为 2–12 位、字母开头，仅含字母、数字、下划线或连字符';
-  return null;
-}
+export { PROJECT_PREFIX_RE, normalizeProjectPrefix, validateProjectPrefixFormat as validateProjectPrefix };
 
 export function isPrefixTaken(prefix: string, excludeId?: string): boolean {
   return !!db.prepare('SELECT 1 FROM projects WHERE UPPER(code_prefix)=? AND id<>?').get(prefix, excludeId ?? '');

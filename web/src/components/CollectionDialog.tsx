@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Project, ProjectCollection, ProjectVisibility, User } from '@shared/types';
 import { api } from '../api';
-import { ProjectPrefixField } from './ProjectPrefixField';
+import { ProjectDialog } from './ProjectDialog';
 
 type Form = {
   name: string; code: string; description: string; ownerId: string;
@@ -27,7 +27,6 @@ export function CollectionDialog({
   });
   const [linkId, setLinkId] = useState('');
   const [creatingProject, setCreatingProject] = useState(false);
-  const [newProject, setNewProject] = useState({ name: '', codePrefix: '', description: '', visibility: 'private' as ProjectVisibility });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // 父级刷新后同步表单（只跟随集合身份与更新时间，不覆盖正在输入的内容）
@@ -79,15 +78,6 @@ export function CollectionDialog({
     if (await run(() => api.post(`/collections/${collection!.id}/projects`, { projectId: linkId }), false)) setLinkId('');
   };
 
-  const createProject = async () => {
-    if (!newProject.name.trim() || !newProject.codePrefix.trim()) { setError('项目名称与编号前缀必填'); return; }
-    const ok = await run(() => api.post(`/collections/${collection!.id}/projects`, {
-      create: true, name: newProject.name.trim(), codePrefix: newProject.codePrefix.trim(),
-      description: newProject.description, visibility: newProject.visibility,
-    }), false);
-    if (ok) { setNewProject({ name: '', codePrefix: '', description: '', visibility: 'private' }); setCreatingProject(false); }
-  };
-
   const unlink = (projectId: string) => {
     void run(() => api.delete(`/collections/${collection!.id}/projects/${projectId}`), false);
   };
@@ -107,6 +97,7 @@ export function CollectionDialog({
   };
 
   return (
+    <>
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal collection-modal" role="dialog" aria-modal="true" aria-label="项目合集" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
@@ -190,28 +181,8 @@ export function CollectionDialog({
                   </select>
                   <button disabled={!linkId || busy} onClick={linkProject}>拉入项目</button>
                 </>}
-                {canCreateProject && <button onClick={() => setCreatingProject(!creatingProject)}>{creatingProject ? '收起' : '+ 在合集内新建项目'}</button>}
+                {canCreateProject && <button onClick={() => setCreatingProject(true)}>+ 在合集内新建项目</button>}
               </div>
-              {creatingProject && canCreateProject && (
-                <div className="admin-form collection-create-project">
-                  <div className="form-grid-2">
-                    <label className="field"><span>项目名称</span>
-                      <input value={newProject.name} onChange={(e) => setNewProject({ ...newProject, name: e.target.value })} placeholder="如：季度审计" /></label>
-                    <ProjectPrefixField name={newProject.name} value={newProject.codePrefix}
-                      onChange={(v) => setNewProject({ ...newProject, codePrefix: v })} />
-                  </div>
-                  <div className="form-grid-2">
-                    <label className="field"><span>描述</span>
-                      <input value={newProject.description} onChange={(e) => setNewProject({ ...newProject, description: e.target.value })} placeholder="选填" /></label>
-                    <label className="field"><span>可见范围</span>
-                      <select value={newProject.visibility} onChange={(e) => setNewProject({ ...newProject, visibility: e.target.value as ProjectVisibility })}>
-                        <option value="private">私密</option>
-                        <option value="public">公开</option>
-                      </select></label>
-                  </div>
-                  <button className="primary small" disabled={busy} onClick={createProject}>创建并归入该合集</button>
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -228,5 +199,12 @@ export function CollectionDialog({
         </div>
       </div>
     </div>
+    {creatingProject && canCreateProject && collection && (
+      <ProjectDialog title="在合集内新建项目" submitLabel="创建并归入该合集"
+        projects={projects} users={users}
+        onSubmit={async (payload) => api.post(`/collections/${collection.id}/projects`, { create: true, ...payload })}
+        onSaved={onChange} onClose={() => setCreatingProject(false)} />
+    )}
+    </>
   );
 }

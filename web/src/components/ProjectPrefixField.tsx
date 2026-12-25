@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
+import { PROJECT_PREFIX_RE, PROJECT_PREFIX_ERROR, normalizeProjectPrefix } from '@shared/projectPrefix';
+import type { Project } from '@shared/types';
 import { api } from '../api';
 
-const PREFIX_RE = /^[A-Za-z][A-Za-z0-9_-]{1,11}$/;
-
-/** 项目编号前缀输入：格式即时校验 + 按项目名称推荐可用前缀 + 已有任务时只读 */
-export function ProjectPrefixField({ name, value, onChange, disabled, excludeId }: {
-  name: string; value: string; onChange: (v: string) => void; disabled?: boolean; excludeId?: string;
+/** 项目编号前缀输入：格式即时校验 + 重名校验 + 按项目名称推荐可用前缀 + 已有任务时只读 */
+export function ProjectPrefixField({ name, value, onChange, disabled, excludeId, projects = [] }: {
+  name: string; value: string; onChange: (v: string) => void; disabled?: boolean; excludeId?: string; projects?: Project[];
 }) {
   const [suggestions, setSuggestions] = useState<string[]>([]);
   useEffect(() => {
@@ -20,14 +20,17 @@ export function ProjectPrefixField({ name, value, onChange, disabled, excludeId 
     return () => { alive = false; clearTimeout(timer); };
   }, [name, excludeId, disabled]);
 
-  const invalid = !!value && !PREFIX_RE.test(value.trim().toUpperCase());
+  const prefix = normalizeProjectPrefix(value);
+  const formatInvalid = !!value && !PROJECT_PREFIX_RE.test(prefix);
+  const taken = !formatInvalid && projects.some((p) => p.id !== excludeId && p.codePrefix.toUpperCase() === prefix);
   return (
     <div className="prefix-field">
       <label className="field"><span>编号前缀</span>
         <input value={value} disabled={disabled} maxLength={12}
           placeholder="如：SY（2–12 位，字母开头）"
           onChange={(e) => onChange(e.target.value.toUpperCase())} />
-        {invalid && <small className="inline-error">须为 2–12 位、字母开头，仅含字母/数字/下划线/连字符</small>}
+        {formatInvalid && <small className="inline-error">{PROJECT_PREFIX_ERROR}</small>}
+        {taken && <small className="inline-error">编号前缀 {prefix} 已被其他项目使用，请更换</small>}
         {disabled && <small>该项目已有任务，编号前缀不可修改（避免历史任务编号与新前缀不一致）</small>}
       </label>
       {!disabled && suggestions.length > 0 && (
