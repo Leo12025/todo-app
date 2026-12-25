@@ -11,6 +11,9 @@ type ActivityItem = {
   payload: Record<string, unknown>; createdAt: string;
 };
 type UserLite = Pick<User, 'id' | 'name'>;
+const DEFAULT_STATUS_COLORS: Record<string, string> = { TODO: '#94A3B8', IN_PROGRESS: '#EAB308', DONE: '#22C55E' };
+const statusColor = (s: { key: string; color?: string }) =>
+  /^#[0-9A-Fa-f]{6}$/.test(s.color ?? '') ? s.color! : (DEFAULT_STATUS_COLORS[s.key] ?? '#94A3B8');
 
 const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -266,7 +269,7 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
         <label className="field"><span>优先级</span><input type="checkbox" checked={draft.task.priority.enabled} onChange={(e) => set(['task', 'priority', 'enabled'], e.target.checked)} /><small>启用后可在任务中显示优先级</small></label>
         <label className="field"><span>标签</span><input type="checkbox" checked={draft.task.tags.enabled} onChange={(e) => set(['task', 'tags', 'enabled'], e.target.checked)} /></label>
         <label className="field"><span>子任务</span><input type="checkbox" checked={draft.task.subtasks.enabled} onChange={(e) => set(['task', 'subtasks', 'enabled'], e.target.checked)} /></label>
-        <div className="sub-section"><strong>状态定义</strong>{draft.task.statuses.map((s, i) => <div key={s.key} className="field row"><input value={s.label} onChange={(e) => set(['task', 'statuses', String(i), 'label'], e.target.value)} /><input type="color" value={s.color} onChange={(e) => set(['task', 'statuses', String(i), 'color'], e.target.value)} /><code>{s.key}</code></div>)}</div>
+        <div className="sub-section"><strong>状态定义</strong>{draft.task.statuses.map((s, i) => <div key={s.key} className="field row"><input value={s.label} onChange={(e) => set(['task', 'statuses', String(i), 'label'], e.target.value)} /><input type="color" value={statusColor(s)} onChange={(e) => set(['task', 'statuses', String(i), 'color'], e.target.value)} /><code>{statusColor(s)}</code><code>{s.key}</code></div>)}</div>
         <div className="sub-section"><strong>自动判断规则</strong>{draft.task.priority.rules.map((r, i) => <div key={r.id} className="field row"><input value={r.keyword.join('、')} onChange={(e) => set(['task', 'priority', 'rules', String(i), 'keyword'], e.target.value.split(/[、,]/).map((s) => s.trim()).filter(Boolean))} /><code>→ {r.value}</code></div>)}</div>
       </Card>
       <Card title="企业微信通知">

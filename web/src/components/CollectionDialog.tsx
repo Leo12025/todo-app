@@ -98,7 +98,7 @@ export function CollectionDialog({
 
   return (
     <>
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" style={creatingProject ? { display: 'none' } : undefined} onClick={onClose}>
       <div className="modal collection-modal" role="dialog" aria-modal="true" aria-label="项目合集" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{isNew ? '新建项目合集' : `项目合集 · ${collection!.name}`}</h3>
@@ -145,7 +145,7 @@ export function CollectionDialog({
               <label className="field"><span>排序</span>
                 <input type="number" value={form.sortOrder} disabled={!canManage} onChange={(e) => setForm({ ...form, sortOrder: Number(e.target.value) || 0 })} /></label>
             </div>
-            <label className="field"><span>合集成员（可查看该合集）</span></label>
+            <label className="field"><span>合集成员</span></label>
             <div className="member-picker">
               {users.map((u) => (
                 <label key={u.id} className="member-option">

@@ -291,6 +291,7 @@ button { cursor: pointer; }
 .config-page .field small { color: var(--muted); }
 .config-page .field.row { border: 0; padding: 6px 0; }
 .config-page .field.row input { flex: 1; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+.config-page .field.row input[type=color] { flex: 0 0 auto; width: 50px; height: 27px; padding: 1px 2px; border: 1px solid var(--border); border-radius: 6px; background: #fff; cursor: pointer; }
 .config-page code { color: var(--muted); font-size: 12px; }
 .sub-section { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border); }
 .sub-section strong { font-size: 13px; }
@@ -396,25 +397,25 @@ button { cursor: pointer; }
 
 /* ===== 弹窗 ===== */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.5); display: grid; place-items: center; z-index: 100; padding: 20px; }
-.modal { background: #fff; border-radius: 14px; width: min(560px, 96vw); max-height: 92vh; overflow: auto; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
-.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.modal { background: #fff; border-radius: 14px; width: min(560px, 96vw); max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
 .modal-head h3 { margin: 0; font-size: 16px; }
 .modal-head button { border: 0; background: transparent; font-size: 16px; color: var(--muted); }
-.modal-body { padding: 16px 20px; }
-.modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border); position: sticky; bottom: 0; background: #fff; z-index: 2; }
+.modal-body { padding: 16px 20px; flex: 1; min-height: 0; overflow-y: auto; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--border); flex: 0 0 auto; background: #fff; }
 .modal-foot button { border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 8px 18px; }
 .modal-foot button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-/* 弹窗内表单字段（仅作用于 .modal-body 直接子元素，不影响 .admin-form 内的字段） */
-.modal-body > .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 13px; color: var(--text); }
-.modal-body > .field > span:first-child { color: var(--muted); font-weight: 500; }
-.modal-body > .field input:not([type=checkbox]):not([type=color]),
-.modal-body > .field select, .modal-body > .field textarea {
+/* 弹窗内表单字段（仅作用于非 .admin-form 的 .modal-body 直接子元素，避免与 .admin-form 行样式冲突） */
+.modal-body:not(.admin-form) > .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; font-size: 13px; color: var(--text); }
+.modal-body:not(.admin-form) > .field > span:first-child { color: var(--muted); font-weight: 500; }
+.modal-body:not(.admin-form) > .field input:not([type=checkbox]):not([type=color]),
+.modal-body:not(.admin-form) > .field select, .modal-body:not(.admin-form) > .field textarea {
   width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
   font: inherit; font-size: 14px; background: #fff; color: var(--text);
 }
-.modal-body > .field input:disabled, .modal-body > .field select:disabled { background: #F1F5F9; color: var(--muted); }
-.modal-body > .field textarea { min-height: 76px; resize: vertical; }
-.modal-body > .field small { color: var(--muted); font-size: 12px; }
+.modal-body:not(.admin-form) > .field input:disabled, .modal-body:not(.admin-form) > .field select:disabled { background: #F1F5F9; color: var(--muted); }
+.modal-body:not(.admin-form) > .field textarea { min-height: 76px; resize: vertical; }
+.modal-body:not(.admin-form) > .field small { color: var(--muted); font-size: 12px; }
 .modal-target { margin-bottom: 16px; }
 .modal-target button { padding: 7px 16px; font-size: 13px; }
 .recommended-tags { margin: 10px 0; }
@@ -542,9 +543,16 @@ button.danger:hover { background: #FEE2E2; }
 .admin-actions { display: flex; gap: 6px; }
 .admin-actions button { border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 5px 12px; font-size: 13px; }
 .admin-form { padding: 8px 0 16px; }
-.admin-form .field { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #F1F5F9; }
-.admin-form .field > span:first-child { width: 110px; flex: 0 0 110px; color: var(--muted); }
-.admin-form .field input, .admin-form .field select { flex: 1; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; }
+.admin-form .field { display: flex; flex-direction: row; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #F1F5F9; font-size: 13px; color: var(--text); }
+.admin-form .field > span:first-child { width: 110px; flex: 0 0 110px; color: var(--muted); font-weight: 500; }
+.admin-form .field input:not([type=color]), .admin-form .field select, .admin-form .field textarea {
+  flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
+  font: inherit; font-size: 13px; background: #fff; color: var(--text);
+}
+.admin-form .field textarea { min-height: 76px; resize: vertical; }
+.admin-form .field input:disabled, .admin-form .field select:disabled { background: #F1F5F9; color: var(--muted); }
+.admin-form .field input[type=color] { flex: 0 0 auto; width: 56px; height: 34px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer; }
+.admin-form .field small { color: var(--muted); font-size: 12px; }
 .member-picker { display: flex; flex-wrap: wrap; gap: 10px 18px; padding: 12px 0; }
 .member-option { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .member-option input { accent-color: var(--primary); }
@@ -1157,8 +1165,7 @@ button.danger:hover { background: #FEE2E2; }
 .collection-mini-tag { background: var(--primary-soft); color: var(--primary); border-radius: 4px; padding: 2px 7px; font-size: 11px; }
 .small-empty { padding: 18px; font-size: 13px; }
 
-.collection-modal { width: 780px; max-width: calc(100vw - 32px); max-height: 88vh; display: flex; flex-direction: column; }
-.collection-modal .modal-body { overflow-y: auto; max-height: calc(88vh - 120px); }
+.collection-modal { width: 780px; max-width: calc(100vw - 32px); max-height: 88vh; }
 .collection-hint { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
 .collection-summary { display: flex; flex-wrap: wrap; gap: 10px 18px; padding: 10px 12px; margin-bottom: 14px; background: var(--primary-soft); border-radius: 8px; font-size: 12px; color: var(--muted); }
 .collection-summary b { color: var(--text); font-weight: 500; margin-left: 3px; }
