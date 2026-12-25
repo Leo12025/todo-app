@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
-import { parseDatePhrases, applyDatePhrase } from '@shared/datePhrase';
+import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
+import { queryMyCalendar } from '../server/routes/home.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
   DEFAULT_HOME_LAYOUT, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
@@ -269,6 +270,54 @@ test('标题日期短语解析、重叠消解与点击清除文字', () => {
   assert.deepEqual(applyDatePhrase('评审（12月26日）', parseDatePhrases('评审（12月26日）', today)[0]),
     { title: '评审', dueDate: '2026-12-26' });
   assert.equal(applyDatePhrase('明天', parseDatePhrases('明天', today)[0]), null); // 清空标题时拒绝
+  assert.equal(addCalendarDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(shiftCalendarMonth('2026-01-31', 1), '2026-02-28');
+  assert.equal(shiftCalendarMonth('2026-12-15', -1), '2026-11-15');
+});
+
+test('我的日历聚合：跨项目可见性与个人空间隔离、日期范围过滤', () => {
+  const ts = new Date().toISOString();
+  for (const id of ['t-cal-a', 't-cal-b', 'p-cal-a', 'p-cal-b', 'u-cal-a', 'u-cal-b', 'pt-cal-a', 'pt-cal-b']) {
+    if (id.startsWith('t-')) {
+      db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+      db.prepare('DELETE FROM activities WHERE task_id=?').run(id);
+      db.prepare('DELETE FROM inbox WHERE task_id=?').run(id);
+    } else if (id.startsWith('p-')) db.prepare('DELETE FROM projects WHERE id=?').run(id);
+    else if (id.startsWith('u-')) db.prepare('DELETE FROM users WHERE id=?').run(id);
+    else db.prepare('DELETE FROM personal_tasks WHERE id=?').run(id);
+  }
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run('u-cal-a', '日历甲', 'cal_a', 'member', null, '[]', ts);
+  db.prepare(`INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run('u-cal-b', '日历乙', 'cal_b', 'member', null, '[]', ts);
+  db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('p-cal-a', '甲公开项目', 'CA', 1, 'u-cal-a', '["u-cal-a"]', 'public', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('p-cal-b', '乙私密项目', 'CB', 1, 'u-cal-b', '["u-cal-b"]', 'private', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-cal-a', 'CA-1', 'p-cal-a', '甲的任务', 'TODO', 'u-cal-a', '2026-12-28', 0, 'u-cal-a', ts, ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('t-cal-b', 'CB-1', 'p-cal-b', '乙私密任务', 'TODO', 'u-cal-a', '2026-12-28', 0, 'u-cal-b', ts, ts);
+  db.prepare(`INSERT INTO personal_tasks (id,user_id,title,status,due_date,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`)
+    .run('pt-cal-a', 'u-cal-a', '甲个人任务', 'TODO', '2026-12-29', 0, ts, ts);
+  db.prepare(`INSERT INTO personal_tasks (id,user_id,title,status,due_date,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`)
+    .run('pt-cal-b', 'u-cal-b', '乙个人任务', 'TODO', '2026-12-29', 0, ts, ts);
+
+  const userA = { id: 'u-cal-a', name: '日历甲', role: 'member' as const };
+  const all = queryMyCalendar(userA, '2026-12-01', '2026-12-31');
+  assert.deepEqual(all.map((t) => t.id).sort(), ['pt-cal-a', 't-cal-a']);
+  assert.equal(all.find((t) => t.source === 'personal')?.projectName, '个人空间');
+  assert.deepEqual(queryMyCalendar(userA, '2026-12-28', '2026-12-28').map((t) => t.id), ['t-cal-a']);
+  assert.equal(queryMyCalendar(userA, '2027-01-01', '2027-01-31').length, 0);
+
+  for (const id of ['t-cal-a', 't-cal-b']) {
+    db.prepare('DELETE FROM activities WHERE task_id=?').run(id);
+    db.prepare('DELETE FROM inbox WHERE task_id=?').run(id);
+    db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+  }
+  db.prepare('DELETE FROM projects WHERE id IN (?,?)').run('p-cal-a', 'p-cal-b');
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run('u-cal-a', 'u-cal-b');
+  db.prepare('DELETE FROM personal_tasks WHERE id IN (?,?)').run('pt-cal-a', 'pt-cal-b');
 });
 
 test('企微多消息类型构建与配置校验', () => {

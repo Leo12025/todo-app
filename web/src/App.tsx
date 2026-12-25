@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, Project, ProjectCollection, ProjectRecord, Tag, TagGroup, Task, TaskSet, TaskStatus, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollection, ProjectRecord, Tag, TagGroup, Task, TaskSet, TaskStatus, User } from '@shared/types';
 import { api } from './api';
 import { InboxPage, ActivitiesPage, MessagesPage, ConfigPage } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
@@ -10,7 +10,9 @@ import { BrandLogo } from './components/BrandLogo';
 import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
-import { Kanban, BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel } from './components/Views';
+import { shiftCalendarMonth } from '@shared/datePhrase';
+import { Kanban, CalendarView, type CalendarTask,
+  BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel, useBusinessToday } from './components/Views';
 import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
@@ -125,8 +127,17 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [nav, setNav] = useState<NavKey>('tasks');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'kanban'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'kanban' | 'calendar'>('list');
   const [kanbanBy, setKanbanBy] = useState<'status' | 'taskSet'>('status');
+  const [calendarMode, setCalendarMode] = useState<'month' | 'week'>('month');
+  const businessTodayStr = useBusinessToday();
+  const [calendarCursor, setCalendarCursor] = useState('');
+  const [showMyCalendar, setShowMyCalendar] = useState(() => {
+    try { return localStorage.getItem('xudian_calendar_show_my') === '1'; } catch { return false; }
+  });
+  const [myCalendarTasks, setMyCalendarTasks] = useState<HomeTask[]>([]);
+  const [newTaskDueDate, setNewTaskDueDate] = useState<string | undefined>(undefined);
+  const [personalFocusId, setPersonalFocusId] = useState('');
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [annotating, setAnnotating] = useState<Attachment | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -315,6 +326,28 @@ export default function App() {
   const done = useMemo(() => filtered.filter((t) => t.status === 'DONE'), [filtered]);
   const userName = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
 
+  useEffect(() => { if (businessTodayStr) setCalendarCursor((c) => c || businessTodayStr); }, [businessTodayStr]);
+  const loadMyCalendar = async () => {
+    if (!showMyCalendar || !calendarCursor) return;
+    const from = `${shiftCalendarMonth(calendarCursor, -1).slice(0, 7)}-01`;
+    const to = `${shiftCalendarMonth(calendarCursor, 2).slice(0, 7)}-01`;
+    const r = await api.get<{ today: string; items: HomeTask[] }>(`/calendar/my?from=${from}&to=${to}`);
+    setMyCalendarTasks(r.items);
+  };
+  const calendarMonthKey = calendarCursor.slice(0, 7);
+  useEffect(() => { void loadMyCalendar().catch(() => {}); }, [showMyCalendar, calendarMonthKey, tasks]);
+  const calendarTasks: CalendarTask[] = useMemo(() => {
+    const map = new Map<string, CalendarTask>();
+    for (const t of filtered) map.set(t.id, { ...t, source: 'project' });
+    if (showMyCalendar) {
+      for (const t of myCalendarTasks) {
+        if (t.projectId === projectId) continue; // 当前项目始终遵循本页筛选口径
+        if (!map.has(t.id)) map.set(t.id, { ...t, source: t.source ?? 'project' });
+      }
+    }
+    return [...map.values()];
+  }, [filtered, showMyCalendar, myCalendarTasks, projectId]);
+
   const switchProject = async (id: string, syncUrl = true) => {
     setProjectId(id); setSelectedId(''); setPicker(null);
     try { localStorage.setItem('todo_project', id); } catch { /* 隐私模式禁用存储 */ }
@@ -327,21 +360,58 @@ export default function App() {
   };
   const openProjectTasks = (id: string) => switchProject(id);
 
-  const patchTask = async (patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null }) => {
-    if (!selected) return;
-    const prev = selected;
+  const patchTaskById = async (id: string, patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null }) => {
+    const prev = tasks.find((t) => t.id === id);
+    if (!prev) return;
     const { taskSetId, ...rest } = patch;
     const optimistic: Partial<Task> = { ...rest, ...(taskSetId !== undefined ? { taskSetId: taskSetId ?? undefined } : {}) };
-    setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, ...optimistic } : t));
+    setTasks((ts) => ts.map((t) => t.id === id ? { ...t, ...optimistic } : t));
     try {
-      const updated = await api.patch<Task>(`/tasks/${selected.id}`, patch);
+      const updated = await api.patch<Task>(`/tasks/${id}`, patch);
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(() => {});
+      api.get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (selectedIdRef.current === id) setActivities(v); }).catch(() => {});
     } catch (e) {
       setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
       setError(e instanceof Error && e.message ? `${e.message}（已回滚）` : '更新失败，已回滚');
     }
+  };
+
+  const patchTask = async (patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null }) => {
+    if (!selected) return;
+    await patchTaskById(selected.id, patch);
     setPicker(null);
+  };
+
+  const toggleMyCalendar = (checked: boolean) => {
+    setShowMyCalendar(checked);
+    try { localStorage.setItem('xudian_calendar_show_my', checked ? '1' : '0'); } catch { /* 隐私模式禁用存储 */ }
+  };
+  const openCalendarTask = async (t: CalendarTask) => {
+    if (t.source === 'personal' || !t.projectId) {
+      setPersonalFocusId(t.id); navigate('personal'); return;
+    }
+    if (t.projectId !== projectId) await switchProject(t.projectId);
+    setSelectedId(t.id);
+  };
+  const moveCalendarTask = async (t: CalendarTask, date: string | null) => {
+    if (t.source === 'personal' || !t.projectId) {
+      try {
+        await api.patch(`/personal/tasks/${t.id}`, { dueDate: date });
+        setNotice(date ? `已改期至 ${date}` : '已移至未排期');
+        await loadMyCalendar();
+      } catch (e) { setError(e instanceof Error ? e.message : '改期失败'); }
+      return;
+    }
+    if (t.projectId !== projectId) {
+      try {
+        await api.patch(`/tasks/${t.id}`, { dueDate: date });
+        setNotice(date ? `已改期至 ${date}` : '已移至未排期');
+        await loadMyCalendar();
+      } catch (e) { setError(e instanceof Error ? e.message : '改期失败'); }
+      return;
+    }
+    await patchTaskById(t.id, { dueDate: date });
+    setNotice(date ? `已改期至 ${date}` : '已移至未排期');
   };
 
   const openRecordDialog = async (p: Project) => {
@@ -589,7 +659,7 @@ export default function App() {
         onBack={() => navigate('home')}
         onChange={() => { reloadBase().catch(() => {}); track('collection_changed'); }}
       />}
-      {nav === 'personal' && <PersonalPage />}
+      {nav === 'personal' && <PersonalPage focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
       {nav === 'inbox' && <InboxPage users={users} onOpenTask={openTaskById} />}
       {nav === 'activities' && <ActivitiesPage users={users} projects={projects} />}
       {nav === 'messages' && <MessagesPage users={users} meId={me.id} />}
@@ -618,11 +688,20 @@ export default function App() {
               <div className="segmented">
                 <button className={viewMode === 'list' ? 'on' : ''} onClick={() => setViewMode('list')}>列表</button>
                 <button className={viewMode === 'kanban' ? 'on' : ''} onClick={() => setViewMode('kanban')}>看板</button>
+                <button className={viewMode === 'calendar' ? 'on' : ''} onClick={() => setViewMode('calendar')}>日历</button>
               </div>
               {viewMode === 'kanban' && <div className="segmented">
                 <button className={kanbanBy === 'status' ? 'on' : ''} onClick={() => setKanbanBy('status')}>按状态</button>
                 <button className={kanbanBy === 'taskSet' ? 'on' : ''} onClick={() => setKanbanBy('taskSet')}>按分组</button>
               </div>}
+              {viewMode === 'calendar' && <>
+                <div className="segmented">
+                  <button className={calendarMode === 'month' ? 'on' : ''} onClick={() => setCalendarMode('month')}>月</button>
+                  <button className={calendarMode === 'week' ? 'on' : ''} onClick={() => setCalendarMode('week')}>周</button>
+                </div>
+                <label className="cal-toggle"><input type="checkbox" checked={showMyCalendar}
+                  onChange={(e) => toggleMyCalendar(e.target.checked)} /> 显示我的日历</label>
+              </>}
               <input placeholder="本页筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
               <div className="popover-wrap">
                 <button className={selectedTagIds.length ? 'on' : ''} onClick={() => setTagFilterOpen(!tagFilterOpen)}>
@@ -675,7 +754,13 @@ export default function App() {
             </button>
           </div>
           <BatchBar count={selectedRows.size} users={users} sets={taskSets} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
-          {viewMode === 'kanban' ? (
+          {viewMode === 'calendar' ? (
+            calendarCursor ? <CalendarView tasks={calendarTasks} today={businessTodayStr || calendarCursor}
+              mode={calendarMode} cursor={calendarCursor} config={config} onCursorChange={setCalendarCursor}
+              onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
+              onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />
+              : <div className="detail-empty">加载中…</div>
+          ) : viewMode === 'kanban' ? (
             <Kanban tasks={filtered} config={config} users={users} sets={taskSets} groupBy={kanbanBy}
               onOpen={setSelectedId} onMove={moveStatus} onMoveSet={moveTaskSet} />
           ) : (
@@ -901,8 +986,9 @@ export default function App() {
       {showNewTask && <NewTaskDialog users={users} projects={projects} sets={taskSets}
         tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
         defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
+        initialDueDate={newTaskDueDate}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
-        onClose={() => setShowNewTask(false)} />}
+        onClose={() => { setNewTaskDueDate(undefined); setShowNewTask(false); }} />}
       {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
         <div className="modal" onClick={(e) => e.stopPropagation()}>
           <div className="modal-head"><h3>AI 任务拆分建议</h3><button onClick={() => setAiSuggestions(null)}>×</button></div>

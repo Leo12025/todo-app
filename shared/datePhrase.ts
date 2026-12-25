@@ -13,21 +13,36 @@ export interface DatePhrase {
   ambiguous?: boolean;
 }
 
+const pad = (n: number) => String(n).padStart(2, '0');
+const dateParts = (d: string): [number, number, number] => [Number(d.slice(0, 4)), Number(d.slice(5, 7)), Number(d.slice(8, 10))];
+const toDateStr = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`;
+const weekdayIndex = (date: string) => {
+  const [y, m, d] = dateParts(date);
+  return (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7; // 0=周一…6=周日
+};
+
+/** 按 UTC 日期加减自然日，返回 YYYY-MM-DD（避免本地时区偏移） */
+export function addCalendarDays(date: string, days: number): string {
+  const [y, m, d] = dateParts(date);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return toDateStr(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+}
+
+/** 月份加减（保留日号，遇短月取月末），返回 YYYY-MM-DD */
+export function shiftCalendarMonth(date: string, delta: number): string {
+  const [y, m, d] = dateParts(date);
+  const first = new Date(Date.UTC(y, m - 1 + delta, 1));
+  const maxDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return toDateStr(first.getUTCFullYear(), first.getUTCMonth() + 1, Math.min(d, maxDay));
+}
+
+export { dateParts, weekdayIndex, toDateStr };
+
 const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 const WEEKDAY: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
-const pad = (n: number) => String(n).padStart(2, '0');
 const short = (date: string) => `${date.slice(5, 7)}/${date.slice(8, 10)}`;
-
-function addDays(base: string, days: number): string {
-  const [y, m, d] = base.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + days));
-  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
-}
-
-function weekdayOf(date: string): number {
-  const [y, m, d] = date.split('-').map(Number);
-  return ((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7) + 1; // 1=周一…7=周日
-}
+const addDays = addCalendarDays;
+const weekdayOf = (date: string) => weekdayIndex(date) + 1;
 
 function validDate(y: number, m: number, d: number): string | null {
   if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) return null;

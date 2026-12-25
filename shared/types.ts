@@ -314,6 +314,7 @@ export interface HomeTask {
   projectId: string;
   projectName: string;
   source?: 'project' | 'personal';
+  assigneeId?: string | null;
 }
 export interface HomeNotice {
   id: string;

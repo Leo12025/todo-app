@@ -4,6 +4,8 @@ import { actor as currentActor } from '../auth.js';
 import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js';
 import { businessToday } from '../env.js';
 import { visibleProjectWhere, visibleTaskProjectWhere } from '../visibility.js';
+import { validDate } from '../validation.js';
+import type { AuthUser } from '../auth.js';
 import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, TaskStatus } from '@shared/types';
 
 export const home = Router();
@@ -165,4 +167,36 @@ home.patch('/home/layout', (req, res) => {
 home.post('/home/layout/reset', (req, res) => {
   db.prepare('DELETE FROM user_home_preferences WHERE user_id=?').run(req.authUser!.id);
   res.json(ok(resolveHomeLayout(req.authUser!.id), '已恢复默认布局'));
+});
+
+/** 「我的日历」聚合：当前用户跨可见项目的任务 + 个人空间任务，按截止日期范围过滤 */
+export function queryMyCalendar(user: AuthUser, from: string, to: string): HomeTask[] {
+  const visP = visibleProjectWhere(user, 'p');
+  const rows = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name, t.assignee_id
+    FROM tasks t JOIN projects p ON p.id = t.project_id
+    WHERE t.archived = 0 AND t.assignee_id = ? AND t.due_date IS NOT NULL AND t.due_date BETWEEN ? AND ?${visP.sql}
+    ORDER BY t.due_date, t.code`).all(user.id, from, to, ...visP.params) as {
+      id: string; code: string; title: string; status: string; due_date: string;
+      project_id: string; project_name: string; assignee_id: string | null;
+    }[];
+  const personal = db.prepare(`SELECT id, title, status, due_date FROM personal_tasks
+    WHERE user_id=? AND due_date IS NOT NULL AND due_date BETWEEN ? AND ? ORDER BY due_date, created_at`)
+    .all(user.id, from, to) as { id: string; title: string; status: string; due_date: string }[];
+  return [
+    ...rows.map((r) => ({
+      id: r.id, code: r.code, title: r.title, status: r.status as TaskStatus, dueDate: r.due_date,
+      projectId: r.project_id, projectName: r.project_name, source: 'project' as const, assigneeId: r.assignee_id,
+    })),
+    ...personal.map((r) => ({
+      id: r.id, code: '个人', title: r.title, status: r.status as TaskStatus, dueDate: r.due_date,
+      projectId: '', projectName: '个人空间', source: 'personal' as const,
+    })),
+  ];
+}
+
+home.get('/calendar/my', (req, res) => {
+  const q = req.query as { from?: string; to?: string };
+  const from = q.from && validDate(q.from) ? q.from : '0000-01-01';
+  const to = q.to && validDate(q.to) ? q.to : '9999-12-31';
+  res.json(ok({ today: businessToday(), items: queryMyCalendar(req.authUser!, from, to) }));
 });

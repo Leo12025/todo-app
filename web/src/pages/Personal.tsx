@@ -10,7 +10,7 @@ type PersonalTask = {
 const LABEL: Record<PersonalStatus, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
 const DOT: Record<PersonalStatus, string> = { TODO: '', IN_PROGRESS: 'half', DONE: 'check' };
 
-export function PersonalPage() {
+export function PersonalPage({ focusId = '', onFocusHandled }: { focusId?: string; onFocusHandled?: () => void }) {
   const [tasks, setTasks] = useState<PersonalTask[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -24,6 +24,15 @@ export function PersonalPage() {
 
   const load = async () => setTasks(await api.get<PersonalTask[]>('/personal/tasks'));
   useEffect(() => { load().catch((e) => setError(e instanceof Error ? e.message : '加载失败')); }, []);
+  useEffect(() => {
+    if (!focusId) return;
+    let alive = true;
+    api.get<PersonalTask[]>('/personal/tasks')
+      .then((list) => { if (alive) { const t = list.find((x) => x.id === focusId); if (t) setEditing(t); } })
+      .catch(() => {})
+      .finally(() => { if (alive) onFocusHandled?.(); });
+    return () => { alive = false; };
+  }, [focusId, onFocusHandled]);
   useEffect(() => { if (!dateTouched && today) setDueDate(today); }, [today, dateTouched]);
 
   const create = async (e: React.FormEvent) => {

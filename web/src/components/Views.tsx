@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Project, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig } from '@shared/types';
-import { applyDatePhrase, parseDatePhrases } from '@shared/datePhrase';
+import type { Project, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
+import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
 
@@ -98,6 +98,161 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+// ---------- 日历视图（月 / 周，支持拖拽改期与点击新建） ----------
+export type CalendarTask = {
+  id: string; code: string; title: string; status: TaskStatus;
+  dueDate: string | null; projectId: string; projectName?: string;
+  source?: 'project' | 'personal'; assigneeId?: string | null;
+};
+
+const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
+const mondayOf = (date: string) => addCalendarDays(date, -weekdayIndex(date));
+const monthStart = (date: string) => { const [y, m] = dateParts(date); return `${y}-${String(m).padStart(2, '0')}-01`; };
+const daysInMonth = (date: string) => { const [y, m] = dateParts(date); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+
+export function CalendarView({ tasks, today, mode, cursor, config, onCursorChange, onCreateOnDate, onOpenTask, onMoveDate }: {
+  tasks: CalendarTask[]; today: string; mode: 'month' | 'week'; cursor: string;
+  config: AppConfig | null;
+  onCursorChange: (date: string) => void;
+  onCreateOnDate: (date: string) => void;
+  onOpenTask: (task: CalendarTask) => void;
+  onMoveDate: (task: CalendarTask, date: string | null) => void;
+}) {
+  const [selectedDay, setSelectedDay] = useState(today || cursor);
+  const [unscheduledOpen, setUnscheduledOpen] = useState(false);
+  useEffect(() => {
+    const weekStart = mondayOf(cursor);
+    const weekEnd = addCalendarDays(weekStart, 6);
+    setSelectedDay((d) => {
+      if (mode === 'month' && d.slice(0, 7) === cursor.slice(0, 7)) return d;
+      if (mode === 'week' && d >= weekStart && d <= weekEnd) return d;
+      if (today && mode === 'month' && today.slice(0, 7) === cursor.slice(0, 7)) return today;
+      if (today && mode === 'week' && today >= weekStart && today <= weekEnd) return today;
+      return cursor;
+    });
+  }, [cursor, mode, today]);
+  const [dragOver, setDragOver] = useState<string | null>(null);
+  const statuses: StatusConfig[] = config?.task.statuses ?? [];
+  const statusOf = (key: string) => statuses.find((s) => s.key === key);
+  const byDate = useMemo(() => {
+    const map = new Map<string, CalendarTask[]>();
+    for (const t of tasks) {
+      if (!t.dueDate) continue;
+      const list = map.get(t.dueDate) ?? [];
+      list.push(t); map.set(t.dueDate, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => Number(a.status === 'DONE') - Number(b.status === 'DONE') || a.code.localeCompare(b.code));
+    }
+    return map;
+  }, [tasks]);
+  const unscheduled = useMemo(() => tasks.filter((t) => !t.dueDate), [tasks]);
+  const days = useMemo(() => {
+    if (mode === 'week') {
+      const start = mondayOf(cursor);
+      return Array.from({ length: 7 }, (_, i) => ({ date: addCalendarDays(start, i), outside: false }));
+    }
+    const first = monthStart(cursor);
+    const offset = weekdayIndex(first);
+    const total = Math.ceil((offset + daysInMonth(first)) / 7) * 7;
+    const start = addCalendarDays(first, -offset);
+    return Array.from({ length: total }, (_, i) => {
+      const date = addCalendarDays(start, i);
+      return { date, outside: date.slice(0, 7) !== first.slice(0, 7) };
+    });
+  }, [mode, cursor]);
+  const title = mode === 'week'
+    ? `${days[0].date.slice(0, 4)} 年 ${days[0].date.slice(5).replace('-', '/')} – ${days[6].date.slice(5).replace('-', '/')}`
+    : `${dateParts(cursor)[0]} 年 ${dateParts(cursor)[1]} 月`;
+
+  const findTask = (raw: string): CalendarTask | undefined => {
+    try {
+      const { id, source } = JSON.parse(raw) as { id: string; source?: string };
+      return tasks.find((t) => t.id === id && (t.source ?? 'project') === (source ?? 'project'));
+    } catch { return undefined; }
+  };
+  const dropOn = (e: React.DragEvent, date: string | null) => {
+    e.preventDefault(); setDragOver(null);
+    const task = findTask(e.dataTransfer.getData('text/plain'));
+    if (task && task.dueDate !== date) onMoveDate(task, date);
+  };
+  const chip = (t: CalendarTask, compact: boolean) => {
+    const st = statusOf(t.status);
+    return (
+      <div key={`${t.source ?? 'project'}:${t.id}`}
+        className={`cal-chip${t.status === 'DONE' ? ' done' : ''}${t.source === 'personal' ? ' personal' : ''}`}
+        draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', JSON.stringify({ id: t.id, source: t.source ?? 'project' }))}
+        onClick={(e) => { e.stopPropagation(); onOpenTask(t); }} title={`${t.code} ${t.title}`}>
+        <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
+        <span className="cal-chip-code">{t.source === 'personal' ? '个人' : t.code}</span>
+        <span className="cal-chip-title">{t.title}</span>
+        {compact ? null : t.projectName ? <span className="cal-chip-proj">{t.projectName}</span> : null}
+      </div>
+    );
+  };
+  const selectedList = byDate.get(selectedDay) ?? [];
+
+  return (
+    <div className="cal-wrap">
+      <div className="cal-head">
+        <div className="cal-nav">
+          <button onClick={() => onCursorChange(mode === 'week' ? addCalendarDays(cursor, -7) : shiftCalendarMonth(cursor, -1))} title="上一页">‹</button>
+          <button onClick={() => onCursorChange(today || cursor)}>今天</button>
+          <button onClick={() => onCursorChange(mode === 'week' ? addCalendarDays(cursor, 7) : shiftCalendarMonth(cursor, 1))} title="下一页">›</button>
+          <strong>{title}</strong>
+        </div>
+        <div className="cal-legend"><span className="status-dot" style={{ borderColor: statusOf('TODO')?.color }} /> 待开始
+          <span className="status-dot half" style={{ borderColor: statusOf('IN_PROGRESS')?.color }} /> 进行中
+          <span className="status-dot check" style={{ borderColor: statusOf('DONE')?.color }} /> 已完成
+          <small>拖拽任务可改期</small>
+        </div>
+      </div>
+      {mode === 'week' && <div className="cal-week-head">{days.map((d) => <div key={d.date} className={d.date === today ? 'today' : ''}>
+        周{WEEK_LABELS[weekdayIndex(d.date)]} <span>{d.date.slice(5).replace('-', '/')}</span>
+      </div>)}</div>}
+      <div className={`cal-grid ${mode}`}>
+        {days.map((d) => {
+          const list = byDate.get(d.date) ?? [];
+          return (
+            <div key={d.date}
+              className={`cal-cell${d.outside ? ' outside' : ''}${d.date === today ? ' today' : ''}${d.date < today ? ' past' : ''}${dragOver === d.date ? ' drag-over' : ''}${d.date === selectedDay ? ' selected' : ''}`}
+              onClick={() => setSelectedDay(d.date)}
+              onDragOver={(e) => { e.preventDefault(); setDragOver(d.date); }}
+              onDragLeave={() => setDragOver((v) => (v === d.date ? null : v))}
+              onDrop={(e) => dropOn(e, d.date)}>
+              <div className="cal-cell-head">
+                <span className="cal-day-num">{Number(d.date.slice(8, 10))}</span>
+                <button className="cal-add" title={`在 ${d.date} 新建任务`} onClick={(e) => { e.stopPropagation(); onCreateOnDate(d.date); }}>+</button>
+              </div>
+              {mode === 'month' ? (
+                <>
+                  <div className="cal-cell-chips">{list.slice(0, 3).map((t) => chip(t, true))}</div>
+                  {list.length > 3 && <button className="cal-more" onClick={(e) => { e.stopPropagation(); setSelectedDay(d.date); }}>+{list.length - 3} 更多</button>}
+                  <div className="cal-cell-dots">{list.slice(0, 6).map((t, i) => <i key={i} className={t.status === 'DONE' ? 'done' : ''} style={{ background: statusOf(t.status)?.color ?? '#2563EB' }} />)}</div>
+                </>
+              ) : <div className="cal-cell-chips week">{list.map((t) => chip(t, false))}</div>}
+            </div>
+          );
+        })}
+      </div>
+      <div className="cal-day-panel">
+        <div className="cal-day-panel-head"><strong>{selectedDay} · {selectedList.length} 项</strong>
+          <button className="link-btn" onClick={() => onCreateOnDate(selectedDay)}>+ 在此日新建</button>
+        </div>
+        {selectedList.length ? <div className="cal-day-list">{selectedList.map((t) => chip(t, false))}</div> : <div className="cal-empty">当天暂无任务</div>}
+      </div>
+      <div className="cal-unscheduled" onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropOn(e, null)}>
+        <button className="cal-unscheduled-head" onClick={() => setUnscheduledOpen(!unscheduledOpen)}>
+          未排期 {unscheduled.length} 项 {unscheduledOpen ? '▾' : '▸'} <small>拖到上方日期可设置截止日期</small>
+        </button>
+        {unscheduledOpen && (unscheduled.length
+          ? <div className="cal-day-list">{unscheduled.map((t) => chip(t, false))}</div>
+          : <div className="cal-empty">所有任务均已排期</div>)}
+      </div>
     </div>
   );
 }
@@ -222,10 +377,10 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
 export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
-  defaultProjectId, defaultTarget = 'project', onCreatePersonal, onCreateProject, onClose }: {
+  defaultProjectId, defaultTarget = 'project', initialDueDate, onCreatePersonal, onCreateProject, onClose }: {
   users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
   onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
-  defaultProjectId?: string; defaultTarget?: 'personal' | 'project';
+  defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string;
   onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
   onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
   onClose: () => void;
@@ -235,8 +390,8 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [description, setDescription] = useState('');
   const [assigneeId, setAssigneeId] = useState('');
   const today = useBusinessToday();
-  const [dueDate, setDueDate] = useState('');
-  const [dateTouched, setDateTouched] = useState(false);
+  const [dueDate, setDueDate] = useState(initialDueDate ?? '');
+  const [dateTouched, setDateTouched] = useState(!!initialDueDate);
   const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
   const [taskSetId, setTaskSetId] = useState('');
