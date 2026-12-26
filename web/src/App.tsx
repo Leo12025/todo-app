@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, HomeTask, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSet, TaskStatus, UnreadSummary, User } from '@shared/types';
-import { api } from './api';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AppConfig, Attachment, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSet, TaskStatus, UnreadSummary, User } from '@shared/types';
+import { api, ApiError, isAbortError } from './api';
+import { useLiveEvents, type LiveKind } from './hooks/useLiveEvents';
 import { ActivitiesPage, MessageCenterPage, ConfigPage, type MessageCenterTab } from './pages/Pages';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
 import { ReportsPage } from './pages/Reports';
@@ -22,15 +23,62 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { ProjectDialog } from './components/ProjectDialog';
+import { VirtualList } from './components/VirtualList';
 import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, STATUS_LABEL, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
 
 type NavKey = 'home' | 'tasks' | 'calendar' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
-// 轻量埋点：失败静默，不影响主流程
+type TaskWithVersion = Task & { version?: number };
+type ListEntry = { kind: 'group'; key: string; title: string; open: boolean; onToggle: () => void }
+  | { kind: 'task'; key: string; task: TaskWithVersion };
+type ViewMode = 'list' | 'kanban' | 'calendar' | 'notes';
+
+const DEV = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV)
+  || /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/.test(location.hostname);
+// 模块级守卫：StrictMode 双调用 / HMR 重挂载时只启动一次引导流程
+let appBootStarted = false;
+function devWarn(label: string, e?: unknown) { if (DEV) console.warn(`[todo] ${label}`, e); }
+/** 静默失败只在开发环境留痕，不打扰用户也不影响主流程 */
+const swallow = (label: string) => (e: unknown) => devWarn(label, e);
+
+// URL 查询参数 → 界面状态（刷新 / 前进后退时恢复）
+interface UrlSyncState {
+  viewMode: ViewMode; query: string; selectedTagIds: string[]; quickFilter: QuickFilter;
+  myTaskFilter: MyTaskFilter; selectedId: string;
+}
+const MY_TASK_FILTERS: MyTaskFilter[] = ['open', 'overdue', 'dueSoon', 'doneToday'];
+function readUrlState(qs: URLSearchParams) {
+  const vm = qs.get('mode');
+  const qf = qs.get('quick');
+  const mf = qs.get('myFilter');
+  return {
+    viewMode: (vm === 'list' || vm === 'kanban' || vm === 'calendar' || vm === 'notes' ? vm : null) as ViewMode | null,
+    query: qs.get('q') ?? '',
+    selectedTagIds: (qs.get('tags') ?? '').split(',').filter(Boolean),
+    quickFilter: (['all', 'todo', 'overdue', 'dueSoon'].includes(qf ?? '') ? qf : 'all') as QuickFilter,
+    myTaskFilter: (MY_TASK_FILTERS.includes(mf as MyTaskFilter) ? mf : 'open') as MyTaskFilter,
+    task: qs.get('task') ?? '',
+  };
+}
+/** 保留目标地址已有的深链参数（conversation / view / date 等），只覆盖同步状态的键 */
+function withSyncedState(target: string, state: UrlSyncState) {
+  const u = new URL(target, location.href);
+  const set = (k: string, v: string) => v ? u.searchParams.set(k, v) : u.searchParams.delete(k);
+  set('mode', state.viewMode === 'list' ? '' : state.viewMode);
+  set('q', state.query.trim());
+  set('tags', state.selectedTagIds.join(','));
+  set('quick', state.quickFilter === 'all' ? '' : state.quickFilter);
+  set('myFilter', state.myTaskFilter === 'open' ? '' : state.myTaskFilter);
+  set('task', state.selectedId);
+  const search = u.searchParams.toString();
+  return `${u.pathname}${search ? `?${search}` : ''}`;
+}
+
+// 轻量埋点：失败静默（开发环境留痕），不影响主流程
 function track(event: string, payload?: Record<string, unknown>) {
-  api.post('/telemetry', { event, payload }).catch(() => {});
+  api.post('/telemetry', { event, payload }).catch(swallow('埋点上报失败'));
 }
 
 function Avatar({ name, small }: { name?: string; small?: boolean }) {
@@ -107,7 +155,9 @@ export default function App() {
   projectIdRef.current = projectId;
   // /tasks 为项目中心，/tasks/:id 为具体项目；空串表示停留在项目中心
   const [taskRouteId, setTaskRouteId] = useState('');
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, setTasks] = useState<TaskWithVersion[]>([]);
+  const projectsRef = useRef<Project[]>([]);
+  projectsRef.current = projects;
   const [taskSets, setTaskSets] = useState<TaskSet[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const selectedIdRef = useRef('');
@@ -116,8 +166,13 @@ export default function App() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [tab, setTab] = useState<'comments' | 'activity'>('comments');
   const [activities, setActivities] = useState<{ id: string; type: string; payload: Record<string, unknown>; createdAt: string; actorId: string }[]>([]);
-  const [query, setQuery] = useState('');
-  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
+  const [query, setQuery] = useState(() => readUrlState(new URLSearchParams(location.search)).query);
+  const [debouncedQuery, setDebouncedQuery] = useState(query);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(query), 250);
+    return () => window.clearTimeout(t);
+  }, [query]);
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>(() => readUrlState(new URLSearchParams(location.search)).quickFilter);
   const [showDone, setShowDone] = useState(true);
   const [showTodo, setShowTodo] = useState(true);
   const [picker, setPicker] = useState<'assignee' | 'taskSet' | null>(null);
@@ -125,11 +180,12 @@ export default function App() {
   const [draftTaskSet, setDraftTaskSet] = useState<string>('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [nav, setNav] = useState<NavKey>('tasks');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'kanban' | 'calendar' | 'notes'>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => readUrlState(new URLSearchParams(location.search)).viewMode ?? 'list');
   const [kanbanBy, setKanbanBy] = useState<'status' | 'taskSet'>('status');
   const [calendarMode, setCalendarMode] = useState<'month' | 'week'>('month');
   const businessTodayStr = useBusinessToday();
@@ -138,6 +194,11 @@ export default function App() {
     try { return localStorage.getItem('xudian_calendar_show_my') === '1'; } catch { return false; }
   });
   const [myCalendarTasks, setMyCalendarTasks] = useState<HomeTask[]>([]);
+  // 只有真正影响日历的操作才递增，避免每次 tasks 变化都重发三个月范围的请求
+  const [calendarVersion, setCalendarVersion] = useState(0);
+  const bumpCalendar = useCallback(() => setCalendarVersion((v) => v + 1), []);
+  const calendarReqRef = useRef(0);
+  const calendarAbortRef = useRef<AbortController | null>(null);
   const [newTaskDueDate, setNewTaskDueDate] = useState<string | undefined>(undefined);
   const [personalFocusId, setPersonalFocusId] = useState('');
   const [noteFocusId, setNoteFocusId] = useState('');
@@ -163,14 +224,28 @@ export default function App() {
   const [cardBusy, setCardBusy] = useState(false);
   const [tagGroups, setTagGroups] = useState<TagGroup[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
-  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() => readUrlState(new URLSearchParams(location.search)).selectedTagIds);
+  // 服务端分页：筛选与页码都下推，使 total 与列表口径一致
+  const [taskPage, setTaskPage] = useState(1);
+  const [taskPageSize, setTaskPageSize] = useState(200);
+  const [taskTotal, setTaskTotal] = useState(0);
+  const taskPageRef = useRef(1);
+  taskPageRef.current = taskPage;
+  const taskPageSizeRef = useRef(200);
+  taskPageSizeRef.current = taskPageSize;
+  const queryRef = useRef(debouncedQuery);
+  queryRef.current = debouncedQuery;
+  const quickFilterRef = useRef(quickFilter);
+  quickFilterRef.current = quickFilter;
+  const filterLoadKeyRef = useRef('');
+  const loadedProjectRef = useRef('');
   const [tagFilterOpen, setTagFilterOpen] = useState(false);
   const [detailTagOpen, setDetailTagOpen] = useState(false);
   const [recordProject, setRecordProject] = useState<Project | null>(null);
   const [recordList, setRecordList] = useState<ProjectRecord[]>([]);
   const [recordFocusVersion, setRecordFocusVersion] = useState(0);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
-  const [myTaskFilter, setMyTaskFilter] = useState<MyTaskFilter>('open');
+  const [myTaskFilter, setMyTaskFilter] = useState<MyTaskFilter>(() => readUrlState(new URLSearchParams(location.search)).myTaskFilter);
   const [homeDueSoonDays, setHomeDueSoonDays] = useState(3);
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
@@ -182,66 +257,203 @@ export default function App() {
   const [centerConversation, setCenterConversation] = useState('');
   const selectedTagIdsRef = useRef<string[]>([]);
   selectedTagIdsRef.current = selectedTagIds;
+  const openTaskByIdRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('todo:theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch { /* 隐私模式禁用存储 */ }
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
+  const themeExplicitRef = useRef(false);
+  try { themeExplicitRef.current = localStorage.getItem('todo:theme') === 'dark' || localStorage.getItem('todo:theme') === 'light'; } catch { /* 忽略 */ }
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const onChange = (e: MediaQueryListEvent) => { if (!themeExplicitRef.current) setTheme(e.matches ? 'dark' : 'light'); };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => {
+      const next = t === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem('todo:theme', next); } catch { /* 隐私模式禁用存储 */ }
+      return next;
+    });
+  }, []);
 
   const tasksReqRef = useRef(0);
-  const loadTasks = async (id: string) => {
+  const tasksAbortRef = useRef<AbortController | null>(null);
+  const baseReqRef = useRef(0);
+  const baseAbortRef = useRef<AbortController | null>(null);
+  const unreadReqRef = useRef(0);
+
+  const loadTasks = useCallback(async (id: string, opts?: { page?: number; pageSize?: number }): Promise<TaskWithVersion[]> => {
     const token = ++tasksReqRef.current;
+    tasksAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    tasksAbortRef.current = ctrl;
     const tf = selectedTagIdsRef.current;
-    const qs = `sort=dueDate${tf.length ? `&tagIds=${tf.join(',')}` : ''}`;
-    const [list, sets, noteData] = await Promise.all([
-      api.get<Task[]>(`/projects/${id}/tasks?${qs}`),
-      api.get<TaskSet[]>(`/projects/${id}/tasksets`),
-      api.get<{ counts: Record<string, number> }>(`/notes/counts?projectId=${id}`).catch(() => ({ counts: {} })),
-    ]);
-    // 快速切换项目/筛选时，过期响应不得覆盖当前项目列表
-    if (token !== tasksReqRef.current) return list;
-    setTasks(list); setTaskSets(sets); setNoteCounts(noteData.counts ?? {});
-    return list;
-  };
+    let page = opts?.page ?? taskPageRef.current;
+    if (loadedProjectRef.current !== id) { loadedProjectRef.current = id; page = 1; }
+    const pageSize = opts?.pageSize ?? taskPageSizeRef.current;
+    const q = queryRef.current.trim();
+    const quick = quickFilterRef.current;
+    const params = new URLSearchParams({ sort: 'dueDate', limit: String(pageSize), offset: String((page - 1) * pageSize) });
+    if (tf.length) params.set('tagIds', tf.join(','));
+    if (q) params.set('q', q);
+    if (quick !== 'all') params.set('quick', quick);
+    try {
+      const [listData, sets, noteData] = await Promise.all([
+        api.get<TaskWithVersion[] | Paged<TaskWithVersion>>(`/projects/${id}/tasks?${params}`, ctrl.signal),
+        api.get<TaskSet[]>(`/projects/${id}/tasksets`, ctrl.signal),
+        api.get<{ counts: Record<string, number> }>(`/notes/counts?projectId=${id}`, ctrl.signal).catch((e) => { devWarn('笔记数量读取失败', e); return { counts: {} }; }),
+      ]);
+      const list = Array.isArray(listData) ? listData : listData.items;
+      const total = Array.isArray(listData) ? listData.length : listData.total;
+      // 快速切换项目/筛选时，过期响应不得覆盖当前项目列表
+      if (token !== tasksReqRef.current) return list;
+      setTasks(list); setTaskSets(sets); setNoteCounts(noteData.counts ?? {});
+      setTaskTotal(total); taskPageRef.current = page; setTaskPage(page);
+      return list;
+    } finally {
+      if (tasksAbortRef.current === ctrl) tasksAbortRef.current = null;
+    }
+  }, []);
 
-  const reloadBase = async () => {
-    const [p, col, u, c, tg, ts, homeLayout, unreadSummary] = await Promise.all([
-      api.get<Project[]>('/projects'),
-      api.get<ProjectCollection[]>('/collections'),
-      api.get<User[]>('/users'),
-      api.get<AppConfig>('/config'),
-      api.get<TagGroup[]>('/tag-groups'),
-      api.get<Tag[]>('/tags'),
-      api.get<{ layout: { dueSoonDays: number } }>('/home/layout').catch(() => ({ layout: { dueSoonDays: 3 } })),
-      api.get<UnreadSummary>('/message-center/unread').catch(() => ({ notices: 0, chats: 0, total: 0 })),
+  const reloadBase = useCallback(async (): Promise<Project[]> => {
+    const token = ++baseReqRef.current;
+    baseAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    baseAbortRef.current = ctrl;
+    const s = ctrl.signal;
+    // 8 个请求互不牵连：只把成功的结果写入界面
+    const results = await Promise.allSettled([
+      api.get<Project[]>('/projects', s),
+      api.get<ProjectCollection[]>('/collections', s),
+      api.get<User[]>('/users', s),
+      api.get<AppConfig>('/config', s),
+      api.get<TagGroup[]>('/tag-groups', s),
+      api.get<Tag[]>('/tags', s),
+      api.get<{ layout: { dueSoonDays: number } }>('/home/layout', s),
+      api.get<UnreadSummary>('/message-center/unread', s),
     ]);
-    setProjects(p); setCollections(col); setUsers(u); setConfig(c); setTagGroups(tg); setTags(ts);
-    setUnread(unreadSummary);
-    setHomeDueSoonDays(homeLayout?.layout?.dueSoonDays ?? 3);
+    if (token !== baseReqRef.current) return projectsRef.current;
+    const value = <T,>(i: number): T | undefined => results[i].status === 'fulfilled' ? results[i].value as T : undefined;
+    results.forEach((r, i) => { if (r.status === 'rejected' && !isAbortError(r.reason)) devWarn(`基础数据请求失败 #${i}`, r.reason); });
+    const p = value<Project[]>(0); const col = value<ProjectCollection[]>(1); const u = value<User[]>(2);
+    const c = value<AppConfig>(3); const tg = value<TagGroup[]>(4); const ts = value<Tag[]>(5);
+    const homeLayout = value<{ layout: { dueSoonDays: number } }>(6); const unreadSummary = value<UnreadSummary>(7);
+    if (p) setProjects(p);
+    if (col) setCollections(col);
+    if (u) setUsers(u);
+    if (c) setConfig(c);
+    if (tg) setTagGroups(tg);
+    if (ts) setTags(ts);
+    if (homeLayout) setHomeDueSoonDays(homeLayout?.layout?.dueSoonDays ?? 3);
+    if (unreadSummary) setUnread(unreadSummary);
+    if (!p) throw new ApiError('基础数据加载失败，请重试', 0, 0, results[0].status === 'rejected' ? (results[0].reason as ApiError)?.reason ?? 'network' : 'network');
     return p;
-  };
+  }, []);
 
-  const refreshUnread = () => {
-    api.get<UnreadSummary>('/message-center/unread').then(setUnread).catch(() => {});
-  };
+  // 筛选或每页条数变化时重置到第 1 页并重新请求服务端（首屏由引导流程加载，避免重复）
+  useEffect(() => {
+    if (!projectId || !authChecked) return;
+    const key = `${debouncedQuery}|${quickFilter}|${selectedTagIds.join(',')}|${taskPageSize}`;
+    const first = filterLoadKeyRef.current === '';
+    if (filterLoadKeyRef.current === key) return;
+    filterLoadKeyRef.current = key;
+    if (first) return;
+    taskPageRef.current = 1;
+    setTaskPage(1);
+    loadTasks(projectId).catch(swallow('筛选加载失败'));
+  }, [projectId, authChecked, debouncedQuery, quickFilter, selectedTagIds, taskPageSize, loadTasks]);
+
+  const refreshUnread = useCallback(() => {
+    const token = ++unreadReqRef.current;
+    api.get<UnreadSummary>('/message-center/unread')
+      .then((v) => { if (token === unreadReqRef.current) setUnread(v); })
+      .catch(swallow('未读数量刷新失败'));
+  }, []);
+
+  /** 409 乐观锁冲突：提示后自动重载，不用整表强制覆盖其它成功结果 */
+  const onConflictReload = useCallback(() => {
+    setNotice('任务已被他人更新，正在刷新…');
+    window.setTimeout(() => {
+      if (projectIdRef.current) void loadTasks(projectIdRef.current).catch(swallow('冲突后重载失败'));
+      void reloadBase().catch(swallow('冲突后基础数据重载失败'));
+      bumpCalendar();
+    }, 400);
+  }, [loadTasks, reloadBase, bumpCalendar]);
+  const handleOptimisticError = useCallback((e: unknown, label: string) => {
+    const conflict = e instanceof ApiError && e.status === 409;
+    setError(conflict
+      ? `${e.message}（已回滚并自动刷新）`
+      : `${e instanceof Error && e.message ? e.message : label}（已回滚）`);
+    if (conflict) onConflictReload();
+    else if (!isAbortError(e)) devWarn(label, e);
+  }, [onConflictReload]);
+
+  // SSE 只触发数据刷新（GET），不发起写请求，避免广播造成无限刷新循环
+  const liveRefresh = useCallback((kinds: LiveKind[]) => {
+    const needBase = kinds.some((k) => k === 'config' || k === 'project' || k === 'inbox' || k === 'message');
+    if (needBase || kinds.includes('task')) void reloadBase().catch(swallow('实时刷新基础数据失败'));
+    if (kinds.includes('task') || kinds.includes('project') || kinds.includes('config')) {
+      if (projectIdRef.current) void loadTasks(projectIdRef.current).catch(swallow('实时刷新任务失败'));
+      bumpCalendar();
+    }
+    if (kinds.includes('inbox') || kinds.includes('message')) refreshUnread();
+  }, [reloadBase, loadTasks, refreshUnread, bumpCalendar]);
+  useLiveEvents(!!me && authChecked && (config?.features?.realtime ?? true), liveRefresh);
 
   const [route, setRoute] = useState(location.pathname);
+  const urlSyncRef = useRef<UrlSyncState>({ viewMode, query, selectedTagIds, quickFilter, myTaskFilter, selectedId });
+  urlSyncRef.current = { viewMode, query, selectedTagIds, quickFilter, myTaskFilter, selectedId };
+
+  /** 从 URL 恢复界面状态（popstate / 刷新深链） */
+  const applyUrlState = useCallback((qs: URLSearchParams, withTask = true) => {
+    const s = readUrlState(qs);
+    if (s.viewMode) setViewMode(s.viewMode);
+    setQuery(s.query);
+    setSelectedTagIds(s.selectedTagIds);
+    setQuickFilter(s.quickFilter);
+    setMyTaskFilter(s.myTaskFilter);
+    if (!withTask) return;
+    if (s.task && s.task !== selectedIdRef.current) void openTaskByIdRef.current(s.task);
+    else if (!s.task && selectedIdRef.current) setSelectedId('');
+  }, []);
+
   useEffect(() => {
     const onPop = () => {
-      setRoute(location.pathname);
+      // popstate 时绝不 replaceState，否则会破坏前进/后退链
+      setRoute(`${location.pathname}${location.search}`);
       const seg = location.pathname.split('/').filter(Boolean);
       const key = (seg[0] || 'home') as NavKey;
+      const qs = new URLSearchParams(location.search);
       if (ADMIN_NAV_KEYS.includes(key) && meRef.current?.role !== 'admin') {
-        setNav('tasks'); go('/tasks', true); return;
+        setNav('tasks'); go('/tasks'); return;
       }
       if (NAV_KEYS.includes(key)) setNav(key);
-      if (key === 'messages') setCenterConversation(new URLSearchParams(location.search).get('conversation') ?? '');
+      if (key === 'messages') setCenterConversation(qs.get('conversation') ?? '');
       if (key === 'tasks') {
         setTaskRouteId(seg[1] ?? '');
         // 前进/后退到其他项目时，任务数据与当前项目要一起同步
-        if (seg[1]) { setProjectId(seg[1]); setSelectedId(''); loadTasks(seg[1]).catch(() => {}); }
-        if (applyCalendarDeepLink(new URLSearchParams(location.search))) {
-          setNav('calendar'); setTaskRouteId(''); go('/calendar', true);
-        }
+        if (seg[1]) { setProjectId(seg[1]); setSelectedId(''); loadTasks(seg[1]).catch(swallow('返回项目时加载失败')); }
+        if (applyCalendarDeepLink(qs)) { setNav('calendar'); setTaskRouteId(''); }
       }
       if (key === 'calendar') {
         setTaskRouteId('');
-        applyCalendarDeepLink(new URLSearchParams(location.search));
+        applyCalendarDeepLink(qs);
+      }
+      applyUrlState(qs);
+      // 前进/后退改变标签筛选时，服务端筛选口径也要同步
+      const nextTags = readUrlState(qs).selectedTagIds;
+      if (projectIdRef.current && nextTags.join(',') !== selectedTagIdsRef.current.join(',')) {
+        selectedTagIdsRef.current = nextTags;
+        loadTasks(projectIdRef.current).catch(swallow('返回时标签筛选加载失败'));
       }
     };
     window.addEventListener('popstate', onPop);
@@ -251,11 +463,25 @@ export default function App() {
       window.removeEventListener('popstate', onPop);
       window.removeEventListener('auth:expired', onExpired);
     };
-  }, []);
+  }, [applyUrlState, loadTasks]);
+
   const go = (path: string, replace = false) => {
-    if (replace) history.replaceState({}, '', path); else history.pushState({}, '', path);
-    setRoute(path);
+    // 导航时保留已同步的筛选/视图/详情参数，避免 URL 状态被清掉
+    const target = withSyncedState(path, urlSyncRef.current);
+    if (replace) history.replaceState(history.state, '', target); else history.pushState(history.state, '', target);
+    setRoute(target);
   };
+
+  // 界面状态 → URL（replaceState，不新增历史记录、不破坏前进/后退链）
+  useEffect(() => {
+    if (!authChecked || !me || loading) return;
+    if (location.pathname === '/login' || location.pathname === '/bind') return;
+    const current = `${location.pathname}${location.search}`;
+    const next = withSyncedState(current, urlSyncRef.current);
+    if (next === current) return;
+    history.replaceState(history.state, '', next);
+    setRoute(next);
+  }, [viewMode, query, selectedTagIds, quickFilter, myTaskFilter, selectedId, route, authChecked, me, loading]);
   const navigate = (key: NavKey) => {
     setNav(key);
     if (key === 'tasks' || key === 'calendar') setTaskRouteId('');
@@ -290,15 +516,24 @@ export default function App() {
   };
 
   const enterApp = async (u: MeUser, replace = false) => {
+    // 401 时由 api.ts 记下的原地址：登录成功后回跳并清理
+    let returnTo: string | null = null;
+    try { returnTo = sessionStorage.getItem('todo:returnTo'); sessionStorage.removeItem('todo:returnTo'); } catch { /* 隐私模式禁用存储 */ }
+    if (returnTo && location.pathname === '/login') history.replaceState(history.state, '', returnTo);
     // 保留当前业务路径，刷新 /tasks/p-xxx 时仍停在对应项目
     const seg = location.pathname.split('/').filter(Boolean);
     const key = (seg[0] || 'home') as NavKey;
     const adminOnly = ADMIN_NAV_KEYS.includes(key);
     const valid = NAV_KEYS.includes(key) && !(adminOnly && u.role !== 'admin');
     const qs = new URLSearchParams(location.search);
+    applyUrlState(qs, false);
     if (qs.get('error')) { setError(qs.get('error')!); autoLoginFlags().setSkip(true); }
     if (qs.get('ok')) setNotice(qs.get('ok')!);
-    if (qs.has('error') || qs.has('ok')) history.replaceState({}, '', location.pathname);
+    if (qs.has('error') || qs.has('ok')) {
+      const cleaned = new URLSearchParams(location.search);
+      cleaned.delete('error'); cleaned.delete('ok');
+      history.replaceState(history.state, '', withSyncedState(`${location.pathname}${cleaned.toString() ? `?${cleaned}` : ''}`, urlSyncRef.current));
+    }
     const flags = autoLoginFlags();
     flags.setAttempted(false);
     if (!qs.get('error')) flags.setSkip(false);
@@ -315,6 +550,7 @@ export default function App() {
       setNav('reports'); go('/reports', true);
     }
     setLoading(true);
+    setLoadFailed(false);
     try {
       const p = await reloadBase();
       if (p.length) {
@@ -328,16 +564,19 @@ export default function App() {
       const deepCalendar = applyCalendarDeepLink(qs);
       const taskParam = qs.get('task');
       if (deepCalendar) { setNav('calendar'); setTaskRouteId(''); go('/calendar', true); }
-      else if (taskParam) history.replaceState({}, '', location.pathname);
+      // ?task=xxx 深链保留在 URL 中，关闭详情时由 URL 同步移除
       if (taskParam) await openTaskById(taskParam);
       // 默认不打开任务详情，进入时只显示列表
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败');
+      setLoadFailed(true);
       if (key === 'tasks' && seg[1]) { setTaskRouteId(''); setNav('tasks'); go('/tasks', true); }
     } finally { setLoading(false); }
   };
 
   useEffect(() => {
+    if (appBootStarted) return; // StrictMode 下 effect 会执行两次，这里保证只发一次启动请求
+    appBootStarted = true;
     if (location.pathname === '/bind') { setAuthChecked(true); setLoading(false); return; }
     (async () => {
       try {
@@ -372,38 +611,70 @@ export default function App() {
     if (!selectedId) return;
     const id = selectedId;
     let alive = true;
-    api.get<Comment[]>(`/tasks/${id}/comments`).then((v) => { if (alive) setComments(v); }).catch(() => { if (alive) setComments([]); });
-    api.get<Attachment[]>(`/tasks/${id}/attachments`).then((v) => { if (alive) setAttachments(v); }).catch(() => { if (alive) setAttachments([]); });
-    api.get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (alive) setActivities(v); }).catch(() => { if (alive) setActivities([]); });
-    api.get<import('@shared/types').Note[]>(`/notes/by-task/${id}`).then((v) => { if (alive) setRelatedNotes(v); }).catch(() => { if (alive) setRelatedNotes([]); });
-    return () => { alive = false; };
+    const ctrl = new AbortController();
+    const s = ctrl.signal;
+    const get = <T,>(path: string) => api.get<T>(path, s).catch(swallow(`任务详情数据加载失败 ${path}`));
+    void get<Comment[]>(`/tasks/${id}/comments`).then((v) => { if (alive && v) setComments(v); });
+    void get<Attachment[]>(`/tasks/${id}/attachments`).then((v) => { if (alive && v) setAttachments(v); });
+    void get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (alive && v) setActivities(v); });
+    void get<import('@shared/types').Note[]>(`/notes/by-task/${id}`).then((v) => { if (alive && v) setRelatedNotes(v); });
+    return () => { alive = false; ctrl.abort(); };
   }, [selectedId]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return tasks.filter((t) => {
-      if (q && !(t.title.toLowerCase().includes(q) || t.code.toLowerCase().includes(q))) return false;
-      if (quickFilter === 'todo' && t.status === 'DONE') return false;
-      if (quickFilter === 'overdue' && !isOverdue(t.dueDate, t.status)) return false;
-      if (quickFilter === 'dueSoon' && !isDueWithin(t.dueDate, t.status, 3)) return false;
-      return true;
-    });
-  }, [tasks, query, quickFilter]);
+  // 搜索、快捷筛选与标签筛选已下推服务端，与分页 total 同口径；此处只做稳定引用
+  const filtered = tasks;
   const undone = useMemo(() => filtered.filter((t) => t.status !== 'DONE'), [filtered]);
   const done = useMemo(() => filtered.filter((t) => t.status === 'DONE'), [filtered]);
+  const listEntries = useMemo<ListEntry[]>(() => [
+    { kind: 'group', key: 'g-todo', title: `未完成 ${undone.length}`, open: showTodo, onToggle: () => setShowTodo(!showTodo) },
+    ...(showTodo ? undone.map((t) => ({ kind: 'task' as const, key: t.id, task: t })) : []),
+    { kind: 'group', key: 'g-done', title: `已完成 ${done.length}`, open: showDone, onToggle: () => setShowDone(!showDone) },
+    ...(showDone ? done.map((t) => ({ kind: 'task' as const, key: t.id, task: t })) : []),
+  ], [undone, done, showTodo, showDone]);
+  const goPage = useCallback((p: number) => {
+    if (!projectId) return;
+    const totalPages = Math.max(1, Math.ceil(taskTotal / taskPageSize));
+    const next = Math.min(Math.max(1, p), totalPages);
+    taskPageRef.current = next;
+    setTaskPage(next);
+    loadTasks(projectId).catch(swallow('翻页加载失败'));
+  }, [projectId, taskTotal, taskPageSize, loadTasks]);
+  const doneAll = useMemo(() => tasks.filter((t) => t.status === 'DONE').length, [tasks]);
+  const overview = useMemo(() => ({
+    todo: tasks.length - doneAll,
+    overdue: tasks.filter((t) => isOverdue(t.dueDate, t.status)).length,
+    dueSoon: tasks.filter((t) => isDueWithin(t.dueDate, t.status, 3)).length,
+    completion: tasks.length ? Math.round(doneAll / tasks.length * 100) : 0,
+  }), [tasks, doneAll]);
   const userName = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
 
   useEffect(() => { if (businessTodayStr) setCalendarCursor((c) => c || businessTodayStr); }, [businessTodayStr]);
-  const loadMyCalendar = async () => {
+  const loadMyCalendar = useCallback(async () => {
     if (!calendarCursor) return;
     if (nav !== 'calendar' && !showMyCalendar) return;
-    const from = `${shiftCalendarMonth(calendarCursor, -1).slice(0, 7)}-01`;
-    const to = `${shiftCalendarMonth(calendarCursor, 2).slice(0, 7)}-01`;
+    const token = ++calendarReqRef.current;
+    const from = `${shiftCalendarMonth(`${calendarCursor.slice(0, 7)}-01`, -1).slice(0, 7)}-01`;
+    const to = `${shiftCalendarMonth(`${calendarCursor.slice(0, 7)}-01`, 2).slice(0, 7)}-01`;
     const r = await api.get<{ today: string; items: HomeTask[] }>(`/calendar/my?from=${from}&to=${to}`);
-    setMyCalendarTasks(r.items);
-  };
+    if (token === calendarReqRef.current) setMyCalendarTasks(r.items);
+  }, [calendarCursor, nav, showMyCalendar]);
   const calendarMonthKey = calendarCursor.slice(0, 7);
-  useEffect(() => { void loadMyCalendar().catch(() => {}); }, [nav, showMyCalendar, calendarMonthKey, tasks]);
+  useEffect(() => {
+    if (!calendarMonthKey) return;
+    if (nav !== 'calendar' && !showMyCalendar) return;
+    calendarAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    calendarAbortRef.current = ctrl;
+    const token = ++calendarReqRef.current;
+    const monthStart = `${calendarMonthKey}-01`;
+    const from = `${shiftCalendarMonth(monthStart, -1).slice(0, 7)}-01`;
+    const to = `${shiftCalendarMonth(monthStart, 2).slice(0, 7)}-01`;
+    api.get<{ today: string; items: HomeTask[] }>(`/calendar/my?from=${from}&to=${to}`, ctrl.signal)
+      .then((r) => { if (token === calendarReqRef.current) setMyCalendarTasks(r.items); })
+      .catch(swallow('我的日历加载失败'));
+    return () => { ctrl.abort(); };
+    // 只由日历相关状态与显式的变更计数器驱动，不再跟着 tasks 每次变化重发
+  }, [nav, showMyCalendar, calendarMonthKey, calendarVersion]);
   const calendarTasks: CalendarTask[] = useMemo(() => {
     const map = new Map<string, CalendarTask>();
     for (const t of filtered) map.set(t.id, { ...t, source: 'project' });
@@ -435,12 +706,13 @@ export default function App() {
     const optimistic: Partial<Task> = { ...rest, ...(taskSetId !== undefined ? { taskSetId: taskSetId ?? undefined } : {}) };
     setTasks((ts) => ts.map((t) => t.id === id ? { ...t, ...optimistic } : t));
     try {
-      const updated = await api.patch<Task>(`/tasks/${id}`, patch);
+      const updated = await api.patch<TaskWithVersion>(`/tasks/${id}`, { ...patch, version: prev.version });
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
-      api.get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (selectedIdRef.current === id) setActivities(v); }).catch(() => {});
+      if ('dueDate' in patch) bumpCalendar();
+      api.get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (selectedIdRef.current === id) setActivities(v); }).catch(swallow('任务动态刷新失败'));
     } catch (e) {
       setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
-      setError(e instanceof Error && e.message ? `${e.message}（已回滚）` : '更新失败，已回滚');
+      handleOptimisticError(e, '更新失败');
     }
   };
 
@@ -466,7 +738,8 @@ export default function App() {
       try {
         await api.patch(`/personal/tasks/${t.id}`, { dueDate: date });
         setNotice(date ? `已改期至 ${date}` : '已移至未排期');
-        await loadMyCalendar();
+        bumpCalendar();
+        await loadMyCalendar().catch(swallow('我的日历刷新失败'));
       } catch (e) { setError(e instanceof Error ? e.message : '改期失败'); }
       return;
     }
@@ -474,7 +747,8 @@ export default function App() {
       try {
         await api.patch(`/tasks/${t.id}`, { dueDate: date });
         setNotice(date ? `已改期至 ${date}` : '已移至未排期');
-        await loadMyCalendar();
+        bumpCalendar();
+        await loadMyCalendar().catch(swallow('我的日历刷新失败'));
       } catch (e) { setError(e instanceof Error ? e.message : '改期失败'); }
       return;
     }
@@ -560,11 +834,11 @@ export default function App() {
     const refs = tags.filter((t) => tagIds.includes(t.id));
     setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, tagIds, tagRefs: refs } : t));
     try {
-      const res = await api.put<{ tagIds: string[]; tags: Tag[] }>(`/tasks/${selected.id}/tags`, { tagIds });
+      const res = await api.put<{ tagIds: string[]; tags: Tag[] }>(`/tasks/${selected.id}/tags`, { tagIds, version: prev.version });
       setTasks((ts) => ts.map((t) => t.id === selected.id ? { ...t, tagIds: res.tagIds, tagRefs: res.tags } : t));
     } catch (e) {
       setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
-      setError(e instanceof Error ? e.message : '标签保存失败');
+      handleOptimisticError(e, '标签保存失败');
     }
     setDetailTagOpen(false);
   };
@@ -572,7 +846,6 @@ export default function App() {
   const changeFilterTags = (ids: string[]) => {
     setSelectedTagIds(ids);
     selectedTagIdsRef.current = ids;
-    if (projectId) loadTasks(projectId).catch((e) => setError(e instanceof Error ? e.message : '筛选失败'));
   };
 
   const sendComment = async () => {
@@ -584,12 +857,40 @@ export default function App() {
     try {
       const saved = await api.post<Comment>(`/tasks/${selected.id}/comments`, { content: text });
       setComments((cs) => cs.map((c) => c.id === temp.id ? saved : c));
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(() => {});
-    } catch {
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(swallow('任务动态刷新失败'));
+    } catch (e) {
       setComments((cs) => cs.filter((c) => c.id !== temp.id));
       setMessage(text);
       setError('留言发送失败，已回滚');
+      devWarn('留言发送失败', e);
     }
+  };
+
+  // Esc 分层关闭：一次只关最上层弹窗，全部弹窗关完才关详情/浮层
+  const closeTopLayerRef = useRef<() => void>(() => {});
+  closeTopLayerRef.current = () => {
+    const layers: [boolean, () => void][] = [
+      [!!batchConfirm, () => setBatchConfirm(null)],
+      [!!annotating, () => setAnnotating(null)],
+      [!!recordProject, () => setRecordProject(null)],
+      [showProjectSettings, () => setShowProjectSettings(false)],
+      [showNewTask, () => { setNewTaskDueDate(undefined); setShowNewTask(false); }],
+      [showProfile, () => setShowProfile(false)],
+      [!!aiSuggestions, () => setAiSuggestions(null)],
+      [showSearch, () => setShowSearch(false)],
+      [showDeps, () => setShowDeps(false)],
+      [showTemplates, () => setShowTemplates(false)],
+      [showTaskSets, () => setShowTaskSets(false)],
+      [showArchive, () => setShowArchive(false)],
+      [toolsOpen, () => setToolsOpen(false)],
+      [mobileMore, () => setMobileMore(false)],
+      [tagFilterOpen, () => setTagFilterOpen(false)],
+      [detailTagOpen, () => setDetailTagOpen(false)],
+      [picker !== null, () => setPicker(null)],
+      [!!selectedId, () => setSelectedId('')],
+    ];
+    const top = layers.find(([open]) => open);
+    if (top) top[1]();
   };
 
   useEffect(() => {
@@ -599,12 +900,7 @@ export default function App() {
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         e.preventDefault(); setShowSearch(true);
       }
-      if (e.key === 'Escape') {
-        setShowSearch(false); setAnnotating(null); setShowTemplates(false); setShowTaskSets(false);
-        setShowArchive(false); setShowNewTask(false); setShowProfile(false); setShowDeps(false); setAiSuggestions(null);
-        setRecordProject(null); setDetailTagOpen(false); setTagFilterOpen(false); setToolsOpen(false);
-        setMobileMore(false); setPicker(null); setSelectedId(''); setBatchConfirm(null);
-      }
+      if (e.key === 'Escape') closeTopLayerRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -618,6 +914,7 @@ export default function App() {
         await api.post('/tasks/batch', { ids, patch });
         setSelectedRows(new Set());
         await loadTasks(projectId);
+        bumpCalendar();
         setSelectedId('');
       } catch (e) { setError(e instanceof Error ? e.message : '批量操作失败'); }
     };
@@ -633,22 +930,49 @@ export default function App() {
   };
 
   const moveStatus = async (id: string, status: TaskStatus) => {
-    const current = tasks.find((t) => t.id === id);
-    if (!current || current.status === status) return;
+    const prev = tasks.find((t) => t.id === id);
+    if (!prev || prev.status === status) return;
     setTasks((ts) => ts.map((t) => t.id === id ? { ...t, status } : t));
     try {
-      const updated = await api.patch<Task>(`/tasks/${id}`, { status });
+      const updated = await api.patch<TaskWithVersion>(`/tasks/${id}`, { status, version: prev.version });
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
-    } catch (e) { loadTasks(projectId); setError(e instanceof Error && e.message ? `${e.message}（已恢复）` : '状态更新失败，已恢复'); }
+    } catch (e) {
+      setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
+      handleOptimisticError(e, '状态更新失败');
+    }
   };
 
   const moveTaskSet = async (id: string, taskSetId: string | null) => {
+    const prev = tasks.find((t) => t.id === id);
+    if (!prev) return;
     setTasks((ts) => ts.map((t) => t.id === id ? { ...t, taskSetId: taskSetId ?? undefined } : t));
     try {
-      const updated = await api.patch<Task>(`/tasks/${id}`, { taskSetId });
+      const updated = await api.patch<TaskWithVersion>(`/tasks/${id}`, { taskSetId, version: prev.version });
       setTasks((ts) => ts.map((t) => t.id === updated.id ? updated : t));
-    } catch (e) { loadTasks(projectId); setError(e instanceof Error && e.message ? `${e.message}（已恢复）` : '分组更新失败，已恢复'); }
+    } catch (e) {
+      setTasks((ts) => ts.map((t) => t.id === prev.id ? prev : t));
+      handleOptimisticError(e, '分组更新失败');
+    }
   };
+
+  // 按任务 id 缓存稳定回调，避免内联箭头击穿 TaskRow 的 memo
+  type RowHandlers = { onSelect: () => void; onCheck: (c: boolean) => void; onToggleStatus: (status: TaskStatus) => void };
+  const rowHandlersRef = useRef(new Map<string, RowHandlers>());
+  const moveStatusRef = useRef<(id: string, status: TaskStatus) => Promise<void>>(async () => {});
+  moveStatusRef.current = moveStatus;
+  const rowHandlers = useCallback((id: string): RowHandlers => {
+    const cache = rowHandlersRef.current;
+    let h = cache.get(id);
+    if (!h) {
+      h = {
+        onSelect: () => setSelectedId(id),
+        onCheck: (c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(id) : n.delete(id); return n; }),
+        onToggleStatus: (status) => { void moveStatusRef.current(id, status); },
+      };
+      cache.set(id, h);
+    }
+    return h;
+  }, []);
 
   const uploadFile = async (file: File) => {
     if (!selected) return;
@@ -658,7 +982,7 @@ export default function App() {
       await api.upload(`/tasks/${selected.id}/attachments`, form);
       const list = await api.get<Attachment[]>(`/tasks/${selected.id}/attachments`);
       setAttachments(list);
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(() => {});
+      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(swallow('任务动态刷新失败'));
     } catch (e) { setError(e instanceof Error ? e.message : '上传失败'); }
   };
 
@@ -671,6 +995,7 @@ export default function App() {
       setSelectedId(taskId);
     } catch (e) { setError(e instanceof Error ? e.message : '任务打开失败'); }
   };
+  openTaskByIdRef.current = openTaskById;
 
   // 私信提醒直达消息中心的会话 Tab 并选中对应会话
   const openConversation = (conversationId: string) => {
@@ -687,8 +1012,9 @@ export default function App() {
   const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => {
     const { projectId: pid, ...rest } = input;
     try {
-      const task = await api.post<Task>('/tasks', { projectId: pid, ...rest });
+      const task = await api.post<TaskWithVersion>('/tasks', { projectId: pid, ...rest });
       if (pid === projectIdRef.current) await loadTasks(pid);
+      bumpCalendar();
       if (nav === 'tasks') setSelectedId(task.id);
       return true;
     } catch (e) {
@@ -700,6 +1026,7 @@ export default function App() {
   const createPersonalTask = async (input: { title: string; description?: string; dueDate?: string | null }) => {
     try {
       await api.post('/personal/tasks', input);
+      bumpCalendar();
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : '创建失败');
@@ -709,9 +1036,10 @@ export default function App() {
 
   if (autoLoginPending) return <div className="app"><div className="detail-empty">正在企业微信内自动登录…</div></div>;
   if (!authChecked) return <div className="app"><div className="detail-empty">加载中…</div></div>;
-  if (route === '/bind') return <BindPage onBound={(u) => enterApp(u, true)} />;
+  if (location.pathname === '/bind') return <BindPage onBound={(u) => enterApp(u, true)} />;
   if (!me) return <LoginPage onLogin={(u) => enterApp(u, true)} />;
   if (loading) return <div className="app"><div className="detail-empty">加载中…</div></div>;
+  if (loadFailed) return <div className="app"><div className="detail-empty">数据加载失败，请检查网络后重试　<button className="primary" onClick={() => void enterApp(me, true)}>重试</button></div></div>;
 
   const isAdmin = me.role === 'admin';
   // 项目能力由服务端按可见性/成员/合集负责人派生，仅用于收敛入口；写操作仍以后端守卫为准
@@ -723,16 +1051,9 @@ export default function App() {
   const statusOptions = config?.task.statuses ?? NO_STATUS_OPTIONS;
   const subtasksEnabled = config?.task.subtasks.enabled !== false;
   const selectedSubtaskStats = subtaskStats(selected?.subtasks ?? []);
-  const doneAll = tasks.filter((t) => t.status === 'DONE').length;
-  const overview = {
-    todo: tasks.length - doneAll,
-    overdue: tasks.filter((t) => isOverdue(t.dueDate, t.status)).length,
-    dueSoon: tasks.filter((t) => isDueWithin(t.dueDate, t.status, 3)).length,
-    completion: tasks.length ? Math.round(doneAll / tasks.length * 100) : 0,
-  };
   const toggleQuick = (key: Exclude<QuickFilter, 'all'>) => setQuickFilter((f) => f === key ? 'all' : key);
   const logout = async () => {
-    try { await api.post('/auth/logout', {}); } catch { /* 忽略网络错误 */ }
+    try { await api.post('/auth/logout', {}); } catch (e) { devWarn('退出登录请求失败', e); }
     autoLoginFlags().setSkip(true); // 避免企微内主动退出后又被静默登录
     setMe(null); setNav('home'); setTaskRouteId(''); setSelectedId(''); go('/login', true);
   };
@@ -785,6 +1106,8 @@ export default function App() {
             <button className={nav === 'config' ? 'active' : ''} onClick={() => { navigate('config'); track('nav_config'); }}>设置</button>
           </div>}
           <span className="topbar-divider" />
+          <button className="theme-toggle-btn" onClick={toggleTheme} aria-label="切换深浅色主题"
+            title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}>{theme === 'dark' ? '☀' : '☾'}</button>
           <button className="me-profile-btn" onClick={() => setShowProfile(true)} title="个人设置：修改姓名、绑定/解绑企业微信">
             <Avatar name={me.name} /><span className="me-name">{me.name}</span>
           </button>
@@ -798,7 +1121,7 @@ export default function App() {
         onOpenPersonal={() => navigate('personal')}
         onNavigate={navigate}
         onNewTask={() => setShowNewTask(true)}
-        onOpenProject={(id) => { void openProjectTasks(id).catch(() => {}); }}
+        onOpenProject={(id) => { void openProjectTasks(id).catch(swallow('请求失败')); }}
         onOpenCalendar={openCalendarFromHome}
         onOpenNote={(id) => { setNoteFocusId(id); navigate('notes'); }}
         onOpenMyTasks={openMyTasks}
@@ -836,10 +1159,10 @@ export default function App() {
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
         projects={projects} collections={collections} users={users} meId={me.id}
         isAdmin={isAdmin} tagGroups={tagGroups} tags={tags}
-        onOpen={(id) => { void openProjectTasks(id).catch(() => {}); }}
+        onOpen={(id) => { void openProjectTasks(id).catch(swallow('请求失败')); }}
         onOpenTask={(id) => { void openTaskById(id); }}
         onBack={() => navigate('home')}
-        onChange={() => { reloadBase().catch(() => {}); track('collection_changed'); }}
+        onChange={() => { reloadBase().catch(swallow('请求失败')); track('collection_changed'); }}
       />}
       {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
       {nav === 'notes' && <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
@@ -857,9 +1180,9 @@ export default function App() {
           if (p) { void api.get<ProjectRecord[]>(`/projects/${pid}/records`).then((list) => { setRecordProject(p); setRecordList(list); setRecordFocusVersion(version ?? 0); }); }
         }} />}
       {isAdmin && nav === 'projects' && <ProjectsPage projects={projects} users={users} meId={me.id}
-        onChange={() => { reloadBase().catch(() => {}); track('project_changed'); }}
+        onChange={() => { reloadBase().catch(swallow('请求失败')); track('project_changed'); }}
         onRecord={(p) => { void openRecordDialog(p); }} />}
-      {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} meId={me.id} onChange={() => { reloadBase().catch(() => {}); track('user_changed'); }} />}
+      {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} meId={me.id} onChange={() => { reloadBase().catch(swallow('请求失败')); track('user_changed'); }} />}
       {isAdmin && nav === 'config' && config && <ConfigPage config={config} onSave={saveConfig} />}
 
       <div className={`workspace${selected ? ' detail-open' : ''}`} style={{ display: nav === 'tasks' && taskRouteId ? 'flex' : 'none' }}>
@@ -896,7 +1219,7 @@ export default function App() {
                 <label className="cal-toggle"><input type="checkbox" checked={showMyCalendar}
                   onChange={(e) => toggleMyCalendar(e.target.checked)} /> 显示我的日历</label>
               </>}
-              <input placeholder="本页筛选" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input placeholder="搜索任务" value={query} onChange={(e) => setQuery(e.target.value)} />
               <div className="popover-wrap">
                 <button className={selectedTagIds.length ? 'on' : ''} onClick={() => setTagFilterOpen(!tagFilterOpen)}>
                   标签{selectedTagIds.length ? ` (${selectedTagIds.length})` : ''} ▾
@@ -946,10 +1269,21 @@ export default function App() {
               <div className="ov-label">完成率</div>
               <div className="ov-value">{overview.completion}%</div>
               <div className="ov-progress"><i style={{ width: `${overview.completion}%` }} /></div>
-              <div className="ov-hint">{quickFilter === 'all' ? `共 ${tasks.length} 条任务` : '点击清除筛选'}</div>
+              <div className="ov-hint">{quickFilter === 'all' ? `共 ${taskTotal} 条任务` : '点击清除筛选'}</div>
             </button>
           </div>
           <BatchBar count={selectedRows.size} users={users} sets={taskSets} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
+          <div className="pager-bar">
+            <span>共 {taskTotal} 条 · 第 {taskPage}/{Math.max(1, Math.ceil(taskTotal / taskPageSize))} 页</span>
+            <select aria-label="每页条数" value={taskPageSize} onChange={(e) => {
+              const size = Number(e.target.value);
+              taskPageSizeRef.current = size; setTaskPageSize(size); taskPageRef.current = 1; setTaskPage(1);
+            }}>
+              {[100, 200, 500, 1000].map((n) => <option key={n} value={n}>{n} 条/页</option>)}
+            </select>
+            <button disabled={taskPage <= 1} onClick={() => goPage(taskPage - 1)}>上一页</button>
+            <button disabled={taskPage * taskPageSize >= taskTotal} onClick={() => goPage(taskPage + 1)}>下一页</button>
+          </div>
           {viewMode === 'notes' ? (
             <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
               fixedScope="project" fixedProjectId={projectId} embedded />
@@ -967,13 +1301,26 @@ export default function App() {
               <div className="table-head">
                 <span className="th-code">编号</span><span>任务名称</span><span className="th-status">状态</span><span>负责人</span><span>截止日期</span>
               </div>
-              <div className="task-scroll">
-                <Group title={`未完成 ${undone.length}`} open={showTodo} onToggle={() => setShowTodo(!showTodo)}>
-                  {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} subtasksEnabled={subtasksEnabled} />)}
-                </Group>
-                <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
-                  {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} onCheck={(c) => setSelectedRows((s) => { const n = new Set(s); c ? n.add(t.id) : n.delete(t.id); return n; })} onSelect={() => setSelectedId(t.id)} onToggleStatus={(status) => moveStatus(t.id, status)} subtasksEnabled={subtasksEnabled} />)}
-                </Group>
+              <div className={`task-scroll${listEntries.length > 60 ? ' virtualized' : ''}`}>
+                {listEntries.length > 60 ? (
+                  <VirtualList dynamic items={listEntries} itemHeight={52}
+                    estimateHeight={(i) => listEntries[i].kind === 'group' ? 38 : 52}
+                    getKey={(e) => e.key} height="100%" ariaLabel="项目任务列表"
+                    renderItem={(e) => e.kind === 'group'
+                      ? <Group title={e.title} open={e.open} onToggle={e.onToggle} />
+                      : <TaskRow key={e.key} task={e.task} wide statuses={statusOptions} selected={e.task.id === selectedId}
+                        userName={userName(e.task.assigneeId)} noteCount={noteCounts[e.task.id] ?? 0}
+                        checked={selectedRows.has(e.task.id)} {...rowHandlers(e.task.id)} subtasksEnabled={subtasksEnabled} />} />
+                ) : (
+                  <>
+                    <Group title={`未完成 ${undone.length}`} open={showTodo} onToggle={() => setShowTodo(!showTodo)}>
+                      {undone.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} {...rowHandlers(t.id)} subtasksEnabled={subtasksEnabled} />)}
+                    </Group>
+                    <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
+                      {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} {...rowHandlers(t.id)} subtasksEnabled={subtasksEnabled} />)}
+                    </Group>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -1202,9 +1549,9 @@ export default function App() {
         </div>}
       </nav>
       {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then((v) => { if (selectedIdRef.current === selected.id) setAttachments(v); })} />}
-      {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => loadTasks(projectId)} onClose={() => setShowTemplates(false)} />}
-      {showTaskSets && <TaskSetsPanel projectId={projectId} sets={taskSets} onChange={() => loadTasks(projectId)} onClose={() => setShowTaskSets(false)} />}
-      {showArchive && <ArchivePanel projectId={projectId} canRestore={canWriteProjectTasks} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
+      {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => { void loadTasks(projectId).catch(swallow('模板创建后刷新失败')); bumpCalendar(); }} onClose={() => setShowTemplates(false)} />}
+      {showTaskSets && <TaskSetsPanel projectId={projectId} sets={taskSets} onChange={() => loadTasks(projectId).catch(swallow('任务分组刷新失败'))} onClose={() => setShowTaskSets(false)} />}
+      {showArchive && <ArchivePanel projectId={projectId} canRestore={canWriteProjectTasks} onClose={() => setShowArchive(false)} onRestored={() => { void loadTasks(projectId).catch(swallow('归档恢复后刷新失败')); bumpCalendar(); }} />}
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
       {batchConfirm && <StatusConfirmDialog
@@ -1216,7 +1563,7 @@ export default function App() {
         onUpdated={async (u) => {
           if (u) setMe(u);
           else setMe(await api.get<MeUser>('/auth/me'));
-          await reloadBase().catch(() => {});
+          await reloadBase().catch(swallow('请求失败'));
         }} />}
       {showNewTask && <NewTaskDialog users={users} projects={writableProjects} sets={taskSets}
         tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
@@ -1257,7 +1604,7 @@ export default function App() {
         project={projects.find((p) => p.id === projectId)!} projects={projects} users={users} meId={me.id}
         canManageOwner={isAdmin || projects.find((p) => p.id === projectId)!.ownerId === me.id}
         onClose={() => setShowProjectSettings(false)}
-        onSaved={() => { void reloadBase().catch(() => {}); setNotice('项目信息已更新'); }} />}
+        onSaved={() => { void reloadBase().catch(swallow('请求失败')); setNotice('项目信息已更新'); }} />}
       {recordProject && <EventRecordDialog project={recordProject} existingRecords={recordList} focusVersion={recordFocusVersion}
         onOpenTask={(id) => { setRecordProject(null); void openTaskById(id); }}
         onClose={() => setRecordProject(null)}
@@ -1267,7 +1614,7 @@ export default function App() {
             const fresh = ps.find((x) => x.id === recordProject.id);
             if (fresh) setRecordProject(fresh);
             return api.get<ProjectRecord[]>(`/projects/${recordProject.id}/records`);
-          }).then(setRecordList).catch(() => {});
+          }).then(setRecordList).catch(swallow('请求失败'));
         }} />}
       {notice && <div role="status" onClick={() => setNotice('')} style={{ position: 'fixed', bottom: 62, right: 20, background: '#15803D', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 200 }}>{notice} · 点击关闭</div>}
       {error && <div role="alert" aria-live="assertive" onClick={() => setError('')} style={{ position: 'fixed', bottom: 20, right: 20, background: '#DC2626', color: '#fff', padding: '10px 16px', borderRadius: 8, cursor: 'pointer', zIndex: 200 }}>{error} · 点击关闭</div>}
@@ -1275,10 +1622,13 @@ export default function App() {
   );
 }
 
-function Group({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+function Group({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children?: React.ReactNode }) {
   return (
     <div>
-      <div className="group-head" onClick={onToggle}><span className={`chev${open ? '' : ' collapsed'}`}>⌄</span>{title}</div>
+      <div className="group-head" role="button" tabIndex={0}
+        onClick={onToggle} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}>
+        <span className={`chev${open ? '' : ' collapsed'}`}>⌄</span>{title}
+      </div>
       {open && children}
     </div>
   );
