@@ -31,7 +31,7 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
   onOpenConversation?: (id: string) => void; onChanged?: () => void; embedded?: boolean;
 }) {
   const [items, setItems] = useState<InboxItem[]>([]);
-  const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('ALL');
+  const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('UNREAD');
   const [markAllBusy, setMarkAllBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { api.get<InboxItem[]>('/inbox').then(setItems).catch(() => setItems([])); }, []);
@@ -75,7 +75,7 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
           </div>
         )}
         {error && <div className="inline-error">{error}</div>}
-        {shown.length === 0 ? <div className="empty">暂无消息</div> : shown.map((i) => (
+        {shown.length === 0 ? <div className="empty">{filter === 'UNREAD' ? '暂无未读消息' : '暂无消息'}</div> : shown.map((i) => (
           <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`} onClick={() => open(i)}>
             <span className={`badge badge-${i.type.toLowerCase()}`}>{label[i.type] ?? i.type}</span>
             <div className="list-item-main"><strong>{titleOf(i)}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}</small></div>
