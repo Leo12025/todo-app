@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { db } from './db.js';
 import { actor as currentActor } from './auth.js';
-import type { ApiResponse, UnreadSummary } from '@shared/types';
+import { businessClock } from './env.js';
+import { safeJson } from './pagination.js';
+import type { ApiResponse, NotificationPreferences, UnreadSummary } from '@shared/types';
 
 // 私信提醒：DIRECT_MESSAGE 为新命名，MENTIONED 为历史数据兼容
 export const DM_INBOX_TYPES = ['DIRECT_MESSAGE', 'MENTIONED'] as const;
@@ -11,6 +13,65 @@ export const DM_INBOX_WINDOW_MS = 30 * 60 * 1000;
 
 export const messageCenter = Router();
 const ok = <T>(data: T): ApiResponse<T> => ({ code: 0, data, message: 'ok' });
+
+// ---------- 个人通知偏好 ----------
+export const HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  channels: { inbox: true, wecom: true },
+  mutedTypes: [],
+  quietHours: null,
+};
+
+export function validClock(value: unknown): value is string {
+  return typeof value === 'string' && HH_MM_RE.test(value);
+}
+
+function validQuietHours(raw: unknown): { start: string; end: string } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { start, end } = raw as Record<string, unknown>;
+  return validClock(start) && validClock(end) ? { start, end } : null;
+}
+
+/** 读取个人通知偏好；无记录或脏 JSON 一律回退默认值，不让单条坏数据影响提醒 */
+export function notificationPreferences(userId: string): NotificationPreferences {
+  const row = db.prepare('SELECT channels, muted_types, quiet_hours FROM user_notification_preferences WHERE user_id=?')
+    .get(userId) as { channels: string; muted_types: string; quiet_hours: string | null } | undefined;
+  if (!row) return {
+    channels: { ...DEFAULT_NOTIFICATION_PREFERENCES.channels }, mutedTypes: [], quietHours: null,
+  };
+  const channels = safeJson<Record<string, unknown>>(row.channels, {});
+  const muted = safeJson<unknown>(row.muted_types, []);
+  return {
+    channels: { inbox: channels.inbox !== false, wecom: channels.wecom !== false },
+    mutedTypes: Array.isArray(muted) ? muted.filter((t): t is string => typeof t === 'string') : [],
+    quietHours: validQuietHours(safeJson<unknown>(row.quiet_hours ?? 'null', null)),
+  };
+}
+
+/**
+ * 是否允许向该用户推送指定类型的提醒：渠道开关 + 免打扰类型 + 免打扰时段（支持跨夜）。
+ * 默认渠道为 inbox；企微渠道由调用方传 'wecom' 自行判断。start===end 视为不开启免打扰。
+ */
+export function shouldNotify(userId: string, type: string, channel: 'inbox' | 'wecom' = 'inbox'): boolean {
+  const pref = notificationPreferences(userId);
+  if (!pref.channels[channel]) return false;
+  if (pref.mutedTypes.includes(type)) return false;
+  const quiet = pref.quietHours;
+  if (!quiet || quiet.start === quiet.end) return true;
+  const clock = businessClock();
+  const inQuiet = quiet.start < quiet.end
+    ? clock >= quiet.start && clock < quiet.end
+    : clock >= quiet.start || clock < quiet.end;
+  return !inQuiet;
+}
+
+/** 收件箱提醒统一写入口：不该收的提醒直接跳过，返回是否真的落库 */
+export function writeInboxReminder(userId: string, type: string, taskId: string | null, payload: object): boolean {
+  if (!shouldNotify(userId, type)) return false;
+  db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)')
+    .run(globalThis.crypto.randomUUID(), userId, type, taskId, JSON.stringify(payload), new Date().toISOString());
+  return true;
+}
 
 function memberIdsOf(raw: string): string[] {
   try { return JSON.parse(raw ?? '[]') as string[]; } catch { return []; }

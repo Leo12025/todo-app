@@ -2,7 +2,7 @@ import cron from 'node-cron';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { db, DATA_DIR } from './db.js';
+import { db, DATA_DIR, UPLOAD_DIR } from './db.js';
 import { getConfig } from './config.js';
 import { BUSINESS_TZ, PUBLIC_BASE_URL, businessClock, businessDayStartIso, businessToday } from './env.js';
 import { sendWeComAppMessage } from './wecomApi.js';
@@ -10,8 +10,12 @@ import { sendAutoTaskCard } from './wecomCard.js';
 import { pushWecom } from './wecomPush.js';
 import { generateAndPushReport } from './reports.js';
 import { syncWorkbenchAll } from './wecomWorkbench.js';
+import { runRecurrences } from './recurrence.js';
+import { purgeExpiredTrash } from './routes/system.js';
+import { writeInboxReminder, shouldNotify } from './messageCenter.js';
+import type { BackupInfo } from '@shared/types';
 
-const BACKUP_DIR = path.join(DATA_DIR, 'backup');
+export const BACKUP_DIR = path.join(DATA_DIR, 'backup');
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
 const uid = () => globalThis.crypto.randomUUID();
@@ -57,13 +61,12 @@ schedule('remind', '*/10 * * * *', async () => {
   const since = businessDayStartIso();
   const atTime = config.notification.dueTodayRemindTime ?? '09:00';
   const todayDueReady = businessClock() >= atTime;
-  const tasks = db.prepare(`SELECT t.id, t.title, t.due_date, t.assignee_id, t.status, u.wecom_user_id
+  const tasks = db.prepare(`SELECT t.id, t.title, t.due_date, t.assignee_id, t.status, u.id AS user_id, u.wecom_user_id
     FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
-    WHERE t.archived=0 AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
-    id: string; title: string; due_date: string; assignee_id: string; status: string; wecom_user_id: string | null;
+    WHERE t.archived=0 AND t.deleted_at IS NULL AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
+    id: string; title: string; due_date: string; assignee_id: string; status: string; user_id: string | null; wecom_user_id: string | null;
   }[];
   const existsStmt = db.prepare('SELECT id FROM inbox WHERE user_id=? AND type=? AND task_id=? AND created_at>=?');
-  const insertStmt = db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)');
   const todayDueItems: typeof tasks = [];
   db.transaction(() => {
     for (const task of tasks) {
@@ -75,25 +78,30 @@ schedule('remind', '*/10 * * * *', async () => {
       const type = diff < 0 ? 'OVERDUE' : diff <= days ? 'DUE_SOON' : null;
       if (!type || !config.notification.events[type]) continue;
       if (existsStmt.get(task.assignee_id, type, task.id, since)) continue;
-      insertStmt.run(uid(), task.assignee_id, type, task.id, JSON.stringify({ title: task.title, dueDate: task.due_date, diff }), now());
+      // 统一收件箱入口：按个人偏好（渠道/免打扰类型/时段）跳过不该收的提醒
+      writeInboxReminder(task.assignee_id, type, task.id,
+        { title: task.title, dueDate: task.due_date, diff });
     }
   })();
   if (!todayDueReady || !todayDueItems.length || !config.notification.events.DUE_SOON) return;
 
+  const wecomNotify = (userId: string | null | undefined) => !!userId && shouldNotify(userId, 'DUE_SOON', 'wecom');
   const autoCard = config.notification.wecomCardEnabled !== false && config.notification.wecomCardAutoPush === true;
   if (!autoCard) {
     const key = `due-today:${today}`;
     const already = db.prepare('SELECT id FROM wecom_sync_logs WHERE target=? AND target_id=? AND created_at>=?')
       .get('REMINDER', key, since);
     if (!already) {
-      const titles = todayDueItems.map((t) => t.title);
-      const preview = titles.slice(0, 5).join('、');
-      const more = titles.length > 5 ? ` 等 ${titles.length} 项` : '';
-      await pushWecom(`【今日到期提醒】今天到期 ${titles.length} 项：${preview}${more}`, {
-        title: '今日到期提醒', url: `${PUBLIC_BASE_URL}/?filter=dueSoon`,
-      });
-      db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
-        VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', key, 'OUTBOUND', 'SUCCESS', null, now());
+      const titles = todayDueItems.filter((t) => wecomNotify(t.user_id)).map((t) => t.title);
+      if (titles.length) {
+        const preview = titles.slice(0, 5).join('、');
+        const more = titles.length > 5 ? ` 等 ${titles.length} 项` : '';
+        await pushWecom(`【今日到期提醒】今天到期 ${titles.length} 项：${preview}${more}`, {
+          title: '今日到期提醒', url: `${PUBLIC_BASE_URL}/?filter=dueSoon`,
+        }, 'DUE_SOON');
+        db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
+          VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', key, 'OUTBOUND', 'SUCCESS', null, now());
+      }
     }
     return;
   }
@@ -105,7 +113,7 @@ schedule('remind', '*/10 * * * *', async () => {
   const overflow = new Map<string, string[]>();
   for (const item of todayDueItems) {
     const wecomUserId = item.wecom_user_id;
-    if (!wecomUserId) continue;
+    if (!wecomUserId || !wecomNotify(item.user_id)) continue;
     const count = sentCount.get(wecomUserId) ?? (countUserStmt.get(wecomUserId, since) as { n: number }).n;
     if (count >= MAX_AUTO_CARDS_PER_USER_PER_DAY) {
       const list = overflow.get(wecomUserId) ?? [];
@@ -113,11 +121,14 @@ schedule('remind', '*/10 * * * *', async () => {
       continue;
     }
     if (sentCardStmt.get(`auto:${item.id}`, since)) continue;
-    const full = db.prepare('SELECT * FROM tasks WHERE id=?').get(item.id) as Record<string, unknown>;
+    const full = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(item.id) as Record<string, unknown>;
     const result = await sendAutoTaskCard(full, wecomUserId, config);
     if (result.ok) sentCount.set(wecomUserId, count + 1);
   }
+  const wecomToUser = new Map(todayDueItems.filter((t) => t.wecom_user_id && t.user_id)
+    .map((t) => [t.wecom_user_id as string, t.user_id as string]));
   for (const [wecomUserId, titles] of overflow) {
+    if (!wecomNotify(wecomToUser.get(wecomUserId))) continue;
     const key = `due-today-overflow:${wecomUserId}:${today}`;
     const already = db.prepare('SELECT id FROM wecom_sync_logs WHERE target=? AND target_id=? AND created_at>=?')
       .get('REMINDER', key, since);
@@ -161,10 +172,93 @@ schedule('monthly', '0 9 1 * *', async () => {
   if (actor) await generateAndPushReport('month', actor);
 });
 
-// 每天 02:00 SQLite 在线备份（db.backup 避免 SQL 拼接与长阻塞）+ 保留轮转 + WAL checkpoint
+// 每小时 :05 生成到期周期任务：规则开关与幂等判定都在 runRecurrences 内
+schedule('recurrences', '5 * * * *', () => {
+  const created = runRecurrences();
+  if (created) log('RECURRENCE', businessToday(), 'SUCCESS');
+});
+
+// 每天 02:00 SQLite 在线备份（db.backup 避免 SQL 拼接与长阻塞）+ 附件目录副本 + 保留轮转 + WAL checkpoint
 schedule('backup', '0 2 * * *', async () => {
+  await createBackup({ stem: businessToday() });
+  log('BACKUP', businessToday(), 'SUCCESS', undefined, 0);
+  try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.warn('[jobs] wal_checkpoint:', e); }
+});
+
+const BACKUP_KEEP_DAYS = 7;
+const BACKUP_KEEP_WEEKS = 4;
+const BACKUP_KEEP_MONTHS = 3;
+/** 备份文件名：YYYY-MM-DD.db（定时）或 YYYY-MM-DD-HHmmss.db（立即备份），stem 为去掉 .db 的部分 */
+const BACKUP_FILE_RE = /^(\d{4}-\d{2}-\d{2}(?:-\d{6})?)\.db$/;
+
+/** 立即备份不覆盖已有文件：同日多次备份追加时分秒，仍冲突时用随机后缀 */
+function backupStem(date: string): string {
+  if (!fs.existsSync(path.join(BACKUP_DIR, `${date}.db`))) return date;
+  let stem = `${date}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`;
+  while (fs.existsSync(path.join(BACKUP_DIR, `${stem}.db`))) stem = `${date}-${uid().replace(/\D/g, '').slice(0, 6).padEnd(6, '0')}`;
+  return stem;
+}
+
+/** 附件目录副本 + manifest.json；返回是否真的打包成功（不引入新依赖、不跟随符号链接） */
+function bundleAttachments(stem: string): boolean {
+  const target = path.join(BACKUP_DIR, `${stem}.attachments`);
+  const staging = `${target}.tmp`;
+  fs.rmSync(staging, { recursive: true, force: true });
+  try {
+    fs.mkdirSync(staging, { recursive: true });
+    const files: { name: string; size: number }[] = [];
+    for (const entry of fs.readdirSync(UPLOAD_DIR, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const src = path.join(UPLOAD_DIR, entry.name);
+      fs.copyFileSync(src, path.join(staging, path.basename(entry.name)));
+      files.push({ name: entry.name, size: fs.statSync(src).size });
+    }
+    fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify({
+      name: `${stem}.db`, db: `${stem}.db`, createdAt: now(), files,
+    }, null, 2));
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.renameSync(staging, target);
+    return true;
+  } catch (e) {
+    console.error('[jobs] 备份附件失败:', e);
+    fs.rmSync(staging, { recursive: true, force: true });
+    return false;
+  }
+}
+
+/** 列出备份：includesAttachments 仅在附件清单与文件都齐备时才为 true */
+export function listBackups(): BackupInfo[] {
+  const out: BackupInfo[] = [];
+  for (const name of fs.readdirSync(BACKUP_DIR)) {
+    const m = BACKUP_FILE_RE.exec(name);
+    if (!m) continue;
+    const file = path.join(BACKUP_DIR, name);
+    let stat: fs.Stats;
+    try { stat = fs.statSync(file); } catch { continue; }
+    if (!stat.isFile()) continue;
+    const attachDir = path.join(BACKUP_DIR, `${m[1]}.attachments`);
+    let includesAttachments = false;
+    let size = stat.size;
+    let createdAt = stat.mtime.toISOString();
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(attachDir, 'manifest.json'), 'utf8')) as {
+        createdAt?: string; files?: { name: string; size: number }[];
+      };
+      const files = Array.isArray(manifest.files) ? manifest.files : [];
+      includesAttachments = files.every((f) => fs.existsSync(path.join(attachDir, path.basename(String(f.name)))));
+      size += files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+      if (typeof manifest.createdAt === 'string') createdAt = manifest.createdAt;
+    } catch { includesAttachments = false; }
+    out.push({ name, size, createdAt, includesAttachments });
+  }
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
+}
+
+/** 在线备份 + 完整性校验 + 附件打包 + 轮转；供定时备份与 /api/system/backups 复用 */
+export async function createBackup(opts: { stem?: string } = {}): Promise<BackupInfo> {
   const date = businessToday();
-  const file = path.join(BACKUP_DIR, `${date}.db`);
+  const stem = opts.stem ?? backupStem(date);
+  const file = path.join(BACKUP_DIR, `${stem}.db`);
   const tmp = `${file}.tmp`;
   if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
   await db.backup(tmp);
@@ -177,30 +271,30 @@ schedule('backup', '0 2 * * *', async () => {
   fs.renameSync(tmp, file);
   const size = fs.statSync(file).size;
   if (size <= 0) throw new Error('备份文件为空');
+  const includesAttachments = bundleAttachments(stem);
   rotateBackups(date);
-  log('BACKUP', date, 'SUCCESS', undefined, 0);
-  try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.warn('[jobs] wal_checkpoint:', e); }
-});
+  return listBackups().find((b) => b.name === `${stem}.db`)
+    ?? { name: `${stem}.db`, size, createdAt: now(), includesAttachments };
+}
 
-const BACKUP_KEEP_DAYS = 7;
-const BACKUP_KEEP_WEEKS = 4;
-const BACKUP_KEEP_MONTHS = 3;
 function rotateBackups(todayStr: string) {
   const files = fs.readdirSync(BACKUP_DIR)
-    .filter((f) => /^\d{4}-\d{2}-\d{2}\.db$/.test(f))
-    .map((f) => ({ name: f, date: f.slice(0, 10) }))
+    .filter((f) => BACKUP_FILE_RE.test(f))
+    .map((f) => ({ name: f, stem: BACKUP_FILE_RE.exec(f)![1], date: f.slice(0, 10) }))
     .sort((a, b) => b.date.localeCompare(a.date));
   const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
   const seenWeek = new Set<string>();
   const seenMonth = new Set<string>();
-  for (const { name, date } of files) {
+  for (const { name, stem, date } of files) {
     const ageDays = Math.round((todayMs - new Date(`${date}T00:00:00Z`).getTime()) / 86400000);
     const weekKey = String(Math.floor(ageDays / 7));
     const monthKey = date.slice(0, 7);
     let keep = ageDays <= BACKUP_KEEP_DAYS;
     if (!keep && ageDays <= BACKUP_KEEP_WEEKS * 7 && !seenWeek.has(weekKey)) { seenWeek.add(weekKey); keep = true; }
     if (!keep && ageDays <= BACKUP_KEEP_MONTHS * 31 && !seenMonth.has(monthKey)) { seenMonth.add(monthKey); keep = true; }
-    if (!keep) { try { fs.unlinkSync(path.join(BACKUP_DIR, name)); } catch { /* ignore */ } }
+    if (keep) continue;
+    try { fs.unlinkSync(path.join(BACKUP_DIR, name)); } catch { /* ignore */ }
+    try { fs.rmSync(path.join(BACKUP_DIR, `${stem}.attachments`), { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
@@ -219,8 +313,17 @@ schedule('prune', '0 3 * * *', () => {
   db.prepare('DELETE FROM wecom_bind_tickets WHERE expires_at < ?').run(cutoff);
   db.prepare('DELETE FROM password_reset_codes WHERE expires_at < ?').run(cutoff);
   for (const [table, days] of Object.entries(RETENTION_DAYS)) {
+    if (table === 'wecom_sync_logs') continue;
     db.prepare(`DELETE FROM ${table} WHERE created_at < ?`).run(new Date(Date.now() - days * 86400000).toISOString());
   }
+  // 失败告警保留更久（365 天）便于排障，其余同步日志仍按 180 天清理
+  db.prepare("DELETE FROM wecom_sync_logs WHERE created_at < ? AND (status <> 'FAILED' OR created_at < ?)")
+    .run(new Date(Date.now() - RETENTION_DAYS.wecom_sync_logs * 86400000).toISOString(),
+      new Date(Date.now() - 365 * 86400000).toISOString());
+  // 访问日志保留 30 天；回收站按 features.trashRetentionDays 彻底清理（0 表示不自动清理）
+  db.prepare('DELETE FROM access_logs WHERE created_at < ?').run(new Date(Date.now() - 30 * 86400000).toISOString());
+  const purged = purgeExpiredTrash();
+  if (purged) log('TRASH', businessToday(), 'SUCCESS');
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.warn('[jobs] wal_checkpoint:', e); }
 });
 

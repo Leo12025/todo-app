@@ -19,19 +19,28 @@ import { collectionRoutes } from './routes/collections.js';
 import { personalRoutes } from './routes/personal.js';
 import { reportRoutes } from './routes/reports.js';
 import { noteRoutes } from './routes/notes.js';
+import { systemRoutes } from './routes/system.js';
+import { recurrenceRoutes } from './recurrence.js';
 import { requireAuth } from './auth.js';
 import { DATA_DIR, UPLOAD_DIR, db, releaseInstanceLock } from './db.js';
-import { projectRow, canViewProject, NO_PERMISSION } from './visibility.js';
+import { projectRow, canViewProject, NO_PERMISSION, rebuildProjectMembers } from './visibility.js';
 import { seedTagSystem, migrateLegacyTags, needsLegacyMigration } from './tags.js';
+import { securityHeaders, originGuard, writeRateLimit, requestContext, flushAccessLogs } from './hardening.js';
+import { eventsRouter, liveStats } from './events.js';
 import './jobs.js';
 
 // 系统标签幂等初始化；首次升级或中断补偿时把旧 tasks.tags 字符串迁移到 task_tags
 if (seedTagSystem() || needsLegacyMigration()) migrateLegacyTags();
+rebuildProjectMembers();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const app = express();
+app.disable('x-powered-by');
 if (TRUST_PROXY) app.set('trust proxy', TRUST_PROXY);
+
+// 全局上下文与防护：安全响应头、请求 ID/耗时日志、跨站 Origin 兜底
+app.use(securityHeaders, requestContext, originGuard);
 
 if (process.cwd() !== ROOT) {
   console.warn(`[server] 工作目录 ${process.cwd()} 与项目根 ${ROOT} 不一致，请从项目根启动以加载 .env`);
@@ -42,7 +51,7 @@ app.get('/api/health', (_req, res) => {
   try {
     db.prepare('SELECT 1').get();
     const version = (db.prepare('SELECT MAX(version) AS v FROM migrations').get() as { v: number | null }).v ?? 0;
-    res.json({ ok: true, db: 'ok', migrations: version });
+    res.json({ ok: true, db: 'ok', migrations: version, realtime: liveStats().subscribers });
   } catch {
     res.status(503).json({ ok: false, db: 'error' });
   }
@@ -54,6 +63,8 @@ app.use('/api/auth', authRoutes);
 // 企微 API 接收回调由企微服务器无 Cookie 访问，必须放在 /api 鉴权之前
 app.use('/api/wecom', wecomRoutes);
 app.use('/api', requireAuth);
+app.use('/api', writeRateLimit);
+app.use('/api', eventsRouter);
 app.use('/api', api);
 app.use('/api', social);
 app.use('/api', extensions);
@@ -67,6 +78,8 @@ app.use('/api', collectionRoutes);
 app.use('/api', personalRoutes);
 app.use('/api', reportRoutes);
 app.use('/api', noteRoutes);
+app.use('/api', systemRoutes);
+app.use('/api', recurrenceRoutes);
 
 // 附件属于内部数据：必须登录，且所属项目对当前用户可见
 app.use('/uploads', requireAuth, (req, res, next) => {
@@ -74,9 +87,9 @@ app.use('/uploads', requireAuth, (req, res, next) => {
   const file = path.basename(req.path);
   const url = `/uploads/${file}`;
   if (file === 'sample-design.svg') return next(); // 内置示例图由下方专用路由提供
-  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE a.url=?
+  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE a.url=? AND t.deleted_at IS NULL
     UNION SELECT t.project_id FROM attachment_versions v
-      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id WHERE v.url=? LIMIT 1`)
+      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id WHERE v.url=? AND t.deleted_at IS NULL LIMIT 1`)
     .get(url, url) as { project_id: string } | undefined;
   if (!ref) return res.status(404).json({ code: 404, data: null, message: '附件不存在' });
   const p = projectRow(ref.project_id);
@@ -179,14 +192,14 @@ if (isProd) {
 app.use((err: Error & { type?: string; status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const parseFailed = err.type === 'entity.parse.failed' || err.type === 'entity.too.large';
   const status = parseFailed ? 400 : (err.status && err.status < 500 ? err.status : 500);
-  console.error('[error]', err.message);
+  console.error(`[error] ${_req.requestId ?? '-'} ${_req.method} ${_req.path}`, err.stack || err.message);
   if (!res.headersSent) {
     res.status(status).json({ code: status, data: null, message: parseFailed ? '请求内容无效或过大' : (isProd ? '服务器内部错误' : err.message) });
   }
 });
 
 process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason));
-process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err.stack || err.message));
 
 const shownHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
 const server = app.listen(SERVER_PORT, HOST, () => {
@@ -200,6 +213,7 @@ function shutdown(signal: string) {
   shuttingDown = true;
   console.log(`[server] received ${signal}, shutting down...`);
   server.close(() => {
+    try { flushAccessLogs(); } catch (e) { console.error('[access-log] final flush failed:', e); }
     try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('[db] checkpoint failed:', e); }
     try { db.close(); } catch (e) { console.error('[db] close failed:', e); }
     releaseInstanceLock();
