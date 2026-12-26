@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSet, TaskStatus, UnreadSummary, User } from '@shared/types';
+import type { AppConfig, Attachment, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSensitivity, TaskSet, TaskStatus, TaskVisibilityInfo, UnreadSummary, User } from '@shared/types';
 import { api, ApiError, isAbortError } from './api';
 import { useLiveEvents, type LiveKind } from './hooks/useLiveEvents';
 import { ActivitiesPage, MessageCenterPage, ConfigPage, type MessageCenterTab } from './pages/Pages';
@@ -31,9 +31,23 @@ const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
 
 type TaskWithVersion = Task & { version?: number };
+/** 游标分页响应（后端 keyset 分页，不走 COUNT） */
+type CursorPaged<T> = { items: T[]; nextCursor: string | null; hasMore: boolean; limit: number };
 type ListEntry = { kind: 'group'; key: string; title: string; open: boolean; onToggle: () => void }
   | { kind: 'task'; key: string; task: TaskWithVersion };
 type ViewMode = 'list' | 'kanban' | 'calendar' | 'notes';
+const SENSITIVITY_LABEL: Record<TaskSensitivity, string> = { normal: '普通', sensitive: '敏感', confidential: '机密' };
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTS = /\.(png|jpe?g|gif|webp|pdf|txt)$/i;
+const CAMERA_EXT_BY_MIME: Record<string, string> = {
+  'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
+};
+/** 后端 keyset 游标需显式带 cursor 参数才命中（避免 COUNT）；空 due 起始游标覆盖全部非空截止日任务 */
+const encodeCursor = (v: { id: string; due: string | null }) =>
+  btoa(JSON.stringify(v)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const CURSOR_START = encodeCursor({ id: '', due: '' });
+/** 首屏为空时兜底：覆盖全部未排期（due_date IS NULL）任务 */
+const CURSOR_START_NULL = encodeCursor({ id: '', due: null });
 
 const DEV = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV)
   || /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/.test(location.hostname);
@@ -185,6 +199,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [nav, setNav] = useState<NavKey>('tasks');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const [viewMode, setViewMode] = useState<ViewMode>(() => readUrlState(new URLSearchParams(location.search)).viewMode ?? 'list');
   const [kanbanBy, setKanbanBy] = useState<'status' | 'taskSet'>('status');
   const [calendarMode, setCalendarMode] = useState<'month' | 'week'>('month');
@@ -229,6 +244,19 @@ export default function App() {
   const [taskPage, setTaskPage] = useState(1);
   const [taskPageSize, setTaskPageSize] = useState(200);
   const [taskTotal, setTaskTotal] = useState(0);
+  // 游标模式：不需要总数与页码，用本地游标栈支持「返回上一页」
+  const [cursorMode, setCursorMode] = useState(false);
+  const cursorModeRef = useRef(false);
+  cursorModeRef.current = cursorMode;
+  const [cursorStack, setCursorStack] = useState<(string | null)[]>([]);
+  const cursorStackRef = useRef<(string | null)[]>([]);
+  cursorStackRef.current = cursorStack;
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMoreCursor, setHasMoreCursor] = useState(false);
+  const [visibilityInfo, setVisibilityInfo] = useState<TaskVisibilityInfo | null>(null);
+  const [visibilityOpen, setVisibilityOpen] = useState(false);
+  const [visibilityDraft, setVisibilityDraft] = useState<{ sensitivity: TaskSensitivity; viewerIds: string[] }>({ sensitivity: 'normal', viewerIds: [] });
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
   const taskPageRef = useRef(1);
   taskPageRef.current = taskPage;
   const taskPageSizeRef = useRef(200);
@@ -298,26 +326,55 @@ export default function App() {
     tasksAbortRef.current = ctrl;
     const tf = selectedTagIdsRef.current;
     let page = opts?.page ?? taskPageRef.current;
-    if (loadedProjectRef.current !== id) { loadedProjectRef.current = id; page = 1; }
+    if (loadedProjectRef.current !== id) {
+      loadedProjectRef.current = id;
+      page = 1;
+      cursorStackRef.current = [];
+      setCursorStack([]);
+      setNextCursor(null);
+      setHasMoreCursor(false);
+    }
     const pageSize = opts?.pageSize ?? taskPageSizeRef.current;
     const q = queryRef.current.trim();
     const quick = quickFilterRef.current;
-    const params = new URLSearchParams({ sort: 'dueDate', limit: String(pageSize), offset: String((page - 1) * pageSize) });
+    const useCursor = cursorModeRef.current;
+    const stack = cursorStackRef.current;
+    const cursor = (stack.length ? stack[stack.length - 1] : null) ?? CURSOR_START;
+    const params = new URLSearchParams({ sort: 'dueDate', limit: String(pageSize) });
+    if (useCursor) {
+      params.set('cursor', cursor);
+    } else {
+      params.set('offset', String((page - 1) * pageSize));
+    }
     if (tf.length) params.set('tagIds', tf.join(','));
     if (q) params.set('q', q);
     if (quick !== 'all') params.set('quick', quick);
     try {
-      const [listData, sets, noteData] = await Promise.all([
-        api.get<TaskWithVersion[] | Paged<TaskWithVersion>>(`/projects/${id}/tasks?${params}`, ctrl.signal),
+      let [listData, sets, noteData] = await Promise.all([
+        api.get<TaskWithVersion[] | Paged<TaskWithVersion> | CursorPaged<TaskWithVersion>>(`/projects/${id}/tasks?${params}`, ctrl.signal),
         api.get<TaskSet[]>(`/projects/${id}/tasksets`, ctrl.signal),
         api.get<{ counts: Record<string, number> }>(`/notes/counts?projectId=${id}`, ctrl.signal).catch((e) => { devWarn('笔记数量读取失败', e); return { counts: {} }; }),
       ]);
+      // 无已排期任务时（全部 dueDate 为空），首屏回退到未排期起始游标
+      if (useCursor && !stack.length && !Array.isArray(listData) && 'nextCursor' in listData && listData.items.length === 0 && token === tasksReqRef.current) {
+        const fallback = new URLSearchParams(params);
+        fallback.set('cursor', CURSOR_START_NULL);
+        listData = await api.get<CursorPaged<TaskWithVersion>>(`/projects/${id}/tasks?${fallback}`, ctrl.signal);
+      }
       const list = Array.isArray(listData) ? listData : listData.items;
-      const total = Array.isArray(listData) ? listData.length : listData.total;
+      const total = Array.isArray(listData) ? listData.length : 'total' in listData ? listData.total : 0;
+      const next = !Array.isArray(listData) && 'nextCursor' in listData ? listData.nextCursor : null;
+      const more = !Array.isArray(listData) && 'hasMore' in listData ? listData.hasMore : false;
       // 快速切换项目/筛选时，过期响应不得覆盖当前项目列表
       if (token !== tasksReqRef.current) return list;
       setTasks(list); setTaskSets(sets); setNoteCounts(noteData.counts ?? {});
-      setTaskTotal(total); taskPageRef.current = page; setTaskPage(page);
+      setTaskTotal(total);
+      if (useCursor) {
+        setNextCursor(next); setHasMoreCursor(more);
+        taskPageRef.current = 1; setTaskPage(1);
+      } else {
+        taskPageRef.current = page; setTaskPage(page);
+      }
       return list;
     } finally {
       if (tasksAbortRef.current === ctrl) tasksAbortRef.current = null;
@@ -369,6 +426,10 @@ export default function App() {
     if (first) return;
     taskPageRef.current = 1;
     setTaskPage(1);
+    cursorStackRef.current = [];
+    setCursorStack([]);
+    setNextCursor(null);
+    setHasMoreCursor(false);
     loadTasks(projectId).catch(swallow('筛选加载失败'));
   }, [projectId, authChecked, debouncedQuery, quickFilter, selectedTagIds, taskPageSize, loadTasks]);
 
@@ -608,6 +669,8 @@ export default function App() {
   const selected = tasks.find((t) => t.id === selectedId) ?? null;
 
   useEffect(() => {
+    setVisibilityOpen(false);
+    setVisibilityInfo(null);
     if (!selectedId) return;
     const id = selectedId;
     let alive = true;
@@ -618,6 +681,7 @@ export default function App() {
     void get<Attachment[]>(`/tasks/${id}/attachments`).then((v) => { if (alive && v) setAttachments(v); });
     void get<typeof activities>(`/tasks/${id}/activities`).then((v) => { if (alive && v) setActivities(v); });
     void get<import('@shared/types').Note[]>(`/notes/by-task/${id}`).then((v) => { if (alive && v) setRelatedNotes(v); });
+    void get<TaskVisibilityInfo>(`/tasks/${id}/visibility`).then((v) => { if (alive && v) setVisibilityInfo(v); });
     return () => { alive = false; ctrl.abort(); };
   }, [selectedId]);
 
@@ -639,6 +703,37 @@ export default function App() {
     setTaskPage(next);
     loadTasks(projectId).catch(swallow('翻页加载失败'));
   }, [projectId, taskTotal, taskPageSize, loadTasks]);
+  const resetCursor = useCallback(() => {
+    cursorStackRef.current = [];
+    setCursorStack([]);
+    setNextCursor(null);
+    setHasMoreCursor(false);
+  }, []);
+  const toggleCursorMode = useCallback((on: boolean) => {
+    cursorModeRef.current = on;
+    setCursorMode(on);
+    taskPageRef.current = 1; setTaskPage(1);
+    resetCursor();
+    if (projectId) loadTasks(projectId).catch(swallow('切换分页模式失败'));
+  }, [projectId, loadTasks, resetCursor]);
+  const goCursorNext = useCallback(() => {
+    if (!projectId || !nextCursor) return;
+    const stack = [...cursorStackRef.current, nextCursor];
+    cursorStackRef.current = stack;
+    setCursorStack(stack);
+    loadTasks(projectId).catch((e) => {
+      cursorStackRef.current = stack.slice(0, -1);
+      setCursorStack(cursorStackRef.current);
+      swallow('游标翻页失败')(e);
+    });
+  }, [projectId, nextCursor, loadTasks]);
+  const goCursorPrev = useCallback(() => {
+    if (!projectId || cursorStack.length === 0) return;
+    const stack = cursorStack.slice(0, -1);
+    cursorStackRef.current = stack;
+    setCursorStack(stack);
+    loadTasks(projectId).catch(swallow('游标返回失败'));
+  }, [projectId, cursorStack, loadTasks]);
   const doneAll = useMemo(() => tasks.filter((t) => t.status === 'DONE').length, [tasks]);
   const overview = useMemo(() => ({
     todo: tasks.length - doneAll,
@@ -870,6 +965,7 @@ export default function App() {
   const closeTopLayerRef = useRef<() => void>(() => {});
   closeTopLayerRef.current = () => {
     const layers: [boolean, () => void][] = [
+      [visibilityOpen, () => setVisibilityOpen(false)],
       [!!batchConfirm, () => setBatchConfirm(null)],
       [!!annotating, () => setAnnotating(null)],
       [!!recordProject, () => setRecordProject(null)],
@@ -976,14 +1072,49 @@ export default function App() {
 
   const uploadFile = async (file: File) => {
     if (!selected) return;
+    if (file.size > MAX_UPLOAD_BYTES) { setError('文件超过 20MB 上限，请压缩后重试'); return; }
+    // 部分移动端相机返回的 Blob 没有扩展名；仅在完全缺少扩展名时按 MIME 补齐，仍由服务端做魔数校验
+    let payload = file;
+    if (!/\.[^./\\]+$/.test(file.name)) {
+      const ext = CAMERA_EXT_BY_MIME[file.type];
+      if (ext) payload = new File([file], `${file.name || 'photo'}${ext}`, { type: file.type, lastModified: file.lastModified });
+    }
+    if (!ALLOWED_UPLOAD_EXTS.test(payload.name)) {
+      setError('仅支持 PNG/JPEG/GIF/WebP/PDF/TXT 文件（单文件不超过 20MB）');
+      return;
+    }
     const form = new FormData();
-    form.append('file', file);
+    form.append('file', payload);
     try {
       await api.upload(`/tasks/${selected.id}/attachments`, form);
       const list = await api.get<Attachment[]>(`/tasks/${selected.id}/attachments`);
       setAttachments(list);
       api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(swallow('任务动态刷新失败'));
     } catch (e) { setError(e instanceof Error ? e.message : '上传失败'); }
+  };
+
+  const openVisibilityDialog = async () => {
+    if (!selected) return;
+    try {
+      const info = await api.get<TaskVisibilityInfo>(`/tasks/${selected.id}/visibility`);
+      setVisibilityInfo(info);
+      if (!info.canManage) return;
+      setVisibilityDraft({ sensitivity: info.sensitivity, viewerIds: info.viewerIds });
+      setVisibilityOpen(true);
+    } catch (e) { setError(e instanceof Error ? e.message : '可见范围读取失败'); }
+  };
+
+  const saveVisibility = async () => {
+    if (!selected || visibilityBusy) return;
+    setVisibilityBusy(true);
+    try {
+      const saved = await api.put<TaskVisibilityInfo>(`/tasks/${selected.id}/visibility`, visibilityDraft);
+      setVisibilityInfo(saved);
+      setVisibilityOpen(false);
+      setNotice('可见范围已更新');
+      await loadTasks(projectId);
+    } catch (e) { setError(e instanceof Error ? e.message : '可见范围保存失败'); }
+    finally { setVisibilityBusy(false); }
   };
 
   // 收件箱 / 全局搜索可能指向其他项目的任务，先切项目再选中
@@ -1198,7 +1329,7 @@ export default function App() {
           <div className="list-head">
             <div className="list-title-row">
               <h1 className="list-title">{projects.find((p) => p.id === projectId)?.name ?? '任务'}</h1>
-              <span className="list-subtitle">共 {tasks.length} 条任务</span>
+              <span className="list-subtitle">{cursorMode ? `已加载 ${tasks.length} 条` : `共 ${tasks.length} 条任务`}</span>
             </div>
             <div className="toolbar">
               <div className="segmented">
@@ -1269,20 +1400,33 @@ export default function App() {
               <div className="ov-label">完成率</div>
               <div className="ov-value">{overview.completion}%</div>
               <div className="ov-progress"><i style={{ width: `${overview.completion}%` }} /></div>
-              <div className="ov-hint">{quickFilter === 'all' ? `共 ${taskTotal} 条任务` : '点击清除筛选'}</div>
+              <div className="ov-hint">{cursorMode ? '游标模式（不统计总数）' : quickFilter === 'all' ? `共 ${taskTotal} 条任务` : '点击清除筛选'}</div>
             </button>
           </div>
           <BatchBar count={selectedRows.size} users={users} sets={taskSets} onApply={applyBatch} onClear={() => setSelectedRows(new Set())} />
-          <div className="pager-bar">
-            <span>共 {taskTotal} 条 · 第 {taskPage}/{Math.max(1, Math.ceil(taskTotal / taskPageSize))} 页</span>
+          <div className={`pager-bar${cursorMode ? ' cursor-mode' : ''}`}>
+            <label className="cursor-toggle"><input type="checkbox" checked={cursorMode}
+              onChange={(e) => toggleCursorMode(e.target.checked)} />游标模式</label>
             <select aria-label="每页条数" value={taskPageSize} onChange={(e) => {
               const size = Number(e.target.value);
               taskPageSizeRef.current = size; setTaskPageSize(size); taskPageRef.current = 1; setTaskPage(1);
+              resetCursor();
             }}>
               {[100, 200, 500, 1000].map((n) => <option key={n} value={n}>{n} 条/页</option>)}
             </select>
-            <button disabled={taskPage <= 1} onClick={() => goPage(taskPage - 1)}>上一页</button>
-            <button disabled={taskPage * taskPageSize >= taskTotal} onClick={() => goPage(taskPage + 1)}>下一页</button>
+            {cursorMode ? (
+              <>
+                <span className="cursor-page-info">第 {cursorStack.length + 1} 页</span>
+                <button disabled={cursorStack.length === 0} onClick={goCursorPrev}>返回上一页</button>
+                <button disabled={!hasMoreCursor || !nextCursor} onClick={goCursorNext}>下一页</button>
+              </>
+            ) : (
+              <>
+                <span>共 {taskTotal} 条 · 第 {taskPage}/{Math.max(1, Math.ceil(taskTotal / taskPageSize))} 页</span>
+                <button disabled={taskPage <= 1} onClick={() => goPage(taskPage - 1)}>上一页</button>
+                <button disabled={taskPage * taskPageSize >= taskTotal} onClick={() => goPage(taskPage + 1)}>下一页</button>
+              </>
+            )}
           </div>
           {viewMode === 'notes' ? (
             <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
@@ -1406,6 +1550,24 @@ export default function App() {
                     </div>}
                   </div>
                 </div>
+                <div className="prop-row">
+                  <span className="prop-label">可见范围</span>
+                  {(() => {
+                    const level: TaskSensitivity = selected.sensitivity ?? visibilityInfo?.sensitivity ?? 'normal';
+                    const viewerCount = visibilityInfo?.viewerIds.length ?? 0;
+                    const body = <>
+                      <span className={`sensitivity-badge ${level}`}>{SENSITIVITY_LABEL[level]}</span>
+                      <span className="visibility-count">授权 {viewerCount} 人</span>
+                    </>;
+                    return visibilityInfo?.canManage ? (
+                      <button className="clickable visibility-trigger" onClick={() => void openVisibilityDialog()}>
+                        {body}<span>▾</span>
+                      </button>
+                    ) : (
+                      <span className="visibility-readonly">{body}</span>
+                    );
+                  })()}
+                </div>
                 {subtasksEnabled && <div className="prop-row subtask-row">
                   <span className="prop-label">子任务</span>
                   <div className="subtask-panel">
@@ -1486,6 +1648,9 @@ export default function App() {
                     ))}
                     <input ref={fileInputRef} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = ''; }} />
                     <button className="add-attachment" onClick={() => fileInputRef.current?.click()}>+ 上传</button>
+                    <input ref={photoInputRef} type="file" accept="image/*" capture="environment" hidden
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = ''; }} />
+                    <button className="photo-upload-btn" onClick={() => photoInputRef.current?.click()}>📷 拍照上传</button>
                   </div>
                 </div>
 
@@ -1599,6 +1764,46 @@ export default function App() {
           </div>
         </div>
       </div>}
+      {visibilityOpen && selected && <div className="modal-backdrop" onClick={() => setVisibilityOpen(false)}>
+        <div className="modal visibility-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-head"><h3>可见范围 · {selected.code}</h3><button onClick={() => setVisibilityOpen(false)}>×</button></div>
+          <div className="modal-body">
+            <div className="field">
+              <span>敏感级别</span>
+              <div className="visibility-levels">
+                {(['normal', 'sensitive', 'confidential'] as TaskSensitivity[]).map((level) => (
+                  <label key={level} className={`visibility-level${visibilityDraft.sensitivity === level ? ' on' : ''}`}>
+                    <input type="radio" name="sensitivity" value={level}
+                      checked={visibilityDraft.sensitivity === level}
+                      onChange={() => setVisibilityDraft((d) => ({ ...d, sensitivity: level }))} />
+                    <span className={`sensitivity-badge ${level}`}>{SENSITIVITY_LABEL[level]}</span>
+                    <small>{level === 'normal' ? '项目成员可见' : level === 'sensitive' ? '负责人 / 创建人 / 授权成员 / 管理员可见' : '仅管理员 / 项目负责人 / 授权成员可见'}</small>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              <span>授权成员（已选 {visibilityDraft.viewerIds.length} 人）</span>
+              <div className="visibility-viewers">
+                {users.map((u) => {
+                  const checked = visibilityDraft.viewerIds.includes(u.id);
+                  return <label key={u.id} className={`visibility-viewer${checked ? ' checked' : ''}`}>
+                    <input type="checkbox" checked={checked} onChange={(e) => setVisibilityDraft((d) => ({
+                      ...d,
+                      viewerIds: e.target.checked ? [...d.viewerIds, u.id] : d.viewerIds.filter((id) => id !== u.id),
+                    }))} />
+                    <Avatar name={u.name} small /><span>{u.name}</span>
+                  </label>;
+                })}
+              </div>
+            </div>
+          </div>
+          <div className="modal-foot">
+            <button onClick={() => setVisibilityOpen(false)}>取消</button>
+            <button className="primary" disabled={visibilityBusy} onClick={() => void saveVisibility()}>{visibilityBusy ? '保存中…' : '保存'}</button>
+          </div>
+        </div>
+      </div>}
       {showProjectSettings && canEditProject && projects.find((p) => p.id === projectId) && <ProjectDialog
         mode="settings" title="项目设置" submitLabel="保存项目信息"
         project={projects.find((p) => p.id === projectId)!} projects={projects} users={users} meId={me.id}
@@ -1650,6 +1855,9 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
         <StatusQuickButton status={task.status} statuses={statuses} title={task.title}
           onChange={onToggleStatus} />
         <span>{task.title}</span>
+        {task.sensitivity && task.sensitivity !== 'normal' && (
+          <span className={`sensitivity-badge ${task.sensitivity}`}>{SENSITIVITY_LABEL[task.sensitivity]}</span>
+        )}
         {noteCount > 0 && <button type="button" className="note-count-badge" title={`${noteCount} 篇相关笔记`}
           onClick={(e) => { e.stopPropagation(); onSelect(); }}>笔记 {noteCount}</button>}
         {subtasksEnabled && subStats.total > 0 && <span className="subtask-count-badge" title={`子任务完成 ${subStats.done}/${subStats.total}`}>

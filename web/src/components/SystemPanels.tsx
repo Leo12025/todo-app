@@ -184,6 +184,26 @@ export function DataTransferPanel({ onChanged }: SystemPanelProps = {}) {
 
 // ---------- 通知偏好 ----------
 const EMPTY_PREFS: NotificationPreferences = { channels: { inbox: true, wecom: true }, mutedTypes: [], quietHours: null };
+/** 静音类型预设：aliases 兼容历史/别名事件码（如 COMMENTED） */
+const MUTED_TYPE_OPTIONS: { value: string; label: string; aliases: string[] }[] = [
+  { value: 'ASSIGNED', label: '指派', aliases: ['ASSIGNED'] },
+  { value: 'STATUS_CHANGED', label: '状态变更', aliases: ['STATUS_CHANGED'] },
+  { value: 'COMMENT_ADDED', label: '留言', aliases: ['COMMENT_ADDED', 'COMMENTED'] },
+  { value: 'DUE_SOON', label: '临期', aliases: ['DUE_SOON'] },
+  { value: 'OVERDUE', label: '逾期', aliases: ['OVERDUE'] },
+  { value: 'DIRECT_MESSAGE', label: '私信', aliases: ['DIRECT_MESSAGE'] },
+  { value: 'MENTIONED', label: '@提及', aliases: ['MENTIONED'] },
+  { value: 'REPORT', label: '报告', aliases: ['REPORT'] },
+];
+const splitMutedTypes = (raw: string) => raw.split(/[、,\s]+/).map((s) => s.trim()).filter(Boolean);
+/** 与后端 shouldNotify 同口径：按本地 HH:mm 判断，start===end 视为不开启，支持跨夜 */
+function isWithinQuietHours(start: string, end: string, clock: string): boolean {
+  if (!start || !end || start === end) return false;
+  return start < end ? clock >= start && clock < end : clock >= start || clock < end;
+}
+function localClock(now: Date): string {
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
 export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
   const q = usePanelData<NotificationPreferences>('/system/notification-preferences');
   const [draft, setDraft] = useState<NotificationPreferences>(EMPTY_PREFS);
@@ -192,6 +212,11 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => {
     if (!q.data) return;
     const next: NotificationPreferences = {
@@ -203,13 +228,21 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
     setQuietOn(!!next.quietHours);
     setMutedText((next.mutedTypes ?? []).join('、'));
   }, [q.data]);
+  const mutedTokens = splitMutedTypes(mutedText);
+  const toggleMutedType = (opt: typeof MUTED_TYPE_OPTIONS[number], checked: boolean) => {
+    const kept = mutedTokens.filter((t) => !opt.aliases.includes(t));
+    setMutedText([...kept, ...(checked ? [opt.value] : [])].join('、'));
+  };
+  const clock = localClock(now);
+  const quietActive = quietOn && !!draft.quietHours
+    && isWithinQuietHours(draft.quietHours.start, draft.quietHours.end, clock);
   const save = async () => {
     if (busy) return;
     setBusy(true); setError(''); setInfo('');
     try {
       const next = await api.patch<NotificationPreferences>('/system/notification-preferences', {
         channels: draft.channels,
-        mutedTypes: mutedText.split(/[、,\s]+/).map((s) => s.trim()).filter(Boolean),
+        mutedTypes: mutedTokens,
         quietHours: quietOn && draft.quietHours ? draft.quietHours : null,
       });
       q.setData(next); setInfo('通知偏好已保存'); onChanged?.();
@@ -217,7 +250,7 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
     finally { setBusy(false); }
   };
   return (
-    <PanelSection title="通知偏好" hint="按个人设置生效；免打扰时段内不推送企微与站内提醒。"
+    <PanelSection title="通知偏好" hint="按个人设置生效；免打扰时段内不推送企微与站内提醒，群机器人不受影响。"
       loading={q.loading} error={q.error || error} onRetry={() => { setError(''); q.reload(); }}
       actions={<>
         <button type="button" className="primary" disabled={busy || q.loading} onClick={() => void save()}>{busy ? '保存中…' : '保存偏好'}</button>
@@ -230,8 +263,20 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
       <div className="pref-row"><label><input type="checkbox" checked={draft.channels.wecom}
         onChange={(e) => setDraft((d) => ({ ...d, channels: { ...d.channels, wecom: e.target.checked } }))} />企业微信推送</label>
         <span className="panel-badge">wecom</span></div>
-      <div className="pref-row"><label htmlFor="muted-types">屏蔽的通知类型</label>
-        <input id="muted-types" type="text" value={mutedText} placeholder="如 DUE_SOON、OVERDUE，用顿号分隔"
+      <div className="pref-row muted-types-row">
+        <label>屏蔽的通知类型</label>
+        <div className="muted-type-list" role="group" aria-label="静音通知类型">
+          {MUTED_TYPE_OPTIONS.map((opt) => {
+            const checked = opt.aliases.some((alias) => mutedTokens.includes(alias));
+            return <label key={opt.value} className={`muted-type-chip${checked ? ' checked' : ''}`} title={opt.value}>
+              <input type="checkbox" checked={checked} onChange={(e) => toggleMutedType(opt, e.target.checked)} />
+              <span>{opt.label}</span>
+            </label>;
+          })}
+        </div>
+      </div>
+      <div className="pref-row"><label htmlFor="muted-types">自定义类型</label>
+        <input id="muted-types" type="text" value={mutedText} placeholder="可选：其他事件码，用顿号或逗号分隔"
           onChange={(e) => setMutedText(e.target.value)} /></div>
       <div className="pref-row"><label><input type="checkbox" checked={quietOn}
         onChange={(e) => { setQuietOn(e.target.checked); setDraft((d) => ({ ...d, quietHours: d.quietHours ?? { start: '22:00', end: '08:00' } })); }} />启用免打扰时段</label>
@@ -240,6 +285,14 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
         <span className="panel-hint">至</span>
         <input type="time" aria-label="免打扰结束" disabled={!quietOn} value={draft.quietHours?.end ?? '08:00'}
           onChange={(e) => setDraft((d) => ({ ...d, quietHours: { start: d.quietHours?.start ?? '22:00', end: e.target.value } }))} /></div>
+      <div className="pref-row quiet-preview-row">
+        <span className={`quiet-preview${quietActive ? ' active' : ''}`}>
+          {!quietOn || !draft.quietHours ? '未启用免打扰'
+            : quietActive ? `当前（${clock}）处于免打扰时段`
+              : `当前（${clock}）不在免打扰时段`}
+        </span>
+        <small className="panel-hint">按本地时间判断，支持跨夜时段；免打扰仅影响个人提醒，群机器人不受影响。</small>
+      </div>
     </PanelSection>
   );
 }
