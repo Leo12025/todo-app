@@ -24,6 +24,7 @@ import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { PageShell } from './components/PageShell';
+import { readPref, writePref } from './components/userPrefs';
 import { ProjectDialog } from './components/ProjectDialog';
 import { VirtualList } from './components/VirtualList';
 import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, STATUS_LABEL, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
@@ -254,8 +255,13 @@ export default function App() {
   const [showNewTask, setShowNewTask] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [mobileMore, setMobileMore] = useState(false);
-  const [topbarMenu, setTopbarMenu] = useState<'more' | 'user' | null>(null);
+  const [topbarMenu, setTopbarMenu] = useState<'more' | 'user' | 'msg' | null>(null);
   const topbarRef = useRef<HTMLElement>(null);
+  const [recentNav, setRecentNav] = useState<NavKey[]>(() =>
+    readPref<NavKey[]>('xudian_recent_nav', []).filter((k): k is NavKey => NAV_KEYS.includes(k)),
+  );
+  const navHistoryRef = useRef<NavKey[]>([]);
+  const goBackRef = useRef<() => void>(() => {});
   const [me, setMe] = useState<MeUser | null>(null);
   const meRef = useRef<MeUser | null>(null);
   meRef.current = me;
@@ -298,7 +304,13 @@ export default function App() {
   const [recordList, setRecordList] = useState<ProjectRecord[]>([]);
   const [recordFocusVersion, setRecordFocusVersion] = useState(0);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
-  const [myTaskFilter, setMyTaskFilter] = useState<MyTaskFilter>(() => readUrlState(new URLSearchParams(location.search)).myTaskFilter);
+  const [myTaskFilter, setMyTaskFilter] = useState<MyTaskFilter>(() => {
+    const qsMy = new URLSearchParams(location.search).get('myFilter');
+    return MY_TASK_FILTERS.includes(qsMy as MyTaskFilter)
+      ? qsMy as MyTaskFilter
+      : readPref<MyTaskFilter>('xudian_my_tasks_filter', 'open', MY_TASK_FILTERS);
+  });
+  const changeMyTaskFilter = (f: MyTaskFilter) => { setMyTaskFilter(f); writePref('xudian_my_tasks_filter', f); };
   const [homeDueSoonDays, setHomeDueSoonDays] = useState(3);
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
@@ -506,7 +518,8 @@ export default function App() {
     setQuery(s.query);
     setSelectedTagIds(s.selectedTagIds);
     setQuickFilter(s.quickFilter);
-    setMyTaskFilter(s.myTaskFilter);
+    const mf = qs.get('myFilter');
+    if (MY_TASK_FILTERS.includes(mf as MyTaskFilter)) setMyTaskFilter(mf as MyTaskFilter);
     if (!withTask) return;
     if (s.task && s.task !== selectedIdRef.current) void openTaskByIdRef.current(s.task);
     else if (!s.task && selectedIdRef.current) setSelectedId('');
@@ -568,13 +581,28 @@ export default function App() {
     history.replaceState(history.state, '', next);
     setRoute(next);
   }, [viewMode, query, selectedTagIds, quickFilter, myTaskFilter, selectedId, route, authChecked, me, loading]);
-  const navigate = (key: NavKey) => {
+  const navigate = (key: NavKey, record = true) => {
     setTopbarMenu(null);
+    if (record && key !== nav) navHistoryRef.current = [...navHistoryRef.current, nav].slice(-20);
     setNav(key);
     if (key === 'tasks' || key === 'calendar') setTaskRouteId('');
     if (key === 'messages') setCenterConversation('');
     go(key === 'home' ? '/' : `/${key}`);
   };
+  const goBack = () => {
+    const prev = navHistoryRef.current.pop();
+    if (prev) navigate(prev, false);
+  };
+  goBackRef.current = goBack;
+
+  useEffect(() => {
+    if (!SECONDARY_NAV_KEYS.includes(nav) && !ADMIN_NAV_KEYS.includes(nav)) return;
+    setRecentNav((prev) => {
+      const next = [nav, ...prev.filter((k) => k !== nav)].slice(0, 5);
+      writePref('xudian_recent_nav', next);
+      return next;
+    });
+  }, [nav]);
 
   useEffect(() => {
     if (!topbarMenu) return;
@@ -1051,6 +1079,16 @@ export default function App() {
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         e.preventDefault(); setShowSearch(true);
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && meRef.current) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault(); setNewTaskDueDate(undefined); setShowNewTask(true);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === '[' && meRef.current) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        e.preventDefault(); goBackRef.current();
+      }
       if (e.key === 'Escape') closeTopLayerRef.current();
     };
     window.addEventListener('keydown', onKey);
@@ -1296,19 +1334,44 @@ export default function App() {
           <button className={nav === 'home' ? 'active' : SECONDARY_NAV_KEYS.includes(nav) ? 'ancestor' : ''} onClick={() => navigate('home')}>工作台</button>
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
         </nav>
-        {SECONDARY_NAV_KEYS.includes(nav) && <div className="topbar-crumb"><span>工作台</span><i>/</i><strong>{NAV_LABEL[nav]}</strong></div>}
+        {SECONDARY_NAV_KEYS.includes(nav) && <div className="topbar-crumb">
+          <button className="topbar-back-btn" onClick={goBack} title="返回上一页 (⌘/Ctrl + [)" aria-label="返回上一页">‹</button>
+          <button className="topbar-crumb-link" onClick={() => navigate('home')}>工作台</button><i>/</i><strong>{NAV_LABEL[nav]}</strong>
+        </div>}
         <div className="topbar-right">
-          <button className={`topbar-icon-btn${nav === 'inbox' || nav === 'messages' ? ' active' : ''}`}
-            onClick={() => { navigate('inbox'); track('nav_inbox'); }}
-            title="消息中心" aria-label={`消息中心${unread.total > 0 ? `，${unread.total} 条未读` : ''}`}>
-            <span aria-hidden="true">▣</span>
-            {unread.total > 0 && <span className="nav-badge">{unread.total > 99 ? '99+' : unread.total}</span>}
-          </button>
+          <button className="topbar-new-btn" onClick={() => { setNewTaskDueDate(undefined); setShowNewTask(true); }}
+            title="新建任务 (⌘/Ctrl + N)"><span>+ 新建任务</span></button>
+          <button className="topbar-icon-btn" onClick={() => setShowSearch(true)}
+            title="全局搜索 (⌘/Ctrl + K)" aria-label="全局搜索"><span aria-hidden="true">⌕</span></button>
+          <div className="topbar-menu-wrap">
+            <button className={`topbar-icon-btn${nav === 'inbox' || nav === 'messages' ? ' active' : ''}`}
+              aria-expanded={topbarMenu === 'msg'} aria-haspopup="menu"
+              onClick={() => setTopbarMenu((m) => m === 'msg' ? null : 'msg')}
+              title="消息中心" aria-label={`消息中心${unread.total > 0 ? `，${unread.total} 条未读` : ''}`}>
+              <span aria-hidden="true">▣</span>
+              {unread.total > 0 && <span className="nav-badge">{unread.total > 99 ? '99+' : unread.total}</span>}
+            </button>
+            {topbarMenu === 'msg' && <div className="topbar-dropdown" role="menu">
+              <div className="topbar-group-title">消息中心 · 未读 {unread.total}</div>
+              <button role="menuitem" className="topbar-menu-item" onClick={() => { navigate('inbox'); track('nav_inbox'); }}>
+                通知{unread.notices > 0 && <span className="topbar-menu-count">{unread.notices > 99 ? '99+' : unread.notices}</span>}
+              </button>
+              <button role="menuitem" className="topbar-menu-item" onClick={() => { navigate('messages'); track('nav_messages'); }}>
+                会话{unread.chats > 0 && <span className="topbar-menu-count">{unread.chats > 99 ? '99+' : unread.chats}</span>}
+              </button>
+            </div>}
+          </div>
           <div className="topbar-menu-wrap">
             <button className={`topbar-menu-btn${topbarMenu === 'more' ? ' on' : ''}`}
               aria-expanded={topbarMenu === 'more'} aria-haspopup="menu"
               onClick={() => setTopbarMenu((m) => m === 'more' ? null : 'more')}>更多 ▾</button>
             {topbarMenu === 'more' && <div className="topbar-dropdown" role="menu">
+              {recentNav.length > 0 && <div className="topbar-menu-group">
+                <div className="topbar-group-title">最近访问</div>
+                {recentNav.slice(0, 3).map((k) => <button key={k} role="menuitem"
+                  className={`topbar-menu-item${nav === k ? ' on' : ''}`}
+                  onClick={() => { navigate(k); track(`nav_${k}`); }}>{NAV_LABEL[k]}</button>)}
+              </div>}
               {MORE_GROUPS.map((g) => {
                 const keys = g.title === '管理' ? (isAdmin ? g.keys : []) : g.keys;
                 if (!keys.length) return null;
@@ -1341,6 +1404,7 @@ export default function App() {
 
       {nav === 'home' && <HomePage
         name={me.name}
+        recentNav={recentNav}
         onOpenTask={openTaskById}
         onOpenPersonal={() => navigate('personal')}
         onNavigate={navigate}
@@ -1351,7 +1415,7 @@ export default function App() {
         onOpenMyTasks={openMyTasks}
         onOpenConversation={openConversation}
       />}
-      {nav === 'myTasks' && <MyTasksPage filter={myTaskFilter} statuses={config?.task.statuses} onFilterChange={setMyTaskFilter}
+      {nav === 'myTasks' && <MyTasksPage filter={myTaskFilter} statuses={config?.task.statuses} onFilterChange={changeMyTaskFilter}
         dueSoonDays={homeDueSoonDays}
         onOpenTask={(id, source) => {
           if (source === 'personal') { setPersonalFocusId(id); navigate('personal'); }

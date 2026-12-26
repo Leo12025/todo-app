@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useFocusTrap } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { PageShell } from '../components/PageShell';
+import { readPref, writePref } from '../components/userPrefs';
 
 type Stats = {
   total: number;
@@ -18,7 +19,13 @@ type Stats = {
 export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
   projects: Project[]; projectId: string; initialScope?: 'mine' | 'all' | 'project';
 }) {
-  const [scopeMode, setScopeMode] = useState<'mine' | 'all' | 'project'>(initialScope);
+  const [scopeMode, setScopeMode] = useState<'mine' | 'all' | 'project'>(
+    () => readPref<'mine' | 'all' | 'project'>('xudian_stats_scope', initialScope, ['mine', 'all', 'project']),
+  );
+  const chooseScope = (mode: 'mine' | 'all' | 'project') => {
+    setScopeMode(mode);
+    writePref('xudian_stats_scope', mode);
+  };
   const [projectScope, setProjectScope] = useState(projectId);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,9 +46,9 @@ export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
 
   const scopeActions = <>
     <div className="segmented">
-      <button className={scopeMode === 'mine' ? 'on' : ''} onClick={() => setScopeMode('mine')}>我的</button>
-      <button className={scopeMode === 'all' ? 'on' : ''} onClick={() => setScopeMode('all')}>全部项目</button>
-      <button className={scopeMode === 'project' ? 'on' : ''} onClick={() => setScopeMode('project')}>当前项目</button>
+      <button className={scopeMode === 'mine' ? 'on' : ''} onClick={() => chooseScope('mine')}>我的</button>
+      <button className={scopeMode === 'all' ? 'on' : ''} onClick={() => chooseScope('all')}>全部项目</button>
+      <button className={scopeMode === 'project' ? 'on' : ''} onClick={() => chooseScope('project')}>当前项目</button>
     </div>
     {scopeMode === 'project' && <select className="mini-select" value={projectScope} onChange={(e) => setProjectScope(e.target.value)}>
       {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

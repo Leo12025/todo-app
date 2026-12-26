@@ -4,6 +4,7 @@ import { api } from '../api';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { PageShell } from '../components/PageShell';
+import { readPref, writePref } from '../components/userPrefs';
 
 type LeftoverItem = {
   taskId: string; problem: string; owner: string; deadline: string;
@@ -58,7 +59,10 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [leftovers, setLeftovers] = useState<{ summary: { total: number; closed: number; rate: number }; items: LeftoverItem[] }>({ summary: { total: 0, closed: 0, rate: 0 }, items: [] });
   const [selectedId, setSelectedId] = useState('');
-  const [filter, setFilter] = useState<ReportPeriodType | 'all'>('all');
+  const [filter, setFilter] = useState<ReportPeriodType | 'all'>(
+    () => readPref<ReportPeriodType | 'all'>('xudian_reports_filter', 'all', ['all', 'day', 'week', 'month']),
+  );
+  const chooseFilter = (f: ReportPeriodType | 'all') => { setFilter(f); writePref('xudian_reports_filter', f); };
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -112,7 +116,7 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
             <div className="reports-list">
               <div className="segmented" style={{ marginBottom: 10 }}>
                 {(['all', 'day', 'week', 'month'] as const).map((t) => (
-                  <button key={t} className={filter === t ? 'on' : ''} onClick={() => setFilter(t)}>{t === 'all' ? '全部' : PERIOD_LABEL[t]}</button>
+                  <button key={t} className={filter === t ? 'on' : ''} onClick={() => chooseFilter(t)}>{t === 'all' ? '全部' : PERIOD_LABEL[t]}</button>
                 ))}
               </div>
               {loading && <LoadingSkeleton lines={3} label="报告加载中" />}

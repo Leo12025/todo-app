@@ -6,6 +6,7 @@ import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { RelatedEvents } from '../components/CalendarTimeline';
 import { PageShell } from '../components/PageShell';
+import { readPref, writePref } from '../components/userPrefs';
 
 const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
 const download = (filename: string, content: string, mime: string) => {
@@ -24,7 +25,10 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
   const isFixedProject = fixedScope === 'project' && !!fixedProjectId;
   const [notes, setNotes] = useState<Note[]>([]);
   const [selectedId, setSelectedId] = useState('');
-  const [scope, setScope] = useState<'all' | 'personal' | 'project'>(isFixedProject ? 'project' : 'all');
+  const [scope, setScope] = useState<'all' | 'personal' | 'project'>(
+    () => isFixedProject ? 'project' : readPref<'all' | 'personal' | 'project'>('xudian_notes_scope', 'all', ['all', 'personal', 'project']),
+  );
+  const chooseScope = (s: 'all' | 'personal' | 'project') => { setScope(s); writePref('xudian_notes_scope', s); };
   const [q, setQ] = useState('');
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [title, setTitle] = useState('');
@@ -170,7 +174,7 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
             <div className="notes-sidebar">
               {!isFixedProject && <div className="segmented" style={{ marginBottom: 8 }}>
                 {(['all', 'personal', 'project'] as const).map((s) => (
-                  <button key={s} className={scope === s ? 'on' : ''} onClick={() => setScope(s)}>
+                  <button key={s} className={scope === s ? 'on' : ''} onClick={() => chooseScope(s)}>
                     {s === 'all' ? '全部' : s === 'personal' ? '个人' : '项目'}
                   </button>
                 ))}

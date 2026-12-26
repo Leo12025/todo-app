@@ -20,13 +20,14 @@ const greeting = () => {
 };
 
 export function HomePage({
-  name, onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar, onOpenNote,
+  name, recentNav = [], onOpenTask, onOpenPersonal, onNavigate, onNewTask, onOpenProject, onOpenCalendar, onOpenNote,
   onOpenMyTasks, onOpenConversation,
 }: {
   name: string;
+  recentNav?: string[];
   onOpenTask: (id: string) => void;
   onOpenPersonal: () => void;
-  onNavigate: (key: 'tasks' | 'inbox' | 'stats' | 'messages' | 'notes') => void;
+  onNavigate: (key: 'tasks' | 'inbox' | 'stats' | 'messages' | 'notes' | 'myTasks' | 'calendar' | 'personal' | 'reports' | 'activities') => void;
   onNewTask: () => void;
   onOpenProject: (id: string) => void;
   onOpenCalendar?: (date?: string) => void;
@@ -96,6 +97,17 @@ export function HomePage({
 
   const has = (m: string) => layout.modules.includes(m as never);
   const rank = (m: string) => layout.modules.indexOf(m as never);
+  const recentSet = new Set(recentNav.slice(0, 3).map((k) => k === 'messages' ? 'inbox' : k));
+  const shortcuts = [
+    { key: 'myTasks', label: '我的任务', icon: '☑', go: () => onOpenMyTasks?.('open') },
+    { key: 'calendar', label: '日历', icon: '▦', go: () => onOpenCalendar?.() },
+    { key: 'personal', label: '个人空间', icon: '✎', go: onOpenPersonal },
+    { key: 'notes', label: '笔记', icon: '▤', go: () => onNavigate('notes') },
+    { key: 'inbox', label: '消息', icon: '▣', badge: s.unread, go: () => onNavigate('inbox') },
+    { key: 'stats', label: '统计看板', icon: '◔', go: () => onNavigate('stats') },
+    { key: 'reports', label: '报告中心', icon: '≡', go: () => onNavigate('reports') },
+    { key: 'activities', label: '操作记录', icon: '◷', go: () => onNavigate('activities') },
+  ];
   const activeScheduleDay = (selectedScheduleDay && weekDays.includes(selectedScheduleDay)) ? selectedScheduleDay : data.today;
   const activeScheduleList = scheduleByDate.get(activeScheduleDay) ?? [];
 
@@ -281,6 +293,17 @@ export function HomePage({
       </div>
       {layoutError && <div className="inline-error">{layoutError}</div>}
       {error && <RetryPanel message={error} onRetry={() => void load()} busy={loading} />}
+
+      <div className="home-shortcuts" aria-label="功能快捷入口">
+        {shortcuts.map((sc) => (
+          <button key={sc.key} className={`home-shortcut${recentSet.has(sc.key) ? ' recent' : ''}`} onClick={sc.go}>
+            <span className="home-shortcut-icon" aria-hidden="true">{sc.icon}</span>
+            <span className="home-shortcut-label">{sc.label}</span>
+            {!!sc.badge && <span className="home-shortcut-badge">{sc.badge > 99 ? '99+' : sc.badge}</span>}
+            {recentSet.has(sc.key) && <span className="home-shortcut-recent">最近</span>}
+          </button>
+        ))}
+      </div>
 
       <div className="home-grid">
         <div className="home-main-col">{leftModules.map(renderModule)}</div>
