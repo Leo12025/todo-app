@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
-import { guardProjectView, guardProjectWrite, memberIdsOf, type ProjectRow } from '../visibility.js';
+import { guardProjectView, guardProjectWrite, memberIdsOf, visibleTaskProjectWhere, visibleTaskWhere, type ProjectRow } from '../visibility.js';
 import { foldActivities, describeAction, userName } from '../eventFold.js';
 import { projectNoteSummary } from '../notes.js';
 import { writeInboxReminder } from '../messageCenter.js';
@@ -28,10 +28,22 @@ interface CloseBody {
 
 export function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string, actor?: AuthUser): EventRecordPayload {
   const pid = project.id;
-  const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? AND deleted_at IS NULL AND archived=0 ORDER BY created_at, sort_order LIMIT 2000').all(pid) as Record<string, unknown>[];
-  const activities = db.prepare('SELECT * FROM activities WHERE project_id=? ORDER BY created_at, rowid LIMIT 2000').all(pid) as Record<string, unknown>[];
-  const attachments = db.prepare(`SELECT a.* FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE t.project_id=? AND t.deleted_at IS NULL ORDER BY a.created_at LIMIT 1000`).all(pid) as Record<string, unknown>[];
-  const comments = db.prepare(`SELECT c.* FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.project_id=? AND t.deleted_at IS NULL ORDER BY c.created_at, c.rowid LIMIT 1000`).all(pid) as Record<string, unknown>[];
+  // 有调用者身份时按项目与字段级权限过滤，避免记录单/预览泄露敏感任务
+  const vp = actor ? visibleTaskProjectWhere(actor, 't') : { sql: '', params: [] as string[] };
+  const vt = actor ? visibleTaskWhere(actor, 't') : { sql: '', params: [] as string[] };
+  const taskFilter = `${vp.sql}${vt.sql}`;
+  const taskParams = [...vp.params, ...vt.params];
+  const tasks = db.prepare(`SELECT t.* FROM tasks t WHERE t.project_id=? AND t.deleted_at IS NULL AND t.archived=0${taskFilter} ORDER BY t.created_at, t.sort_order LIMIT 2000`)
+    .all(pid, ...taskParams) as Record<string, unknown>[];
+  const activities = db.prepare(`SELECT a.* FROM activities a WHERE a.project_id=?
+    AND (a.task_id IS NULL OR a.task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id${taskFilter}))
+    ORDER BY a.created_at, a.rowid LIMIT 2000`).all(pid, ...taskParams) as Record<string, unknown>[];
+  const attachments = db.prepare(`SELECT a.* FROM attachments a JOIN tasks t ON t.id=a.task_id
+    WHERE t.project_id=? AND t.deleted_at IS NULL${taskFilter} ORDER BY a.created_at LIMIT 1000`)
+    .all(pid, ...taskParams) as Record<string, unknown>[];
+  const comments = db.prepare(`SELECT c.* FROM comments c JOIN tasks t ON t.id=c.task_id
+    WHERE t.project_id=? AND t.deleted_at IS NULL${taskFilter} ORDER BY c.created_at, c.rowid LIMIT 1000`)
+    .all(pid, ...taskParams) as Record<string, unknown>[];
 
   const total = tasks.length;
   const done = tasks.filter((t) => t.status === 'DONE').length;
@@ -261,8 +273,10 @@ recordRoutes.post('/projects/:id/reopen', (req, res) => {
 recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
   const project = guardProjectWrite(req, res, req.params.id);
   if (!project) return;
-  const origin = db.prepare('SELECT * FROM tasks WHERE id=? AND project_id=? AND deleted_at IS NULL')
-    .get(req.params.taskId, req.params.id) as Record<string, unknown> | undefined;
+  const vp = visibleTaskProjectWhere(req.authUser!, 't');
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const origin = db.prepare(`SELECT t.* FROM tasks t WHERE t.id=? AND t.project_id=? AND t.deleted_at IS NULL${vp.sql}${vt.sql}`)
+    .get(req.params.taskId, req.params.id, ...vp.params, ...vt.params) as Record<string, unknown> | undefined;
   if (!origin) return res.status(404).json(fail('原任务不存在或不属于该项目', 404));
   const actorId = currentActor(req); const ts = now();
   const targetAssignee = (origin.assignee_id as string | null) || actorId;

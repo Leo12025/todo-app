@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets } from '../config.js';
-import { visibleProjectIds } from '../visibility.js';
+import { visibleProjectIds, visibleTaskWhere } from '../visibility.js';
 import { clampLimit, listResult, safeJson, selectRows } from '../pagination.js';
 import { businessToday } from '../env.js';
 import type { AppConfig, ApiResponse } from '@shared/types';
@@ -26,18 +26,19 @@ analytics.get('/stats', (req, res) => {
     : visible;
   const inSql = scope.length ? scope.map(() => '?').join(',') : 'NULL';
   const mineOnly = scopeMode === 'mine';
-  const assigneeSql = mineOnly ? ' AND assignee_id=?' : '';
+  const assigneeSql = mineOnly ? ' AND t.assignee_id=?' : '';
   const mineParams = mineOnly ? [me] : [];
   const today = businessToday();
+  const vt = visibleTaskWhere(req.authUser!, 't');
 
   const totals = db.prepare(`SELECT
       COUNT(*) AS total,
-      SUM(CASE WHEN status='TODO' THEN 1 ELSE 0 END) AS todo,
-      SUM(CASE WHEN status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
-      SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) AS overdue
-    FROM tasks WHERE archived=0 AND deleted_at IS NULL AND project_id IN (${inSql})${assigneeSql}`)
-    .get(today, ...scope, ...mineParams) as Record<string, number>;
+      SUM(CASE WHEN t.status='TODO' THEN 1 ELSE 0 END) AS todo,
+      SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
+      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
+    FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})${assigneeSql}${vt.sql}`)
+    .get(today, ...scope, ...mineParams, ...vt.params) as Record<string, number>;
 
   // 非管理员不得借统计接口拿到全系统成员名册：只下发当前用户自己的分项
   const restrictAssignee = mineOnly || req.authUser!.role !== 'admin';
@@ -47,21 +48,21 @@ analytics.get('/stats', (req, res) => {
       SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
       SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
-    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})
+    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})${vt.sql}
     ${restrictAssignee ? 'WHERE u.id=?' : ''}
-    GROUP BY u.id ORDER BY total DESC`).all(today, ...scope, ...assigneeParams) as Record<string, unknown>[];
+    GROUP BY u.id ORDER BY total DESC`).all(today, ...scope, ...vt.params, ...assigneeParams) as Record<string, unknown>[];
 
   // 近 7 天创建 / 完成趋势（按业务时区补零，前端直接画）
   const dayList: string[] = [];
   for (let i = 6; i >= 0; i--) {
     dayList.push(businessToday(new Date(Date.now() - i * 86400000)));
   }
-  const trendWhere = `WHERE archived=0 AND deleted_at IS NULL AND project_id IN (${inSql})${assigneeSql} AND `;
-  const trendParams = [...scope, ...mineParams];
-  const createdRows = db.prepare(`SELECT substr(created_at,1,10) AS day, COUNT(*) AS n
-    FROM tasks ${trendWhere}created_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
-  const doneRows = db.prepare(`SELECT substr(completed_at,1,10) AS day, COUNT(*) AS n
-    FROM tasks ${trendWhere}status='DONE' AND completed_at IS NOT NULL AND completed_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
+  const trendWhere = `WHERE t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})${assigneeSql}${vt.sql} AND `;
+  const trendParams = [...scope, ...mineParams, ...vt.params];
+  const createdRows = db.prepare(`SELECT substr(t.created_at,1,10) AS day, COUNT(*) AS n
+    FROM tasks t ${trendWhere}t.created_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
+  const doneRows = db.prepare(`SELECT substr(t.completed_at,1,10) AS day, COUNT(*) AS n
+    FROM tasks t ${trendWhere}t.status='DONE' AND t.completed_at IS NOT NULL AND t.completed_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
   const createdMap = Object.fromEntries(createdRows.map((r) => [r.day, r.n]));
   const doneMap = Object.fromEntries(doneRows.map((r) => [r.day, r.n]));
   const trend = dayList.map((day) => ({ day: `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`, created: createdMap[day] ?? 0, completed: doneMap[day] ?? 0 }));

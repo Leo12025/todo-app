@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import type { AuthUser } from './auth.js';
-import { canViewProject, projectRow } from './visibility.js';
+import { canViewProject, projectRow, visibleTaskWhere } from './visibility.js';
 
 // 任务依赖公共规则：单条更新与批量操作共用，避免校验被绕过
 export function depsOf(id: string): string[] {
@@ -26,12 +26,14 @@ export function wouldCycle(taskId: string, dependsOn: string[]): boolean {
   return dependsOn.some(visit);
 }
 
-/** 前置未完成任务数量（不返回任务编号，避免跨项目探测私密任务） */
-export function unfinishedDeps(dependsOn: string[]): number {
+/** 前置未完成任务数量（不返回任务编号，避免跨项目探测私密任务）；传入 user 时按字段级权限过滤 */
+export function unfinishedDeps(dependsOn: string[], user?: AuthUser): number {
   if (!dependsOn.length) return 0;
   const placeholders = dependsOn.map(() => '?').join(',');
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE id IN (${placeholders}) AND status<>'DONE' AND archived=0 AND deleted_at IS NULL`)
-    .get(...dependsOn) as { n: number };
+  const vt = user ? visibleTaskWhere(user, 't') : { sql: '', params: [] as string[] };
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM tasks t
+    WHERE t.id IN (${placeholders}) AND t.status<>'DONE' AND t.archived=0 AND t.deleted_at IS NULL${vt.sql}`)
+    .get(...dependsOn, ...vt.params) as { n: number };
   return row.n;
 }
 
@@ -48,8 +50,10 @@ export function validateDependencies(
   const project = projectRow(projectId);
   if (!project) return '项目不存在';
   const placeholders = dependsOn.map(() => '?').join(',');
+  const vt = visibleTaskWhere(user, 't');
   const rows = dependsOn.length
-    ? db.prepare(`SELECT id, project_id FROM tasks WHERE id IN (${placeholders}) AND deleted_at IS NULL`).all(...dependsOn) as { id: string; project_id: string }[]
+    ? db.prepare(`SELECT t.id, t.project_id FROM tasks t WHERE t.id IN (${placeholders}) AND t.deleted_at IS NULL${vt.sql}`)
+      .all(...dependsOn, ...vt.params) as { id: string; project_id: string }[]
     : [];
   if (rows.length !== dependsOn.length) return '前置任务不存在';
   if (rows.some((r) => r.project_id !== projectId)) return '前置任务必须属于同一项目';

@@ -1,9 +1,9 @@
 import { Router, type Request, type Response } from 'express';
 import { db } from './db.js';
-import { actor as currentActor } from './auth.js';
+import { actor as currentActor, type AuthUser } from './auth.js';
 import { getConfig } from './config.js';
 import { businessToday } from './env.js';
-import { guardProjectTaskWrite, projectRow, visibleProjectWhere } from './visibility.js';
+import { canViewTask, guardProjectTaskWrite, projectRow, visibleProjectWhere, visibleTaskWhere } from './visibility.js';
 import { safeJson, listResult, selectRows } from './pagination.js';
 import { validDate } from './validation.js';
 import { normalizeSubtasks } from '@shared/subtasks';
@@ -207,13 +207,25 @@ function rowOf(id: string): RecurrenceRow | undefined {
   return db.prepare('SELECT * FROM task_recurrences WHERE id=?').get(id) as RecurrenceRow | undefined;
 }
 
+/** 规则关联的任务必须存在、同项目且对操作者可见，避免借 task_id 探测敏感任务 */
+function canUseRuleTask(user: AuthUser, taskId: string | null | undefined, projectId: string): boolean {
+  if (!taskId) return true;
+  const vt = visibleTaskWhere(user, 't');
+  const task = db.prepare(`SELECT t.* FROM tasks t WHERE t.id=? AND t.deleted_at IS NULL${vt.sql}`)
+    .get(taskId, ...vt.params) as Record<string, unknown> | undefined;
+  const p = projectRow(projectId);
+  return !!task && task.project_id === projectId && !!p && canViewTask(user, task, p);
+}
+
 // ---------- 规则 CRUD ----------
 recurrenceRoutes.get('/recurrences', (req, res) => {
   if (!featureOn(req, res)) return;
   const { projectId } = req.query as { projectId?: string };
   const vis = visibleProjectWhere(req.authUser!, 'p');
-  let sql = `SELECT r.* FROM task_recurrences r JOIN projects p ON p.id=r.project_id WHERE 1=1${vis.sql}`;
-  const params: unknown[] = [...vis.params];
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  let sql = `SELECT r.* FROM task_recurrences r JOIN projects p ON p.id=r.project_id
+    WHERE 1=1${vis.sql} AND (r.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=r.task_id${vt.sql}))`;
+  const params: unknown[] = [...vis.params, ...vt.params];
   if (projectId) { sql += ' AND r.project_id=?'; params.push(projectId); }
   sql += ' ORDER BY r.created_at DESC, r.id';
   const { rows, total, paging } = selectRows<RecurrenceRow>(req, sql, params);
@@ -243,6 +255,9 @@ recurrenceRoutes.post('/recurrences', (req, res) => {
   if (taskSetId && !db.prepare('SELECT 1 FROM task_sets WHERE id=? AND project_id=?').get(taskSetId, projectId)) {
     return res.status(400).json(fail('任务分组不存在或不属于该项目'));
   }
+  if (!canUseRuleTask(req.authUser!, f.task_id as string | null | undefined, projectId)) {
+    return res.status(400).json(fail('关联任务不存在或无权访问'));
+  }
   const id = uid();
   db.prepare(`INSERT INTO task_recurrences
     (id,project_id,task_id,title,description,assignee_id,priority,tags,subtasks,task_set_id,
@@ -262,7 +277,7 @@ recurrenceRoutes.post('/recurrences', (req, res) => {
 recurrenceRoutes.patch('/recurrences/:id', (req, res) => {
   if (!featureOn(req, res)) return;
   const row = rowOf(req.params.id);
-  if (!row) return res.status(404).json(fail('周期规则不存在', 404));
+  if (!row || !canUseRuleTask(req.authUser!, row.task_id, row.project_id)) return res.status(404).json(fail('周期规则不存在', 404));
   if (!guardProjectTaskWrite(req, res, row.project_id)) return;
   const body = (req.body ?? {}) as Record<string, unknown>;
   const textErr = validateTextField(body, true);
@@ -280,6 +295,9 @@ recurrenceRoutes.patch('/recurrences/:id', (req, res) => {
     .get(f.task_set_id, row.project_id)) {
     return res.status(400).json(fail('任务分组不存在或不属于该项目'));
   }
+  if ('task_id' in f && !canUseRuleTask(req.authUser!, f.task_id as string | null | undefined, row.project_id)) {
+    return res.status(400).json(fail('关联任务不存在或无权访问'));
+  }
   const startDate = (f.start_date as string | undefined) ?? row.start_date;
   const endDate = 'end_date' in f ? (f.end_date as string | null) : row.end_date;
   const nextRun = (f.next_run as string | null | undefined) ?? row.next_run;
@@ -296,7 +314,7 @@ recurrenceRoutes.patch('/recurrences/:id', (req, res) => {
 recurrenceRoutes.delete('/recurrences/:id', (req, res) => {
   if (!featureOn(req, res)) return;
   const row = rowOf(req.params.id);
-  if (!row) return res.status(404).json(fail('周期规则不存在', 404));
+  if (!row || !canUseRuleTask(req.authUser!, row.task_id, row.project_id)) return res.status(404).json(fail('周期规则不存在', 404));
   if (!guardProjectTaskWrite(req, res, row.project_id)) return;
   db.transaction(() => {
     db.prepare('DELETE FROM task_recurrences WHERE id=?').run(row.id);

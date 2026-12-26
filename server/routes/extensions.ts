@@ -5,7 +5,7 @@ import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
 import { unfinishedDeps, depsOf } from '../taskRules.js';
 import { getConfig } from '../config.js';
-import { guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite, visibleTaskProjectWhere } from '../visibility.js';
+import { canWriteTask, guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite, projectRow, visibleTaskProjectWhere, visibleTaskWhere } from '../visibility.js';
 import { validateTaskFields, type TaskPatch } from '../validation.js';
 import { writeInboxReminder } from '../messageCenter.js';
 import { listResult, safeJson, selectRows } from '../pagination.js';
@@ -180,8 +180,10 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
 // ---------- 归档 ----------
 extensions.get('/projects/:id/archived', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
+  const vt = visibleTaskWhere(req.authUser!, 't');
   const { rows, total, paging } = selectRows<Record<string, unknown>>(
-    req, 'SELECT * FROM tasks WHERE project_id=? AND archived=1 AND deleted_at IS NULL ORDER BY updated_at DESC', [req.params.id]);
+    req, `SELECT t.* FROM tasks t WHERE t.project_id=? AND t.archived=1 AND t.deleted_at IS NULL${vt.sql} ORDER BY t.updated_at DESC`,
+    [req.params.id, ...vt.params]);
   const list = rows.map((r) => ({ id: r.id, code: r.code, title: r.title, updatedAt: r.updated_at }));
   res.json(ok(listResult(list, total, paging)));
 });
@@ -204,12 +206,13 @@ extensions.get('/search', (req, res) => {
   if (!q) return res.json(ok([]));
   const like = `%${q}%`;
   const vis = visibleTaskProjectWhere(req.authUser!, 't');
+  const vt = visibleTaskWhere(req.authUser!, 't');
   const tasks = db.prepare(`SELECT t.id, t.code, t.title, t.project_id, t.status FROM tasks t
-    WHERE t.archived=0 AND t.deleted_at IS NULL AND (t.title LIKE ? OR t.code LIKE ? OR t.description LIKE ?)${vis.sql} LIMIT 30`)
-    .all(like, like, like, ...vis.params) as Record<string, unknown>[];
+    WHERE t.archived=0 AND t.deleted_at IS NULL AND (t.title LIKE ? OR t.code LIKE ? OR t.description LIKE ?)${vis.sql}${vt.sql} LIMIT 30`)
+    .all(like, like, like, ...vis.params, ...vt.params) as Record<string, unknown>[];
   const comments = db.prepare(`SELECT c.task_id, c.content, c.created_at, t.code, t.title
-    FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND t.deleted_at IS NULL AND c.content LIKE ?${vis.sql} LIMIT 30`)
-    .all(like, ...vis.params) as Record<string, unknown>[];
+    FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND t.deleted_at IS NULL AND c.content LIKE ?${vis.sql}${vt.sql} LIMIT 30`)
+    .all(like, ...vis.params, ...vt.params) as Record<string, unknown>[];
   res.json(ok({
     tasks: tasks.map((t) => ({ id: t.id, code: t.code, title: t.title, projectId: t.project_id, status: t.status })),
     comments: comments.map((c) => ({ taskId: c.task_id, code: c.code, title: c.title, content: c.content, createdAt: c.created_at })),
@@ -226,11 +229,22 @@ extensions.post('/tasks/batch', (req, res) => {
   const fieldErr = validateTaskFields(patch as TaskPatch, getConfig(), { partial: true });
   if (fieldErr) return res.status(400).json(fail(fieldErr));
   const uniqueIds = [...new Set(ids)];
-  const rows = db.prepare(`SELECT id, code, title, status, assignee_id, project_id FROM tasks
-    WHERE deleted_at IS NULL AND id IN (${uniqueIds.map(() => '?').join(',')})`)
-    .all(...uniqueIds) as { id: string; code: string; title: string; status: string; assignee_id: string | null; project_id: string }[];
+  const vis = visibleTaskProjectWhere(req.authUser!, 't');
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const rows = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.assignee_id, t.project_id, t.sensitivity, t.created_by
+    FROM tasks t WHERE t.deleted_at IS NULL AND t.id IN (${uniqueIds.map(() => '?').join(',')})${vis.sql}${vt.sql}`)
+    .all(...uniqueIds, ...vis.params, ...vt.params) as {
+      id: string; code: string; title: string; status: string; assignee_id: string | null;
+      project_id: string; sensitivity: string; created_by: string;
+    }[];
   if (rows.length !== uniqueIds.length) return res.status(404).json(fail('部分任务不存在', 404));
-  for (const r of rows) if (!guardTaskWrite(req, res, r.id)) return;
+  // 逐行校验字段级写权限，避免通过批量接口改敏感/机密任务
+  for (const r of rows) {
+    const p = projectRow(r.project_id);
+    if (!p || !canWriteTask(req.authUser!, r, p)) {
+      return res.status(403).json(fail('你没有权限操作部分任务', 403));
+    }
+  }
   if ('taskSetId' in patch) {
     const target = patch.taskSetId;
     if (target && (typeof target !== 'string' || rows.some((r) => !db.prepare('SELECT 1 FROM task_sets WHERE id=? AND project_id=?').get(target, r.project_id)))) {
@@ -241,7 +255,7 @@ extensions.post('/tasks/batch', (req, res) => {
   // 与单条更新一致：前置任务未完成时禁止标记完成
   if (patch.status === 'DONE') {
     for (const r of rows) {
-      if (unfinishedDeps(depsOf(r.id))) return res.status(400).json(fail(`${r.code} 的前置任务未完成`));
+      if (unfinishedDeps(depsOf(r.id), req.authUser!)) return res.status(400).json(fail(`${r.code} 的前置任务未完成`));
     }
   }
   const allowed: Record<string, string> = { status: 'status', assigneeId: 'assignee_id', dueDate: 'due_date', taskSetId: 'task_set_id' };

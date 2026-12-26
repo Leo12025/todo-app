@@ -3,7 +3,7 @@ import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js';
 import { businessToday } from '../env.js';
-import { visibleProjectWhere, visibleTaskProjectWhere, visibleProjectIds, projectRow, canWriteProjectTasks } from '../visibility.js';
+import { visibleProjectWhere, visibleTaskProjectWhere, visibleTaskWhere, visibleProjectIds, projectRow, canWriteProjectTasks } from '../visibility.js';
 import { safeJson } from '../pagination.js';
 import { computeUnread, dmInboxPayload, isConversationMember } from '../messageCenter.js';
 import { validDate } from '../validation.js';
@@ -69,8 +69,10 @@ function recentNotesFor(user: AuthUser, limit = 5): Note[] {
     ? db.prepare(`SELECT id, name FROM ${q} WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as { id: string; name: string }[]
     : [];
   const nameById = new Map([...names('users', authorIds), ...names('projects', projectIds)].map((r) => [r.id, r.name]));
-  const links = db.prepare(`SELECT note_id, task_id FROM note_links WHERE note_id IN (${rows.map(() => '?').join(',')})`)
-    .all(...rows.map((r) => r.id)) as { note_id: string; task_id: string }[];
+  const vt = visibleTaskWhere(user, 't');
+  const links = db.prepare(`SELECT nl.note_id, nl.task_id FROM note_links nl JOIN tasks t ON t.id=nl.task_id
+    WHERE nl.note_id IN (${rows.map(() => '?').join(',')})${vt.sql}`)
+    .all(...rows.map((r) => r.id), ...vt.params) as { note_id: string; task_id: string }[];
   const linkMap = new Map<string, string[]>();
   for (const l of links) {
     const arr = linkMap.get(l.note_id) ?? [];
@@ -103,12 +105,14 @@ home.get('/home', (req, res) => {
 
   const visP = visibleProjectWhere(req.authUser!, 'p');
   const visT = visibleTaskProjectWhere(req.authUser!, 't');
+  const visField = visibleTaskWhere(req.authUser!, 't');
+  const visFieldCond = visField.sql.replace(/^\s*AND\s+/, '');
 
-  // 我的未完成任务（跨项目，未归档，仅可见项目）
+  // 我的未完成任务（跨项目，未归档，仅可见项目与可见任务）
   const mine = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name
     FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE'${visP.sql}
-    LIMIT 500`).all(me, ...visP.params) as {
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE'${visP.sql}${visField.sql}
+    LIMIT 500`).all(me, ...visP.params, ...visField.params) as {
       id: string; code: string; title: string; status: string; due_date: string | null; project_id: string; project_name: string;
     }[];
 
@@ -134,15 +138,18 @@ home.get('/home', (req, res) => {
 
   const totals = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
-    FROM tasks t WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visT.sql}`).get(me, ...visT.params) as { total: number; done: number | null };
+    FROM tasks t WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visT.sql}${visField.sql}`)
+    .get(me, ...visT.params, ...visField.params) as { total: number; done: number | null };
   const projectDoneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
-    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}`)
-    .get(me, today, ...visT.params) as { n: number }).n;
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}${visField.sql}`)
+    .get(me, today, ...visT.params, ...visField.params) as { n: number }).n;
   const personalDoneToday = personal.filter((t) => t.status === 'DONE' && t.completed_at?.slice(0, 10) === today).length;
   const doneToday = projectDoneToday + personalDoneToday;
 
-  const noticeRows = db.prepare(`SELECT * FROM inbox WHERE user_id = ? AND is_read = 0
-    ORDER BY created_at DESC LIMIT ?`).all(me, layout.noticeLimit + 5) as Record<string, unknown>[];
+  const noticeRows = db.prepare(`SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id
+    WHERE i.user_id = ? AND i.is_read = 0
+      AND (i.task_id IS NULL OR i.task_id='' OR (t.deleted_at IS NULL${visT.sql}${visField.sql}))
+    ORDER BY i.created_at DESC LIMIT ?`).all(me, ...visT.params, ...visField.params, layout.noticeLimit + 5) as Record<string, unknown>[];
   // 一次性批量取会话内容，避免每条通知再查一次 messages / users
   const prepared = noticeRows.flatMap((r) => {
     const conversationId = (r.conversation_id as string) || undefined;
@@ -171,7 +178,10 @@ home.get('/home', (req, res) => {
 
   const activityRows = db.prepare(`SELECT a.*, u.name AS actor_name, p.name AS project_name
     FROM activities a LEFT JOIN users u ON u.id = a.actor_id JOIN projects p ON p.id = a.project_id
-    WHERE 1=1${visP.sql} ORDER BY a.created_at DESC LIMIT ?`).all(...visP.params, layout.recentLimit) as Record<string, unknown>[];
+    WHERE 1=1${visP.sql}
+      AND (a.task_id IS NULL OR a.task_id='' OR EXISTS (SELECT 1 FROM tasks t
+        WHERE t.id=a.task_id AND t.deleted_at IS NULL${visFieldCond ? ` AND (${visFieldCond})` : ''}))
+    ORDER BY a.created_at DESC LIMIT ?`).all(...visP.params, ...visField.params, layout.recentLimit) as Record<string, unknown>[];
   const recent: HomeActivity[] = activityRows.map((r) => ({
     id: r.id as string,
     actorName: (r.actor_name as string) ?? '未知用户',
@@ -182,9 +192,9 @@ home.get('/home', (req, res) => {
   }));
 
   const projectLoad = db.prepare(`SELECT p.id, p.name, p.code_prefix,
-      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?) AS total,
-      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE') AS open
-    FROM projects p WHERE 1=1${visP.sql} ORDER BY open DESC, p.name LIMIT 100`).all(me, me, ...visP.params) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visField.sql}) AS total,
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE'${visField.sql}) AS open
+    FROM projects p WHERE 1=1${visP.sql} ORDER BY open DESC, p.name LIMIT 100`).all(me, ...visField.params, me, ...visField.params, ...visP.params) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
 
   const data: HomeData = {
     generatedAt: now.toISOString(),
@@ -235,10 +245,11 @@ home.post('/home/layout/reset', (req, res) => {
 /** 「我的日历」聚合：当前用户跨可见项目的任务 + 个人空间任务，按截止日期范围过滤 */
 export function queryMyCalendar(user: AuthUser, from: string, to: string): HomeTask[] {
   const visP = visibleProjectWhere(user, 'p');
+  const visField = visibleTaskWhere(user, 't');
   const rows = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name, t.assignee_id
     FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.due_date IS NOT NULL AND t.due_date BETWEEN ? AND ?${visP.sql}
-    ORDER BY t.due_date, t.code`).all(user.id, from, to, ...visP.params) as {
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.due_date IS NOT NULL AND t.due_date BETWEEN ? AND ?${visP.sql}${visField.sql}
+    ORDER BY t.due_date, t.code`).all(user.id, from, to, ...visP.params, ...visField.params) as {
       id: string; code: string; title: string; status: string; due_date: string;
       project_id: string; project_name: string; assignee_id: string | null;
     }[];

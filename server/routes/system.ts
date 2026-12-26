@@ -7,7 +7,7 @@ import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
 import { getConfig } from '../config.js';
 import { businessToday } from '../env.js';
 import {
-  guardProjectTaskWrite, guardProjectView, visibleProjectIds, visibleProjectWhere,
+  guardProjectTaskWrite, guardProjectView, visibleProjectIds, visibleProjectWhere, visibleTaskWhere,
 } from '../visibility.js';
 import { listResult, safeJson, selectRows } from '../pagination.js';
 import { validateTaskFields, validDate, type TaskPatch } from '../validation.js';
@@ -129,14 +129,17 @@ export function purgeExpiredTrash(): number {
 
 systemRoutes.get('/system/trash', (req, res) => {
   const vis = visibleProjectWhere(req.authUser!, 'p');
-  const sql = `${TRASH_SELECT}${vis.sql} ORDER BY t.deleted_at DESC, t.id`;
-  const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, vis.params);
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const sql = `${TRASH_SELECT}${vis.sql}${vt.sql} ORDER BY t.deleted_at DESC, t.id`;
+  const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, [...vis.params, ...vt.params]);
   res.json(ok(listResult(rows.map(trashDto), total, paging)));
 });
 
 systemRoutes.post('/system/trash/:id/restore', (req, res) => {
-  const row = db.prepare('SELECT id, code, title, project_id FROM tasks WHERE id=? AND deleted_at IS NOT NULL')
-    .get(req.params.id) as { id: string; code: string; title: string; project_id: string } | undefined;
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const row = db.prepare(`SELECT t.id, t.code, t.title, t.project_id FROM tasks t
+    WHERE t.id=? AND t.deleted_at IS NOT NULL${vt.sql}`)
+    .get(req.params.id, ...vt.params) as { id: string; code: string; title: string; project_id: string } | undefined;
   if (!row) return res.status(404).json(fail('回收站中不存在该任务', 404));
   if (!guardProjectTaskWrite(req, res, row.project_id)) return;
   db.transaction(() => {
@@ -148,8 +151,10 @@ systemRoutes.post('/system/trash/:id/restore', (req, res) => {
 });
 
 systemRoutes.delete('/system/trash/:id', (req, res) => {
-  const row = db.prepare('SELECT id, code, title, project_id FROM tasks WHERE id=? AND deleted_at IS NOT NULL')
-    .get(req.params.id) as { id: string; code: string; title: string; project_id: string } | undefined;
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const row = db.prepare(`SELECT t.id, t.code, t.title, t.project_id FROM tasks t
+    WHERE t.id=? AND t.deleted_at IS NOT NULL${vt.sql}`)
+    .get(req.params.id, ...vt.params) as { id: string; code: string; title: string; project_id: string } | undefined;
   if (!row) return res.status(404).json(fail('回收站中不存在该任务', 404));
   if (!guardProjectTaskWrite(req, res, row.project_id)) return;
   const removed = purgeTaskRows([row.id]);
@@ -185,8 +190,9 @@ function visibleTaskRows(req: Request, res: Response): ExportRow[] | null {
   const scope = projectId ? (guardProjectView(req, res, projectId) ? [projectId] : []) : visibleProjectIds(req.authUser!);
   if (projectId && !scope.length) return null;
   const inSql = scope.length ? scope.map(() => '?').join(',') : 'NULL';
-  const rows = db.prepare(`SELECT * FROM tasks WHERE deleted_at IS NULL AND project_id IN (${inSql}) ORDER BY project_id, code`)
-    .all(...scope) as Record<string, unknown>[];
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const rows = db.prepare(`SELECT t.* FROM tasks t WHERE t.deleted_at IS NULL AND t.project_id IN (${inSql})${vt.sql} ORDER BY t.project_id, t.code`)
+    .all(...scope, ...vt.params) as Record<string, unknown>[];
   return rows.map((r) => ({
     code: r.code as string, title: r.title as string, description: (r.description as string) ?? null,
     status: r.status as string, assigneeId: (r.assignee_id as string) ?? null,

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { db } from './db.js';
 import { getConfig } from './config.js';
 import { PUBLIC_BASE_URL, businessToday } from './env.js';
-import { canViewProject, canWriteProjectTasks, projectRow } from './visibility.js';
+import { canViewProject, canViewTask, canWriteProjectTasks, projectRow, visibleTaskWhere } from './visibility.js';
 import { writeInboxReminder } from './messageCenter.js';
 import { depsOf, unfinishedDeps } from './taskRules.js';
 import { sendWeComAppMessage, updateTemplateCard } from './wecomApi.js';
@@ -100,10 +100,12 @@ export async function sendTaskConfirmCard(taskId: string, actor: AuthUser, confi
   const n = config.notification;
   if (!weComAppReady(config)) return { ok: false, message: '企微应用未配置' };
   if (n.wecomCardEnabled === false) return { ok: false, message: '企微卡片回调已关闭' };
-  const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
+  const vt = visibleTaskWhere(actor, 't');
+  const task = db.prepare(`SELECT t.* FROM tasks t WHERE t.id=? AND t.deleted_at IS NULL${vt.sql}`)
+    .get(taskId, ...vt.params) as Record<string, unknown> | undefined;
   if (!task) return { ok: false, message: '任务不存在' };
   const project = projectRow(task.project_id as string);
-  if (!project || !canViewProject(actor, project) || !canWriteProjectTasks(actor, project)) {
+  if (!project || !canViewProject(actor, project) || !canWriteProjectTasks(actor, project) || !canViewTask(actor, task, project)) {
     return { ok: false, message: '无权操作该任务' };
   }
   if (task.status === 'DONE') return { ok: false, message: '任务已完成，无需再次确认' };
@@ -153,17 +155,19 @@ export async function handleTemplateCardEvent(input: TemplateCardEventInput): Pr
   const user = db.prepare('SELECT id, name, role, wecom_user_id FROM users WHERE wecom_user_id=?').get(wecomUserId) as
     | { id: string; name: string; role: 'admin' | 'member'; wecom_user_id: string } | undefined;
   if (!user) return { ok: false, error: '企微成员未绑定内部账号', taskId };
-  const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
+  const actor: AuthUser = { id: user.id, name: user.name, role: user.role, wecomUserId: user.wecom_user_id };
+  const vt = visibleTaskWhere(actor, 't');
+  const task = db.prepare(`SELECT t.* FROM tasks t WHERE t.id=? AND t.deleted_at IS NULL${vt.sql}`)
+    .get(taskId, ...vt.params) as Record<string, unknown> | undefined;
   if (!task || task.archived) return { ok: false, error: '任务不存在或已归档', taskId };
   const project = projectRow(task.project_id as string);
-  const actor: AuthUser = { id: user.id, name: user.name, role: user.role, wecomUserId: user.wecom_user_id };
-  if (!project || !canViewProject(actor, project) || !canWriteProjectTasks(actor, project)) {
+  if (!project || !canViewProject(actor, project) || !canWriteProjectTasks(actor, project) || !canViewTask(actor, task, project)) {
     return { ok: false, error: '无权操作该任务或项目已结项', taskId };
   }
 
   const alreadyDone = task.status === 'DONE';
   if (!alreadyDone) {
-    const blockers = unfinishedDeps(depsOf(taskId));
+    const blockers = unfinishedDeps(depsOf(taskId), actor);
     if (blockers) return { ok: false, error: `有 ${blockers} 条前置任务未完成`, taskId };
     const ts = now();
     db.transaction(() => {

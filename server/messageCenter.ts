@@ -3,6 +3,8 @@ import { db } from './db.js';
 import { actor as currentActor } from './auth.js';
 import { businessClock } from './env.js';
 import { safeJson } from './pagination.js';
+import { canViewTask, projectRow, visibleTaskProjectWhere, visibleTaskWhere } from './visibility.js';
+import type { AuthUser } from './auth.js';
 import type { ApiResponse, NotificationPreferences, UnreadSummary } from '@shared/types';
 
 // 私信提醒：DIRECT_MESSAGE 为新命名，MENTIONED 为历史数据兼容
@@ -65,9 +67,22 @@ export function shouldNotify(userId: string, type: string, channel: 'inbox' | 'w
   return !inQuiet;
 }
 
+function authUserOf(userId: string): AuthUser | null {
+  return (db.prepare('SELECT id, name, role, wecom_user_id FROM users WHERE id=?').get(userId) as AuthUser | undefined) ?? null;
+}
+
 /** 收件箱提醒统一写入口：不该收的提醒直接跳过，返回是否真的落库 */
 export function writeInboxReminder(userId: string, type: string, taskId: string | null, payload: object): boolean {
   if (!shouldNotify(userId, type)) return false;
+  // 收件人看不到该任务时，不写入含任务标题/内容的提醒，避免借通知泄露敏感任务
+  if (taskId) {
+    const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
+    if (task) {
+      const u = authUserOf(userId);
+      const p = projectRow(task.project_id as string);
+      if (!u || !p || !canViewTask(u, task, p)) return false;
+    }
+  }
   db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)')
     .run(globalThis.crypto.randomUUID(), userId, type, taskId, JSON.stringify(payload), new Date().toISOString());
   return true;
@@ -96,7 +111,19 @@ export function dmInboxPayload(conversationId: string): Record<string, string> {
 
 /** 统一未读口径：通知未读 + 会话未读（与 /conversations 的水位线算法一致） */
 export function computeUnread(userId: string): UnreadSummary {
-  const notices = (db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id=? AND is_read=0 AND conversation_id IS NULL').get(userId) as { n: number }).n;
+  const user = authUserOf(userId);
+  let visibleSql = '';
+  let visibleParams: string[] = [];
+  if (user) {
+    const vp = visibleTaskProjectWhere(user, 'it');
+    const vt = visibleTaskWhere(user, 'it');
+    visibleSql = ` AND (i.task_id IS NULL OR i.task_id='' OR EXISTS (SELECT 1 FROM tasks it
+      WHERE it.id=i.task_id AND it.deleted_at IS NULL${vp.sql}${vt.sql}))`;
+    visibleParams = [...vp.params, ...vt.params];
+  }
+  const notices = (db.prepare(`SELECT COUNT(*) AS n FROM inbox i
+    WHERE i.user_id=? AND i.is_read=0 AND i.conversation_id IS NULL${visibleSql}`)
+    .get(userId, ...visibleParams) as { n: number }).n;
   const rows = db.prepare('SELECT id, member_ids FROM conversations WHERE member_ids LIKE ?').all(`%${userId}%`) as { id: string; member_ids: string }[];
   const readStmt = db.prepare('SELECT last_read_at FROM conversation_reads WHERE conversation_id=? AND user_id=?');
   const countStmt = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND created_at>? AND sender_id<>?');

@@ -12,15 +12,17 @@ import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, public
 import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, dmInboxPayload, isConversationMember, lastMessageOf, writeInboxReminder } from '../messageCenter.js';
 import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
 import {
-  clampLimit, HARD_LIMIT, listResult, MAX_LIMIT, paged, parsePaging, safeJson, selectRows,
+  clampLimit, cursorResult, decodeTaskCursor, HARD_LIMIT, listResult, MAX_LIMIT, paged, parsePaging,
+  safeJson, selectRows, taskCursorCondition,
 } from '../pagination.js';
 import {
   canViewProject, guardProjectView, guardProjectWrite, guardProjectTaskWrite, guardTaskView, guardTaskWrite,
-  projectIdsOfUser, projectRow, projectPermission, visibleCollectionWhere, visibleProjectIds, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
+  projectIdsOfUser, projectRow, projectPermission, visibleCollectionWhere, visibleProjectIds, visibleProjectWhere,
+  visibleTaskProjectWhere, visibleTaskWhere, SENSITIVITIES, VISIBILITIES, type ProjectRow,
   detachUserFromMemberLists, ownerRelationsOf, refreshUsersProjectIds, setUserProjectMemberships,
   syncProjectMembersToUsers, withOwner,
 } from '../visibility.js';
-import type { AppConfig, Subtask, Tag, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility } from '@shared/types';
+import type { AppConfig, Subtask, Tag, Task, TaskStatus, Priority, ApiResponse, ProjectVisibility, TaskSensitivity, TaskVisibilityInfo } from '@shared/types';
 
 export const api = Router();
 
@@ -88,10 +90,11 @@ api.get('/users', (req, res) => {
   const visible = visibleProjectIds(req.authUser!);
   const visibleSet = new Set(visible);
   const scope = visible.length ? visible.map(() => '?').join(',') : 'NULL';
-  const countStmt = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE assignee_id=? AND archived=0 AND deleted_at IS NULL AND project_id IN (${scope})`);
+  const vt = visibleTaskWhere(req.authUser!);
+  const countStmt = db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.assignee_id=? AND t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${scope})${vt.sql}`);
   const list = rows.map((r) => {
     const u = mapUser(r);
-    const taskCount = (countStmt.get(r.id, ...visible) as { n: number }).n;
+    const taskCount = (countStmt.get(r.id, ...visible, ...vt.params) as { n: number }).n;
     // 非管理员只拿到展示所需的公开字段，账号名/企微 ID/不可见项目关联不下发
     if (!isAdmin) return {
       id: u.id, name: u.name, avatar: u.avatar, role: u.role, createdAt: u.createdAt,
@@ -221,11 +224,12 @@ export function projectDto(r: Record<string, unknown>, user: AuthUser, badges: {
   const me = user.id;
   const d = new Date();
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const vt = visibleTaskWhere(user);
   const s = db.prepare(`SELECT COUNT(*) AS total,
-      SUM(CASE WHEN assignee_id=? AND status<>'DONE' THEN 1 ELSE 0 END) AS my_open,
-      SUM(CASE WHEN assignee_id=? AND status='DONE' THEN 1 ELSE 0 END) AS my_done,
-      SUM(CASE WHEN assignee_id=? AND status<>'DONE' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) AS my_overdue
-    FROM tasks WHERE archived=0 AND deleted_at IS NULL AND project_id=?`).get(me, me, me, today, r.id) as {
+      SUM(CASE WHEN t.assignee_id=? AND t.status<>'DONE' THEN 1 ELSE 0 END) AS my_open,
+      SUM(CASE WHEN t.assignee_id=? AND t.status='DONE' THEN 1 ELSE 0 END) AS my_done,
+      SUM(CASE WHEN t.assignee_id=? AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS my_overdue
+    FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.project_id=?${vt.sql}`).get(me, me, me, today, r.id, ...vt.params) as {
       total: number; my_open: number | null; my_done: number | null; my_overdue: number | null;
     };
   const memberIds = safeJson<string[]>(r.member_ids, []);
@@ -379,8 +383,15 @@ api.delete('/projects/:id', requireAdmin, (req, res) => {
 });
 
 // ---------- 项目内任务分组（任务集：单归属） ----------
-const TASK_SET_SELECT = `SELECT s.*, (SELECT COUNT(*) FROM tasks t WHERE t.task_set_id=s.id AND t.archived=0 AND t.deleted_at IS NULL) AS task_count
-  FROM task_sets s`;
+const taskSetSelect = (user: AuthUser) => {
+  const vt = visibleTaskWhere(user, 't');
+  return {
+    sql: `SELECT s.*, (SELECT COUNT(*) FROM tasks t
+      WHERE t.task_set_id=s.id AND t.archived=0 AND t.deleted_at IS NULL${vt.sql}) AS task_count
+      FROM task_sets s`,
+    params: vt.params,
+  };
+};
 
 function mapTaskSet(r: Record<string, unknown>) {
   return {
@@ -400,8 +411,9 @@ function parseTaskSetId(id: unknown, projectId: string): { ok: true; value: stri
 
 api.get('/projects/:id/tasksets', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
-  const rows = db.prepare(`${TASK_SET_SELECT} WHERE s.project_id=? ORDER BY s.sort_order, s.created_at`)
-    .all(req.params.id) as Record<string, unknown>[];
+  const sel = taskSetSelect(req.authUser!);
+  const rows = db.prepare(`${sel.sql} WHERE s.project_id=? ORDER BY s.sort_order, s.created_at`)
+    .all(...sel.params, req.params.id) as Record<string, unknown>[];
   res.json(ok(rows.map(mapTaskSet)));
 });
 
@@ -444,7 +456,8 @@ api.patch('/tasksets/:id', (req, res) => {
   }
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
   db.prepare(`UPDATE task_sets SET ${sets.join(',')} WHERE id=?`).run(...values, req.params.id);
-  const updated = db.prepare(`${TASK_SET_SELECT} WHERE s.id=?`).get(req.params.id) as Record<string, unknown>;
+  const sel = taskSetSelect(req.authUser!);
+  const updated = db.prepare(`${sel.sql} WHERE s.id=?`).get(...sel.params, req.params.id) as Record<string, unknown>;
   res.json(ok(mapTaskSet(updated)));
 });
 
@@ -476,6 +489,7 @@ function mapTask(r: Record<string, unknown>, tagMap?: Map<string, Tag[]>): Task 
     tags: safeJson<string[]>(r.tags, []), tagIds: tagRefs.map((t) => t.id),
     tagRefs, subtasks: safeJson<Subtask[]>(r.subtasks, []),
     dependsOn: safeJson<string[]>(r.depends_on ?? '[]', []),
+    sensitivity: ((r.sensitivity as TaskSensitivity) ?? 'normal'),
     createdBy: r.created_by as string, createdAt: r.created_at as string,
     updatedAt: r.updated_at as string, completedAt: (r.completed_at as string) ?? null,
     assigneeName: (r.assignee_name as string) ?? null,
@@ -515,6 +529,7 @@ export function queryMyTasks(
   const today = businessToday(at);
   const inSoon = businessToday(new Date(at.getTime() + days * 86400000));
   const vis = visibleTaskProjectWhere(user, 't');
+  const vt = visibleTaskWhere(user, 't');
   const limit = paging ? clampLimit(paging.limit, MAX_LIMIT, getConfig().features?.pageSize ?? 100) : HARD_LIMIT;
   const offset = paging?.offset ?? 0;
 
@@ -526,10 +541,10 @@ export function queryMyTasks(
       SUM(CASE WHEN x.status='DONE' AND substr(x.completed_at,1,10)=? THEN 1 ELSE 0 END) AS done_today
     FROM (
       SELECT t.status, t.due_date, t.completed_at FROM tasks t
-        WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}
+        WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}${vt.sql}
       UNION ALL
       SELECT pt.status, pt.due_date, pt.completed_at FROM personal_tasks pt WHERE pt.user_id=?
-    ) x`).get(today, today, inSoon, today, me, ...vis.params, me) as {
+    ) x`).get(today, today, inSoon, today, me, ...vis.params, ...vt.params, me) as {
       open: number | null; overdue: number | null; due_soon: number | null; done_today: number | null;
     };
   const counts: Record<MyTaskFilter, number> = {
@@ -545,13 +560,13 @@ export function queryMyTasks(
       SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name,
         t.assignee_id, t.completed_at, 'project' AS source
       FROM tasks t JOIN projects p ON p.id=t.project_id
-      WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=? AND ${pc.sql}${vis.sql}
+      WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=? AND ${pc.sql}${vis.sql}${vt.sql}
       UNION ALL
       SELECT pt.id, '个人' AS code, pt.title, pt.status, pt.due_date, '' AS project_id,
         '个人空间' AS project_name, ? AS assignee_id, pt.completed_at, 'personal' AS source
       FROM personal_tasks pt WHERE pt.user_id=? AND ${sc.sql}
     ) x ORDER BY ${order} LIMIT ? OFFSET ?`)
-    .all(me, ...pc.params, ...vis.params, me, me, ...sc.params, limit, offset) as {
+    .all(me, ...pc.params, ...vis.params, ...vt.params, me, me, ...sc.params, limit, offset) as {
       id: string; code: string; title: string; status: TaskStatus; due_date: string | null;
       project_id: string; project_name: string; assignee_id: string | null;
       completed_at: string | null; source: 'project' | 'personal';
@@ -578,6 +593,18 @@ api.get('/tasks/my', (req, res) => {
     : result));
 });
 
+type CursorTaskRow = Record<string, unknown> & { id: string; due_date: string | null };
+
+/** 游标模式：不跑 COUNT，严格按 (due_date IS NULL, due_date, id) 排序并多取一条判定 hasMore */
+function cursorTaskPage(sql: string, params: unknown[], rawCursor: unknown, limit: number) {
+  const cursor = decodeTaskCursor(rawCursor);
+  if (!cursor) return null;
+  const tc = taskCursorCondition(cursor, 't');
+  const rows = db.prepare(`${sql}${tc.sql} ORDER BY t.due_date IS NULL, t.due_date, t.id LIMIT ?`)
+    .all(...params, ...tc.params, limit + 1) as CursorTaskRow[];
+  return cursorResult(rows, limit);
+}
+
 api.get('/projects/:id/tasks', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
   const { status, assignee, q, sort, quick } = req.query as Record<string, string | undefined>;
@@ -598,25 +625,50 @@ api.get('/projects/:id/tasks', (req, res) => {
   }
   const tf = tagFilterSql(parseTagIds(req.query.tagIds), 't');
   sql += tf.sql; params.push(...tf.params);
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  sql += vt.sql; params.push(...vt.params);
+  if (req.query.cursor !== undefined) {
+    const limit = parsePaging(req).limit;
+    const result = cursorTaskPage(sql, params, req.query.cursor, limit);
+    if (!result) return res.status(400).json(fail('分页游标无效', 400));
+    const tagMap = getTaskTagsMap(result.items.map((r) => r.id));
+    res.json(ok({ ...result, items: result.items.map((r) => mapTask(r, tagMap)) }));
+    return;
+  }
   sql += sort === 'dueDate' ? ' ORDER BY t.due_date IS NULL, t.due_date, t.sort_order' : ' ORDER BY t.sort_order, t.created_at';
   const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, params);
   const tagMap = getTaskTagsMap(rows.map((r) => r.id as string));
   res.json(ok(listResult(rows.map((r) => mapTask(r, tagMap)), total, paging)));
 });
 
-// 全局任务列表：按标签跨项目聚合，必须叠加项目可见性条件
+// 全局任务列表：按标签跨项目聚合，必须叠加项目与字段级可见性条件
 api.get('/global-tasks', (req, res) => {
   const vis = visibleTaskProjectWhere(req.authUser!, 't');
+  const vt = visibleTaskWhere(req.authUser!, 't');
   const { status, assignee, q } = req.query as Record<string, string | undefined>;
   let sql = `SELECT t.*, u.name AS assignee_name, p.name AS project_name, p.visibility AS project_visibility
     FROM tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN users u ON u.id=t.assignee_id
-    WHERE t.archived=0 AND t.deleted_at IS NULL${vis.sql}`;
-  const params: unknown[] = [...vis.params];
+    WHERE t.archived=0 AND t.deleted_at IS NULL${vis.sql}${vt.sql}`;
+  const params: unknown[] = [...vis.params, ...vt.params];
   if (status) { sql += ' AND t.status=?'; params.push(status); }
   if (assignee) { sql += ' AND t.assignee_id=?'; params.push(assignee); }
   if (q) { sql += ' AND (t.title LIKE ? OR t.code LIKE ?)'; params.push(`%${q}%`, `%${q}%`); }
   const tf = tagFilterSql(parseTagIds(req.query.tagIds), 't');
   sql += tf.sql; params.push(...tf.params);
+  if (req.query.cursor !== undefined) {
+    const limit = parsePaging(req).limit;
+    const result = cursorTaskPage(sql, params, req.query.cursor, limit);
+    if (!result) return res.status(400).json(fail('分页游标无效', 400));
+    const tagMap = getTaskTagsMap(result.items.map((r) => r.id));
+    res.json(ok({
+      ...result,
+      items: result.items.map((r) => ({
+        ...mapTask(r, tagMap), projectName: r.project_name as string,
+        projectVisibility: r.project_visibility as ProjectVisibility,
+      })),
+    }));
+    return;
+  }
   sql += ' ORDER BY t.due_date IS NULL, t.due_date, t.code';
   const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, params, 200);
   const tagMap = getTaskTagsMap(rows.map((r) => r.id as string));
@@ -632,15 +684,74 @@ api.get('/tasks/:id', (req, res) => {
   res.json(ok(mapTask(row)));
 });
 
+/** 敏感任务可见范围查询；canManage 仅管理员、项目负责人与任务创建人 */
+api.get('/tasks/:id/visibility', (req, res) => {
+  const found = guardLiveTask(req, res, req.params.id);
+  if (!found) return;
+  const user = req.authUser!;
+  const { task, project } = found;
+  const viewerIds = (db.prepare('SELECT user_id FROM task_viewers WHERE task_id=? ORDER BY user_id')
+    .all(req.params.id) as { user_id: string }[]).map((r) => r.user_id);
+  const info: TaskVisibilityInfo = {
+    sensitivity: (task.sensitivity as TaskSensitivity) ?? 'normal',
+    viewerIds,
+    canManage: user.role === 'admin' || project.owner_id === user.id || task.created_by === user.id,
+  };
+  res.json(ok(info));
+});
+
+api.put('/tasks/:id/visibility', (req, res) => {
+  const found = guardLiveTask(req, res, req.params.id);
+  if (!found) return;
+  const user = req.authUser!;
+  const { task, project } = found;
+  const canManage = user.role === 'admin' || project.owner_id === user.id || task.created_by === user.id;
+  if (!canManage) return res.status(403).json(fail('你没有权限修改该任务的可见范围', 403));
+  const { sensitivity, viewerIds } = req.body as { sensitivity?: unknown; viewerIds?: unknown };
+  if (typeof sensitivity !== 'string' || !SENSITIVITIES.has(sensitivity)) {
+    return res.status(400).json(fail('任务敏感级别无效'));
+  }
+  if (sensitivity === 'confidential' && user.role !== 'admin' && project.owner_id !== user.id) {
+    return res.status(403).json(fail('仅管理员或项目负责人可设为机密', 403));
+  }
+  const raw = viewerIds === undefined ? [] : viewerIds;
+  if (!Array.isArray(raw)) return res.status(400).json(fail('可见成员格式无效'));
+  const ids = [...new Set(raw.map(String))];
+  for (const id of ids) if (!userExists(id)) return res.status(400).json(fail('可见成员不存在'));
+  // 仅保留项目成员或管理员，避免给项目外用户授权形成越权通道
+  const memberSet = new Set((db.prepare('SELECT user_id FROM project_members WHERE project_id=?')
+    .all(project.id) as { user_id: string }[]).map((r) => r.user_id));
+  const viewers = sensitivity === 'normal' ? [] : ids.filter((id) =>
+    memberSet.has(id) || !!(db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin'").get(id)));
+  const actor = currentActor(req);
+  const ts = now();
+  db.transaction(() => {
+    db.prepare('UPDATE tasks SET sensitivity=?, updated_at=?, version=version+1 WHERE id=? AND deleted_at IS NULL')
+      .run(sensitivity, ts, req.params.id);
+    db.prepare('DELETE FROM task_viewers WHERE task_id=?').run(req.params.id);
+    if (sensitivity !== 'normal') {
+      const ins = db.prepare('INSERT OR IGNORE INTO task_viewers (task_id,user_id,granted_by,created_at) VALUES (?,?,?,?)');
+      for (const id of viewers) ins.run(req.params.id, id, actor, ts);
+    }
+    activity(req.params.id, project.id, actor, 'TASK_VISIBILITY_CHANGED', { sensitivity, viewerIds: viewers });
+  })();
+  res.json(ok({ sensitivity, viewerIds: viewers, canManage } as TaskVisibilityInfo));
+});
+
 api.post('/tasks', (req, res) => {
   const input = req.body as {
     projectId: string; title: string; assigneeId?: string; dueDate?: string;
     taskSetId?: string; description?: string; priority?: Priority; dependsOn?: string[]; tagIds?: string[];
-    subtasks?: unknown;
+    subtasks?: unknown; sensitivity?: TaskSensitivity;
   };
   if (!input.projectId || !input.title?.trim()) return res.status(400).json(fail('项目与任务标题必填'));
   const project = guardProjectTaskWrite(req, res, input.projectId);
   if (!project) return;
+  const sensitivity = (input.sensitivity ?? 'normal') as TaskSensitivity;
+  if (!SENSITIVITIES.has(sensitivity)) return res.status(400).json(fail('任务敏感级别无效'));
+  if (sensitivity === 'confidential' && req.authUser!.role !== 'admin' && project.owner_id !== req.authUser!.id) {
+    return res.status(403).json(fail('仅管理员或项目负责人可创建机密任务', 403));
+  }
   const taskSet = parseTaskSetId(input.taskSetId, input.projectId);
   if (!taskSet.ok) return res.status(400).json(fail('任务分组不存在或不属于该项目'));
   const config = getConfig();
@@ -662,12 +773,12 @@ api.post('/tasks', (req, res) => {
     const ts = now();
     const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=? AND deleted_at IS NULL').get(input.projectId) as { m: number | null }).m ?? 0;
     db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,description,status,assignee_id,due_date,
-      sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at,sensitivity)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       id, code, input.projectId, taskSet.value, input.title.trim(), input.description ?? null,
       'TODO', assigneeId, input.dueDate ?? null, maxOrder + 1,
       input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
-      '[]', JSON.stringify(subtasks), JSON.stringify(dependsOn), currentActor(req), ts, ts,
+      '[]', JSON.stringify(subtasks), JSON.stringify(dependsOn), currentActor(req), ts, ts, sensitivity,
     );
     if (Array.isArray(input.tagIds)) {
       try { setTaskTags(id, input.tagIds.map(String), currentActor(req)); }
@@ -732,7 +843,7 @@ api.patch('/tasks/:id', (req, res) => {
   if (depErr) return res.status(400).json(fail(depErr));
   if ('dependsOn' in patch) patch.dependsOn = effectiveDeps;
   if (patch.status === 'DONE') {
-    const blockers = unfinishedDeps(effectiveDeps);
+    const blockers = unfinishedDeps(effectiveDeps, req.authUser!);
     if (blockers) return res.status(400).json(fail(`有 ${blockers} 条前置任务未完成`));
   }
 
@@ -896,9 +1007,10 @@ api.get('/tasks/:id/activities', (req, res) => {
 
 // ---------- 收件箱 ----------
 api.get('/inbox', (req, res) => {
-  // 项目转私密或成员被移出后，历史通知不得继续泄露任务标题与编号
+  // 项目转私密、成员被移出或任务设为敏感后，历史通知不得继续泄露任务标题与编号
   const vis = visibleTaskProjectWhere(req.authUser!, 't');
-  const visCond = vis.sql.replace(/^\s*AND\s+/, '');
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const visCond = `${vis.sql}${vt.sql}`.replace(/^\s*AND\s+/, '');
   // 管理员的可见性条件为空，不能拼出空的 OR () 子句
   const extra = visCond
     ? ` AND (i.task_id IS NULL OR i.task_id='' OR (t.deleted_at IS NULL AND (${visCond})))`
@@ -907,7 +1019,7 @@ api.get('/inbox', (req, res) => {
   const sql = `SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id
     WHERE i.user_id=?${extra}
     ORDER BY i.created_at DESC`;
-  const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, [me, ...vis.params], 100);
+  const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, [me, ...vis.params, ...vt.params], 100);
   // 会话提醒：校验成员身份、返回会话指针，并从 messages 富化展示内容
   const list = rows
     .filter((r) => !r.conversation_id || isConversationMember(r.conversation_id as string, me))
@@ -951,11 +1063,13 @@ api.get('/activities', (req, res) => {
   const projectId = req.query.projectId as string | undefined;
   if (projectId && !guardProjectView(req, res, projectId)) return;
   const vis = visibleProjectWhere(req.authUser!, 'p');
-  // 软删除任务的动态不再出现在项目/全局动态流中
-  const live = ` AND (a.task_id IS NULL OR a.task_id='' OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.deleted_at IS NOT NULL))`;
+  // 软删除或不可见任务的动态不再出现在项目/全局动态流中
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const vtCond = vt.sql.replace(/^\s*AND\s+/, '');
+  const live = ` AND (a.task_id IS NULL OR a.task_id='' OR EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.deleted_at IS NULL${vtCond ? ` AND (${vtCond})` : ''}))`;
   const sql = `SELECT a.* FROM activities a JOIN projects p ON p.id=a.project_id
     WHERE ${projectId ? 'a.project_id=?' : '1=1'}${vis.sql}${live} ORDER BY a.created_at DESC`;
-  const params = projectId ? [projectId, ...vis.params] : [...vis.params];
+  const params = projectId ? [projectId, ...vis.params, ...vt.params] : [...vis.params, ...vt.params];
   const { rows, total, paging } = selectRows<Record<string, unknown>>(req, sql, params, 200);
   const list = rows.map((r) => ({
     id: r.id, taskId: r.task_id, projectId: r.project_id, actorId: r.actor_id,

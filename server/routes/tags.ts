@@ -3,7 +3,8 @@ import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
 import { getTaskTags, setTaskTags, recommendTags } from '../tags.js';
 import { safeJson } from '../pagination.js';
-import { guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite, projectRow, VISIBILITIES } from '../visibility.js';
+import { guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite, projectRow, visibleTaskProjectWhere, visibleTaskWhere, VISIBILITIES } from '../visibility.js';
+import type { AuthUser } from '../auth.js';
 import type { ApiResponse, ProjectVisibility } from '@shared/types';
 
 export const tagRoutes = Router();
@@ -83,9 +84,18 @@ function mapTag(r: Record<string, unknown>) {
   };
 }
 
-const TAG_SELECT = `SELECT tg.*, g.name AS group_name, g.code AS group_code,
-  (SELECT COUNT(*) FROM task_tags tt WHERE tt.tag_id=tg.id) AS task_count
-  FROM tags tg JOIN tag_groups g ON g.id=tg.group_id`;
+/** 标签统计的任务数只计入当前用户可见的任务，避免通过标签计数探测敏感任务 */
+function tagSelect(user: AuthUser): { sql: string; params: string[] } {
+  const vp = visibleTaskProjectWhere(user, 't');
+  const vt = visibleTaskWhere(user, 't');
+  return {
+    sql: `SELECT tg.*, g.name AS group_name, g.code AS group_code,
+      (SELECT COUNT(*) FROM task_tags tt JOIN tasks t ON t.id=tt.task_id
+        WHERE tt.tag_id=tg.id${vp.sql}${vt.sql}) AS task_count
+      FROM tags tg JOIN tag_groups g ON g.id=tg.group_id`,
+    params: [...vp.params, ...vt.params],
+  };
+}
 
 // 根据标题/描述自动推荐标签，供新建任务弹窗点击选用
 tagRoutes.get('/tags/recommend', (req, res) => {
@@ -98,7 +108,8 @@ tagRoutes.get('/tags/recommend', (req, res) => {
 tagRoutes.get('/tags', (req, res) => {
   const groupId = req.query.groupId as string | undefined;
   const q = (req.query.q as string | undefined)?.trim();
-  let sql = TAG_SELECT; const params: unknown[] = [];
+  const sel = tagSelect(req.authUser!);
+  let sql = sel.sql; const params: unknown[] = [...sel.params];
   const where: string[] = [];
   if (groupId) { where.push('tg.group_id=?'); params.push(groupId); }
   if (q) { where.push('(tg.name LIKE ? OR g.name LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
@@ -122,7 +133,8 @@ tagRoutes.post('/tags', requireAdmin, (req, res) => {
   const id = `tag-${uid().slice(0, 8)}`; const ts = now();
   db.prepare(`INSERT INTO tags (id,group_id,name,code,color,sort_order,is_system,owner_id,created_at,updated_at)
     VALUES (?,?,?,?,?,?,0,?,?,?)`).run(id, groupId, name.trim(), code || null, color || group.color || null, Number(sortOrder) || 0, currentActor(req), ts, ts);
-  res.json(ok(mapTag(db.prepare(`${TAG_SELECT} WHERE tg.id=?`).get(id) as Record<string, unknown>)));
+  const sel = tagSelect(req.authUser!);
+  res.json(ok(mapTag(db.prepare(`${sel.sql} WHERE tg.id=?`).get(...sel.params, id) as Record<string, unknown>)));
 });
 
 tagRoutes.put('/tags/:id', requireAdmin, (req, res) => {
@@ -142,7 +154,8 @@ tagRoutes.put('/tags/:id', requireAdmin, (req, res) => {
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
   sets.push('updated_at=?'); values.push(now(), req.params.id);
   db.prepare(`UPDATE tags SET ${sets.join(',')} WHERE id=?`).run(...values);
-  res.json(ok(mapTag(db.prepare(`${TAG_SELECT} WHERE tg.id=?`).get(req.params.id) as Record<string, unknown>)));
+  const sel = tagSelect(req.authUser!);
+  res.json(ok(mapTag(db.prepare(`${sel.sql} WHERE tg.id=?`).get(...sel.params, req.params.id) as Record<string, unknown>)));
 });
 
 tagRoutes.delete('/tags/:id', requireAdmin, (req, res) => {

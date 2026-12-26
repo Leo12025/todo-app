@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { visibleProjectIds, visibleTaskProjectWhere, projectRow, canWriteProjectTasks, type ProjectRow } from './visibility.js';
+import { canViewTask, visibleProjectIds, visibleTaskProjectWhere, visibleTaskWhere, projectRow, canWriteProjectTasks, type ProjectRow } from './visibility.js';
 import type { AuthUser } from './auth.js';
 import type { Note, NoteRevision } from '@shared/types';
 
@@ -62,9 +62,12 @@ function noteContext(rows: NoteRow[], user: AuthUser): NoteContext {
       ctx.editable.set(p.id, canWriteProjectTasks(user, p));
     }
   });
+  const vt = visibleTaskWhere(user, 't');
   chunked(noteIds, (chunk) => {
     const ph = chunk.map(() => '?').join(',');
-    const found = db.prepare(`SELECT note_id, task_id FROM note_links WHERE note_id IN (${ph})`).all(...chunk) as { note_id: string; task_id: string }[];
+    const found = db.prepare(`SELECT nl.note_id, nl.task_id FROM note_links nl
+      JOIN tasks t ON t.id=nl.task_id WHERE nl.note_id IN (${ph})${vt.sql}`)
+      .all(...chunk, ...vt.params) as { note_id: string; task_id: string }[];
     for (const r of found) {
       const list = ctx.links.get(r.note_id) ?? [];
       list.push(r.task_id);
@@ -199,10 +202,11 @@ export function deleteNote(user: AuthUser, id: string): boolean {
 /** 关联任务前逐个校验任务可见性，防止借关联探测私密任务 */
 export function setNoteLinks(user: AuthUser, noteId: string, taskIds: string[]) {
   const vis = visibleTaskProjectWhere(user, 't');
+  const vt = visibleTaskWhere(user, 't');
   const unique = [...new Set(taskIds.filter((x): x is string => typeof x === 'string' && !!x.trim()))].slice(0, 50);
   const rows = unique.length
-    ? db.prepare(`SELECT t.id FROM tasks t WHERE t.id IN (${unique.map(() => '?').join(',')}) AND t.archived=0 AND t.deleted_at IS NULL ${vis.sql}`)
-      .all(...unique, ...vis.params) as { id: string }[]
+    ? db.prepare(`SELECT t.id FROM tasks t WHERE t.id IN (${unique.map(() => '?').join(',')}) AND t.archived=0 AND t.deleted_at IS NULL ${vis.sql}${vt.sql}`)
+      .all(...unique, ...vis.params, ...vt.params) as { id: string }[]
     : [];
   const allowed = new Set(rows.map((r) => r.id));
   db.transaction(() => {
@@ -213,6 +217,9 @@ export function setNoteLinks(user: AuthUser, noteId: string, taskIds: string[]) 
 }
 
 export function notesByTask(user: AuthUser, taskId: string): Note[] {
+  const task = db.prepare('SELECT * FROM tasks WHERE id=? AND archived=0 AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
+  const project = task ? projectRow(task.project_id as string) : undefined;
+  if (!task || !project || !canViewTask(user, task, project)) return [];
   const vis = visibleNoteWhere(user, 'n');
   const rows = db.prepare(`SELECT n.* FROM notes n JOIN note_links l ON l.note_id=n.id
     WHERE l.task_id=? AND n.archived_at IS NULL AND ${vis.sql}
