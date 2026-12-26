@@ -25,7 +25,8 @@ export default defineConfig({
     strictPort: true,
     hmr: { port: HMR_PORT },
     proxy: {
-      '/api': { target: API_PROXY_TARGET, changeOrigin: true },
+      // SSE 长连接：关闭代理超时，避免 60s 后被断开
+      '/api': { target: API_PROXY_TARGET, changeOrigin: true, timeout: 0, proxyTimeout: 0 },
       '/uploads': { target: API_PROXY_TARGET, changeOrigin: true },
     },
   },

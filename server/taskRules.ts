@@ -4,7 +4,7 @@ import { canViewProject, projectRow } from './visibility.js';
 
 // 任务依赖公共规则：单条更新与批量操作共用，避免校验被绕过
 export function depsOf(id: string): string[] {
-  const row = db.prepare('SELECT depends_on FROM tasks WHERE id=?').get(id) as { depends_on: string } | undefined;
+  const row = db.prepare('SELECT depends_on FROM tasks WHERE id=? AND deleted_at IS NULL').get(id) as { depends_on: string } | undefined;
   if (!row) return [];
   try { return JSON.parse(row.depends_on ?? '[]') as string[]; } catch { return []; }
 }
@@ -30,7 +30,7 @@ export function wouldCycle(taskId: string, dependsOn: string[]): boolean {
 export function unfinishedDeps(dependsOn: string[]): number {
   if (!dependsOn.length) return 0;
   const placeholders = dependsOn.map(() => '?').join(',');
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE id IN (${placeholders}) AND status<>'DONE' AND archived=0`)
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE id IN (${placeholders}) AND status<>'DONE' AND archived=0 AND deleted_at IS NULL`)
     .get(...dependsOn) as { n: number };
   return row.n;
 }
@@ -49,7 +49,7 @@ export function validateDependencies(
   if (!project) return '项目不存在';
   const placeholders = dependsOn.map(() => '?').join(',');
   const rows = dependsOn.length
-    ? db.prepare(`SELECT id, project_id FROM tasks WHERE id IN (${placeholders})`).all(...dependsOn) as { id: string; project_id: string }[]
+    ? db.prepare(`SELECT id, project_id FROM tasks WHERE id IN (${placeholders}) AND deleted_at IS NULL`).all(...dependsOn) as { id: string; project_id: string }[]
     : [];
   if (rows.length !== dependsOn.length) return '前置任务不存在';
   if (rows.some((r) => r.project_id !== projectId)) return '前置任务必须属于同一项目';

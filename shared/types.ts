@@ -355,8 +355,110 @@ export interface AppConfig {
     reportMonthlyEnabled?: boolean;
   };
   home?: HomeLayout;
+  /** 系统与扩展能力开关（由管理员在设置页配置，缺省值见 server/config.ts） */
+  features?: SystemFeatures;
   updatedAt: string;
   updatedBy: string;
+}
+
+/** 系统级能力配置 */
+export interface SystemFeatures {
+  /** SSE 实时推送 */
+  realtime: boolean;
+  /** 回收站保留天数（0 表示不自动清理） */
+  trashRetentionDays: number;
+  /** 列表接口默认分页大小 */
+  pageSize: number;
+  /** 周期任务自动生成 */
+  recurrence: boolean;
+  /** 允许成员导出/导入任务数据 */
+  dataTransfer: boolean;
+  /** 全局写接口限流（次/分钟/用户） */
+  writeRateLimit: number;
+}
+
+/** 统一分页响应 */
+export interface Paged<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+/** 周期任务规则 */
+export type RecurrenceRule = 'daily' | 'weekly' | 'monthly' | 'weekdays' | 'custom';
+export interface TaskRecurrence {
+  id: string;
+  projectId: string;
+  taskId: string | null;
+  title: string;
+  description: string | null;
+  assigneeId: string | null;
+  priority: string | null;
+  tags: string[];
+  subtasks: unknown[];
+  taskSetId: string | null;
+  rule: RecurrenceRule;
+  interval: number;
+  weekdays: number[];
+  monthDay: number | null;
+  startDate: string;
+  endDate: string | null;
+  nextRun: string;
+  lastRun: string | null;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** 个人通知偏好 */
+export interface NotificationPreferences {
+  channels: { inbox: boolean; wecom: boolean };
+  mutedTypes: string[];
+  quietHours: { start: string; end: string } | null;
+}
+
+/** 回收站条目 */
+export interface TrashItem {
+  id: string;
+  code: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  status: string;
+  deletedAt: string;
+  deletedBy: string;
+  deletedByName: string;
+}
+
+/** 备份文件信息 */
+export interface BackupInfo {
+  name: string;
+  size: number;
+  createdAt: string;
+  includesAttachments: boolean;
+}
+
+/** SSE 实时事件 */
+export interface LiveEvent {
+  id: string;
+  type: 'task' | 'inbox' | 'message' | 'config' | 'project' | 'ping';
+  action: string;
+  userIds?: string[];
+  payload?: unknown;
+  createdAt: string;
+}
+
+/** 访问日志条目 */
+export interface AccessLogEntry {
+  requestId: string;
+  userId: string | null;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+  createdAt: string;
 }
 
 export interface ApiResponse<T> {

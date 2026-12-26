@@ -116,11 +116,12 @@ export function projectPermission(user: AuthUser, p: ProjectRow): ProjectPermiss
   };
 }
 
-/** 生成项目可见性 SQL 条件（用于 JOIN projects p 的查询） */
+/** 生成项目可见性 SQL 条件（用于 JOIN projects p 的查询）
+ *  owner/member 关系走 017 物化的 project_members（索引驱动），合集负责人仍用 EXISTS 子查询。 */
 export function visibleProjectWhere(user: AuthUser, alias = 'p'): { sql: string; params: string[] } {
   if (user.role === 'admin') return { sql: '', params: [] };
   return {
-    sql: ` AND (${alias}.visibility='public' OR ${alias}.owner_id=? OR EXISTS (SELECT 1 FROM json_each(${alias}.member_ids) je WHERE je.value=?) OR ${collectionOwnerSql(alias)})`,
+    sql: ` AND (${alias}.visibility='public' OR ${alias}.owner_id=? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=${alias}.id AND pm.user_id=?) OR ${collectionOwnerSql(alias)})`,
     params: [user.id, user.id, user.id],
   };
 }
@@ -130,14 +131,35 @@ export function visibleTaskProjectWhere(user: AuthUser, taskAlias = 't'): { sql:
   if (user.role === 'admin') return { sql: '', params: [] };
   return {
     sql: ` AND EXISTS (SELECT 1 FROM projects vp WHERE vp.id=${taskAlias}.project_id
-      AND (vp.visibility='public' OR vp.owner_id=? OR EXISTS (SELECT 1 FROM json_each(vp.member_ids) je WHERE je.value=?) OR ${collectionOwnerSql('vp')}))`,
+      AND (vp.visibility='public' OR vp.owner_id=? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=vp.id AND pm.user_id=?) OR ${collectionOwnerSql('vp')}))`,
     params: [user.id, user.id, user.id],
   };
 }
 
+/** 单条 SQL 取得可见项目 ID，取代「全表读取 + 每项目一次权限查询」的 N+1 */
 export function visibleProjectIds(user: AuthUser): string[] {
-  const rows = db.prepare('SELECT * FROM projects').all() as ProjectRow[];
-  return rows.filter((p) => canViewProject(user, p)).map((p) => p.id);
+  if (user.role === 'admin') {
+    return (db.prepare('SELECT id FROM projects').all() as { id: string }[]).map((r) => r.id);
+  }
+  const rows = db.prepare(`SELECT p.id FROM projects p
+    WHERE p.visibility='public' OR p.owner_id=?
+      OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id=p.id AND pm.user_id=?)
+      OR EXISTS (SELECT 1 FROM collection_projects cp JOIN project_collections c ON c.id=cp.collection_id
+        WHERE cp.project_id=p.id AND c.owner_id=?)`).all(user.id, user.id, user.id) as { id: string }[];
+  return rows.map((r) => r.id);
+}
+
+/** 启动时对账一次物化关系，兼容触发器建立前的历史数据或外部直接改库 */
+export function rebuildProjectMembers(): void {
+  db.transaction(() => {
+    db.prepare('DELETE FROM project_members').run();
+    db.prepare(`INSERT OR IGNORE INTO project_members (user_id,project_id,source)
+      SELECT owner_id, id, 'owner' FROM projects WHERE owner_id IS NOT NULL AND owner_id <> ''`).run();
+    db.prepare(`INSERT OR IGNORE INTO project_members (user_id,project_id,source)
+      SELECT je.value, p.id, 'member' FROM projects p,
+        json_each(CASE WHEN json_valid(p.member_ids) THEN p.member_ids ELSE '[]' END) je
+      WHERE typeof(je.value)='text' AND je.value <> ''`).run();
+  })();
 }
 
 /** 统一的项目可见性守卫：无权限时返回 null 并已发送 403（不泄露项目是否存在） */
@@ -188,7 +210,7 @@ export function guardProjectTaskWrite(req: Request, res: Response, projectId: st
 export function guardTaskView(req: Request, res: Response, taskId: string): { task: Record<string, unknown>; project: ProjectRow } | null {
   const user = req.authUser;
   if (!user) { res.status(401).json({ code: 401, data: null, message: '请先登录' }); return null; }
-  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) as Record<string, unknown> | undefined;
+  const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
   if (!task) { res.status(404).json({ code: 404, data: null, message: '任务不存在' }); return null; }
   const project = projectRow(task.project_id as string);
   if (!project || !canViewProject(user, project)) {
@@ -290,8 +312,9 @@ function parseIds(raw: unknown): string[] {
 
 /** 从 projects.member_ids 派生某成员所属项目（权限真相源；结项项目只读，不参与成员编辑） */
 export function projectIdsOfUser(userId: string): string[] {
-  const rows = db.prepare("SELECT id, member_ids FROM projects WHERE status<>'CLOSED'").all() as { id: string; member_ids: string }[];
-  return rows.filter((r) => parseIds(r.member_ids).includes(userId)).map((r) => r.id);
+  const rows = db.prepare(`SELECT pm.project_id AS id FROM project_members pm
+    JOIN projects p ON p.id=pm.project_id WHERE pm.user_id=? AND p.status<>'CLOSED'`).all(userId) as { id: string }[];
+  return rows.map((r) => r.id);
 }
 
 /** 刷新 users.project_ids 冗余字段，使其与 projects.member_ids 一致 */

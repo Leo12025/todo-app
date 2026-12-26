@@ -1,5 +1,5 @@
 import { db, DEFAULT_AI_CONFIG } from './db.js';
-import { WECOM_MESSAGE_TYPES, type AppConfig, type HomeLayout, type HomeMetric, type HomeModule } from '@shared/types';
+import { WECOM_MESSAGE_TYPES, type AppConfig, type HomeLayout, type HomeMetric, type HomeModule, type SystemFeatures } from '@shared/types';
 
 let cache: AppConfig | null = null;
 
@@ -20,6 +20,7 @@ export function getConfig(): AppConfig {
       },
       ai: { ...DEFAULT_AI_CONFIG, ...(parsed.ai ?? {}) },
       home: normalizeHomeLayout(parsed.home),
+      features: normalizeFeatures(parsed.features),
       notification: {
         ...parsed.notification,
         wecomWorkbenchEnabled: parsed.notification?.wecomWorkbenchEnabled ?? false,
@@ -46,7 +47,30 @@ export function saveConfig(next: AppConfig) {
   cache = structuredClone(next);
 }
 
-const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai', 'home']);
+const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai', 'home', 'features']);
+
+/** 系统能力默认值：读取历史配置时容错补齐，避免升级后开关丢失 */
+export const DEFAULT_SYSTEM_FEATURES: SystemFeatures = {
+  realtime: true,
+  trashRetentionDays: 30,
+  pageSize: 100,
+  recurrence: true,
+  dataTransfer: true,
+  writeRateLimit: 120,
+};
+export function normalizeFeatures(raw: unknown): SystemFeatures {
+  const out = { ...DEFAULT_SYSTEM_FEATURES };
+  if (!isPlainObject(raw)) return out;
+  const int = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : fallback;
+  if (typeof raw.realtime === 'boolean') out.realtime = raw.realtime;
+  if (typeof raw.recurrence === 'boolean') out.recurrence = raw.recurrence;
+  if (typeof raw.dataTransfer === 'boolean') out.dataTransfer = raw.dataTransfer;
+  out.trashRetentionDays = int(raw.trashRetentionDays, 0, 3650, out.trashRetentionDays);
+  out.pageSize = int(raw.pageSize, 20, 500, out.pageSize);
+  out.writeRateLimit = int(raw.writeRateLimit, 10, 2000, out.writeRateLimit);
+  return out;
+}
 
 export const WORKBENCH_METRICS = ['mine', 'overdue', 'dueSoon', 'doneToday', 'unread'] as const;
 export const DEFAULT_WORKBENCH_ITEMS = [
@@ -240,6 +264,18 @@ export function validateConfig(c: AppConfig): string | null {
   if (c.home) {
     const homeErr = validateHomeLayout(c.home);
     if (homeErr) return `工作台布局：${homeErr}`;
+  }
+  if (c.features) {
+    const f = c.features;
+    for (const key of ['realtime', 'recurrence', 'dataTransfer'] as const) {
+      if (f[key] !== undefined && typeof f[key] !== 'boolean') return `系统能力 ${key} 应为布尔值`;
+    }
+    for (const [key, min, max] of [['trashRetentionDays', 0, 3650], ['pageSize', 20, 500], ['writeRateLimit', 10, 2000]] as const) {
+      const v = f[key];
+      if (v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max)) {
+        return `系统能力 ${key} 应为 ${min}–${max} 的整数`;
+      }
+    }
   }
   const ai = c.ai;
   if (ai) {

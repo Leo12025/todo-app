@@ -43,6 +43,57 @@ function acquireInstanceLock() {
   throw new Error('[db] 无法获取单实例锁，请检查 data/.instance.lock');
 }
 acquireInstanceLock();
+
+/**
+ * 启动时应用「备份恢复」暂存文件（system.ts 的 restore 接口只落盘、不碰运行中的连接）。
+ * 必须在获取单实例锁之后、打开主库之前执行；先校验完整性，再保留当前库副本，
+ * 任何失败都保持当前数据不变，避免恢复动作把系统弄成不可用状态。
+ */
+function applyRestoreStaging() {
+  const staging = path.join(DATA_DIR, 'restore-pending');
+  const manifestPath = path.join(staging, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) return;
+  let manifest: { from?: string; targetDb?: string; attachmentsDir?: string };
+  try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); }
+  catch (e) { console.error('[db] 恢复清单无法解析，保持当前数据不变', e); return; }
+  const targetDb = path.join(DATA_DIR, 'todo.db');
+  if (manifest.targetDb !== targetDb) {
+    console.error('[db] 恢复清单目标库不匹配，已跳过');
+    return;
+  }
+  const stagedDb = path.join(staging, 'todo.db');
+  try {
+    const check = new Database(stagedDb, { readonly: true, fileMustExist: true });
+    const result = check.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    check.close();
+    if (result?.integrity_check !== 'ok') throw new Error('待恢复备份完整性校验失败');
+  } catch (e) {
+    console.error('[db] 待恢复备份校验失败，保持当前数据不变：', e);
+    return;
+  }
+  const fallback = path.join(DATA_DIR, `restore-rollback-${Date.now()}.db`);
+  try {
+    if (fs.existsSync(targetDb)) fs.copyFileSync(targetDb, fallback);
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(targetDb + suffix, { force: true });
+    fs.copyFileSync(stagedDb, targetDb);
+    const attachDir = manifest.attachmentsDir ? path.resolve(manifest.attachmentsDir) : '';
+    if (attachDir && attachDir.startsWith(DATA_DIR + path.sep) && fs.existsSync(attachDir)) {
+      for (const entry of fs.readdirSync(attachDir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        fs.copyFileSync(path.join(attachDir, entry.name), path.join(UPLOAD_DIR, path.basename(entry.name)));
+      }
+    }
+    fs.rmSync(staging, { recursive: true, force: true });
+    console.log(`[db] 已应用备份恢复：${manifest.from ?? 'unknown'}（原库副本 ${path.basename(fallback)}）`);
+  } catch (e) {
+    console.error('[db] 恢复失败，正在回滚到恢复前的数据库：', e);
+    try { if (fs.existsSync(fallback)) fs.copyFileSync(fallback, targetDb); } catch (e2) {
+      console.error('[db] 回滚失败，请手工使用 data/ 下的 restore-rollback 副本处理：', e2);
+    }
+  }
+}
+applyRestoreStaging();
+
 export function releaseInstanceLock() {
   try { if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === LOCK_TOKEN) fs.unlinkSync(LOCK_FILE); } catch { /* ignore */ }
 }
@@ -153,8 +204,22 @@ export const DEFAULT_CONFIG: AppConfig = {
   updatedBy: 'system',
 };
 
-// 初始密码：仅在「系统默认值」层面存在，可用 DEFAULT_PASSWORD 覆盖
-export const DEFAULT_PASSWORD = process.env.DEFAULT_PASSWORD || '123456';
+// 初始密码：开发环境沿用固定默认值便于本地调试；生产未显式指定时生成随机密码，
+// 落在 data/（不入库、不入版本库）并打印位置，避免默认弱口令被直接部署上线。
+const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, '.initial-password');
+function resolveDefaultPassword(): string {
+  if (process.env.DEFAULT_PASSWORD) return process.env.DEFAULT_PASSWORD;
+  if (process.env.NODE_ENV !== 'production') return '123456';
+  try {
+    const stored = fs.readFileSync(INITIAL_PASSWORD_FILE, 'utf8').trim();
+    if (stored) return stored;
+  } catch { /* 首次建库 */ }
+  const generated = crypto.randomBytes(12).toString('base64url');
+  fs.writeFileSync(INITIAL_PASSWORD_FILE, generated, { mode: 0o600 });
+  console.log(`[db] 已生成随机初始管理员密码，保存在 ${INITIAL_PASSWORD_FILE}，请登录后立即修改`);
+  return generated;
+}
+export const DEFAULT_PASSWORD = resolveDefaultPassword();
 
 // 系统默认值：保证有配置、有可登录的管理员，但不产生任何业务数据
 const BUILTIN_USERS = [
@@ -194,6 +259,11 @@ function seedDemo() {
 
   db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?,?)')
     .run('p-xinghe', '星河科技', 'XH', 25, 'u-admin', JSON.stringify(['u-admin', 'u-zhao', 'u-qian', 'u-sun']), now);
+  // 演示数据也补齐物化关系表，保证可见性判定与正式数据同源
+  for (const uid of ['u-admin', 'u-zhao', 'u-qian', 'u-sun']) {
+    db.prepare('INSERT OR IGNORE INTO project_members (user_id,project_id,source) VALUES (?,?,?)')
+      .run(uid, 'p-xinghe', uid === 'u-admin' ? 'owner' : 'member');
+  }
   db.prepare('INSERT INTO task_sets (id,project_id,name,created_at) VALUES (?,?,?,?)')
     .run('ts-home', 'p-xinghe', '首页与导航', now);
 
