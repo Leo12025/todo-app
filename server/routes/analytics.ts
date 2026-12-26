@@ -3,6 +3,7 @@ import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets } from '../config.js';
 import { visibleProjectIds } from '../visibility.js';
+import { clampLimit, listResult, safeJson, selectRows } from '../pagination.js';
 import { businessToday } from '../env.js';
 import type { AppConfig, ApiResponse } from '@shared/types';
 
@@ -35,24 +36,27 @@ analytics.get('/stats', (req, res) => {
       SUM(CASE WHEN status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
       SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) AS overdue
-    FROM tasks WHERE archived=0 AND project_id IN (${inSql})${assigneeSql}`)
+    FROM tasks WHERE archived=0 AND deleted_at IS NULL AND project_id IN (${inSql})${assigneeSql}`)
     .get(today, ...scope, ...mineParams) as Record<string, number>;
 
+  // 非管理员不得借统计接口拿到全系统成员名册：只下发当前用户自己的分项
+  const restrictAssignee = mineOnly || req.authUser!.role !== 'admin';
+  const assigneeParams = restrictAssignee ? [me] : [];
   const byAssignee = db.prepare(`SELECT u.id, u.name,
       COUNT(t.id) AS total,
       SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
       SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
-    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.project_id IN (${inSql})
-    ${mineOnly ? 'WHERE u.id=?' : ''}
-    GROUP BY u.id ORDER BY total DESC`).all(today, ...scope, ...mineParams) as Record<string, unknown>[];
+    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})
+    ${restrictAssignee ? 'WHERE u.id=?' : ''}
+    GROUP BY u.id ORDER BY total DESC`).all(today, ...scope, ...assigneeParams) as Record<string, unknown>[];
 
   // 近 7 天创建 / 完成趋势（按业务时区补零，前端直接画）
   const dayList: string[] = [];
   for (let i = 6; i >= 0; i--) {
     dayList.push(businessToday(new Date(Date.now() - i * 86400000)));
   }
-  const trendWhere = `WHERE archived=0 AND project_id IN (${inSql})${assigneeSql} AND `;
+  const trendWhere = `WHERE archived=0 AND deleted_at IS NULL AND project_id IN (${inSql})${assigneeSql} AND `;
   const trendParams = [...scope, ...mineParams];
   const createdRows = db.prepare(`SELECT substr(created_at,1,10) AS day, COUNT(*) AS n
     FROM tasks ${trendWhere}created_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
@@ -78,22 +82,45 @@ analytics.get('/stats', (req, res) => {
   }));
 });
 
+/** 埋点 payload 结构/体积/深度校验：stringify ≤4KB、嵌套深度 ≤3、键数 ≤30 */
+function validTelemetryPayload(v: unknown): boolean {
+  if (v === undefined || v === null) return true;
+  if (typeof v !== 'object' || Array.isArray(v)) return false;
+  let text: string;
+  try { text = JSON.stringify(v); } catch { return false; }
+  if (!text || text.length > 4096) return false;
+  let keys = 0;
+  const walk = (x: unknown, depth: number): boolean => {
+    if (x === null || typeof x !== 'object') return true;
+    if (depth > 3) return false;
+    const entries = Array.isArray(x)
+      ? x.map((item, i) => [String(i), item] as const)
+      : Object.entries(x as Record<string, unknown>);
+    keys += entries.length;
+    if (keys > 30) return false;
+    return entries.every(([, item]) => walk(item, depth + 1));
+  };
+  return walk(v, 1);
+}
+
 // ---------- 埋点 ----------
 analytics.post('/telemetry', (req, res) => {
   const { event, payload } = req.body as { event: string; payload?: Record<string, unknown> };
   if (!event?.trim()) return res.status(400).json(fail('事件名必填'));
+  if (!validTelemetryPayload(payload)) return res.status(400).json(fail('埋点数据过大或结构无效', 400));
   db.prepare('INSERT INTO telemetry (id,event,user_id,payload,created_at) VALUES (?,?,?,?,?)')
     .run(uid(), event.trim().slice(0, 60), currentActor(req), JSON.stringify(payload ?? {}), now());
   res.json(ok({ ok: true }));
 });
 
 analytics.get('/telemetry', requireAdmin, (req, res) => {
-  const limit = Math.min(Number(req.query.limit ?? 50), 200);
-  const rows = db.prepare('SELECT * FROM telemetry ORDER BY created_at DESC LIMIT ?').all(limit) as Record<string, unknown>[];
-  res.json(ok(rows.map((r) => ({
+  const { rows, total, paging } = selectRows<Record<string, unknown>>(
+    req, 'SELECT * FROM telemetry ORDER BY created_at DESC', [], clampLimit(req.query.limit, 200, 50));
+  const list = rows.map((r) => ({
     id: r.id, event: r.event, userId: r.user_id,
-    payload: JSON.parse(r.payload as string), createdAt: r.created_at,
-  }))));
+    payload: safeJson<Record<string, unknown>>(r.payload, {}), createdAt: r.created_at,
+  }));
+  res.json(ok(listResult(list, total, paging)));
 });
 
 analytics.get('/telemetry/summary', requireAdmin, (_req, res) => {

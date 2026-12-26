@@ -1,5 +1,6 @@
 import { db } from './db.js';
 import { getConfig } from './config.js';
+import { safeJson } from './pagination.js';
 import type { Tag } from '@shared/types';
 
 const now = () => new Date().toISOString();
@@ -96,8 +97,8 @@ export function migrateLegacyTags(): number {
       (id,group_id,name,code,color,sort_order,is_system,owner_id,created_at,updated_at) VALUES (?,?,?,?,?,?,0,NULL,?,?)`);
     const link = db.prepare('INSERT OR IGNORE INTO task_tags (task_id,tag_id,created_by,created_at) VALUES (?,?,?,?)');
     for (const r of rows) {
-      let names: string[] = [];
-      try { names = JSON.parse(r.tags || '[]') as string[]; } catch { continue; }
+      const names = safeJson<string[]>(r.tags, []);
+      if (!Array.isArray(names)) continue;
       for (const raw of names) {
         const name = String(raw).trim();
         if (!name) continue;
@@ -227,11 +228,13 @@ export function recommendTags(title: string, description = '', limit = 6): Tag[]
   const text = `${title} ${description}`.toLowerCase();
   const config = getConfig();
   const rules = config.task.tags.enabled ? config.task.tags.rules.filter((r) => r.enabled) : [];
+  // SQL 层限流并按组/排序取候选，避免每次推荐全表读标签再在 JS 里打分
   const rows = db.prepare(`SELECT tg.id, tg.group_id, g.name AS group_name, g.code AS group_code,
       tg.name, tg.code, tg.color, tg.sort_order, tg.is_system, tg.owner_id, tg.created_at, tg.updated_at,
       g.sort_order AS group_sort
     FROM tags tg JOIN tag_groups g ON g.id=tg.group_id
-    ORDER BY g.sort_order, tg.sort_order, tg.name`).all() as (Record<string, unknown> & { group_sort: number })[];
+    WHERE tg.name IS NOT NULL AND tg.name <> ''
+    ORDER BY g.sort_order, tg.sort_order, tg.name LIMIT 500`).all() as (Record<string, unknown> & { group_sort: number })[];
   const scored = rows.map((r) => {
     const tag = mapTag(r);
     const name = tag.name.toLowerCase();

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db.js';
+import { listResult, selectRows } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 
 // 个人空间：独立于正式项目与编号体系，只按 user_id 隔离，不进入任何项目/统计/搜索链路
@@ -34,9 +35,9 @@ function validDueDate(v: unknown): string | null | undefined {
 
 personalRoutes.get('/personal/tasks', (req, res) => {
   const userId = req.authUser!.id;
-  const rows = db.prepare(`SELECT * FROM personal_tasks WHERE user_id=?
-    ORDER BY (status='DONE'), due_date IS NULL, due_date, created_at DESC`).all(userId) as PersonalRow[];
-  res.json(ok(rows.map(dto)));
+  const { rows, total, paging } = selectRows<PersonalRow>(req, `SELECT * FROM personal_tasks WHERE user_id=?
+    ORDER BY (status='DONE'), due_date IS NULL, due_date, created_at DESC`, [userId]);
+  res.json(ok(listResult(rows.map(dto), total, paging)));
 });
 
 personalRoutes.post('/personal/tasks', (req, res) => {

@@ -4,6 +4,7 @@ import {
   listNotes, getNote, createNote, updateNote, pinNote, deleteNote,
   setNoteLinks, notesByTask, listRevisions, restoreRevision, noteToTask,
 } from '../notes.js';
+import { clampLimit } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 
 export const noteRoutes = Router();
@@ -12,10 +13,12 @@ const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: nu
 const errMsg = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 
 noteRoutes.get('/notes', (req, res) => {
-  const q = req.query as { scope?: string; projectId?: string; q?: string; pinned?: string; includeArchived?: string };
+  const q = req.query as { scope?: string; projectId?: string; q?: string; pinned?: string; includeArchived?: string; limit?: string; offset?: string };
   res.json(ok(listNotes(req.authUser!, {
     scope: q.scope, projectId: q.projectId, q: q.q,
     pinned: q.pinned === '1', includeArchived: q.includeArchived === '1',
+    limit: q.limit === undefined ? undefined : clampLimit(q.limit, 500, 200),
+    offset: q.offset === undefined ? undefined : Math.max(0, Math.trunc(Number(q.offset) || 0)),
   })));
 });
 
@@ -26,7 +29,7 @@ noteRoutes.get('/notes/by-task/:taskId', (req, res) => {
 // 当前项目可见笔记的关联计数（用于任务行「笔记 N」徽标）
 noteRoutes.get('/notes/counts', (req, res) => {
   const projectId = String((req.query as { projectId?: string }).projectId ?? '');
-  const list = listNotes(req.authUser!, { scope: 'project', projectId });
+  const list = listNotes(req.authUser!, { scope: 'project', projectId, limit: 500 });
   const counts: Record<string, number> = {};
   for (const n of list) for (const id of n.taskIds ?? []) counts[id] = (counts[id] ?? 0) + 1;
   res.json(ok({ counts, noteCount: list.length }));

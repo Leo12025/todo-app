@@ -3,6 +3,7 @@ import { db } from './db.js';
 import { getConfig } from './config.js';
 import { PUBLIC_BASE_URL, businessToday } from './env.js';
 import { canViewProject, canWriteProjectTasks, projectRow } from './visibility.js';
+import { writeInboxReminder } from './messageCenter.js';
 import { depsOf, unfinishedDeps } from './taskRules.js';
 import { sendWeComAppMessage, updateTemplateCard } from './wecomApi.js';
 import { syncWorkbenchForUser } from './wecomWorkbench.js';
@@ -99,7 +100,7 @@ export async function sendTaskConfirmCard(taskId: string, actor: AuthUser, confi
   const n = config.notification;
   if (!weComAppReady(config)) return { ok: false, message: '企微应用未配置' };
   if (n.wecomCardEnabled === false) return { ok: false, message: '企微卡片回调已关闭' };
-  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) as Record<string, unknown> | undefined;
+  const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
   if (!task) return { ok: false, message: '任务不存在' };
   const project = projectRow(task.project_id as string);
   if (!project || !canViewProject(actor, project) || !canWriteProjectTasks(actor, project)) {
@@ -152,7 +153,7 @@ export async function handleTemplateCardEvent(input: TemplateCardEventInput): Pr
   const user = db.prepare('SELECT id, name, role, wecom_user_id FROM users WHERE wecom_user_id=?').get(wecomUserId) as
     | { id: string; name: string; role: 'admin' | 'member'; wecom_user_id: string } | undefined;
   if (!user) return { ok: false, error: '企微成员未绑定内部账号', taskId };
-  const task = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId) as Record<string, unknown> | undefined;
+  const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
   if (!task || task.archived) return { ok: false, error: '任务不存在或已归档', taskId };
   const project = projectRow(task.project_id as string);
   const actor: AuthUser = { id: user.id, name: user.name, role: user.role, wecomUserId: user.wecom_user_id };
@@ -172,9 +173,8 @@ export async function handleTemplateCardEvent(input: TemplateCardEventInput): Pr
         .run(uid(), taskId, task.project_id as string, user.id, 'STATUS_CHANGED',
           JSON.stringify({ from: task.status, to: 'DONE', actorName: user.name, via: 'wecom_card' }), ts);
       if (task.assignee_id && task.assignee_id !== user.id) {
-        db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
-          .run(uid(), task.assignee_id as string, 'STATUS_CHANGED', taskId,
-            JSON.stringify({ title: task.title, to: 'DONE', via: 'wecom_card' }), ts);
+        writeInboxReminder(task.assignee_id as string, 'STATUS_CHANGED', taskId,
+          { title: task.title, to: 'DONE', via: 'wecom_card' });
       }
     })();
     // 回调须 5 秒内响应，更新卡片与工作台数据异步执行且不阻塞主流程

@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { visibleProjectIds, visibleTaskProjectWhere, projectRow, canWriteProjectTasks } from './visibility.js';
+import { visibleProjectIds, visibleTaskProjectWhere, projectRow, canWriteProjectTasks, type ProjectRow } from './visibility.js';
 import type { AuthUser } from './auth.js';
 import type { Note, NoteRevision } from '@shared/types';
 
@@ -7,6 +7,11 @@ const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
 const MAX_REVISIONS = 30;
 const REVISION_INTERVAL_MS = 60_000;
+const IN_CHUNK = 400;
+
+function chunked<T>(list: T[], fn: (chunk: T[]) => void) {
+  for (let i = 0; i < list.length; i += IN_CHUNK) fn(list.slice(i, i + IN_CHUNK));
+}
 
 type NoteRow = {
   id: string; author_id: string; project_id: string | null; title: string; content: string;
@@ -29,32 +34,94 @@ export function canEditNote(user: AuthUser, row: NoteRow): boolean {
   return !!project && canWriteProjectTasks(user, project);
 }
 
-function mapNote(row: NoteRow, user: AuthUser): Note {
-  const author = db.prepare('SELECT name FROM users WHERE id=?').get(row.author_id) as { name: string } | undefined;
-  const project = row.project_id ? (db.prepare('SELECT name FROM projects WHERE id=?').get(row.project_id) as { name: string } | undefined) : undefined;
-  const taskIds = (db.prepare('SELECT task_id FROM note_links WHERE note_id=?').all(row.id) as { task_id: string }[]).map((r) => r.task_id);
+type NoteContext = {
+  authorNames: Map<string, string>;
+  projectNames: Map<string, string>;
+  links: Map<string, string[]>;
+  editable: Map<string, boolean>;
+};
+
+/** 批量预取作者名/项目名/关联任务/项目编辑权限，取代每条笔记 3+ 次查询 */
+function noteContext(rows: NoteRow[], user: AuthUser): NoteContext {
+  const ctx: NoteContext = {
+    authorNames: new Map(), projectNames: new Map(), links: new Map(), editable: new Map(),
+  };
+  const authorIds = [...new Set(rows.map((r) => r.author_id).filter(Boolean))];
+  const projectIds = [...new Set(rows.map((r) => r.project_id).filter((x): x is string => !!x))];
+  const noteIds = rows.map((r) => r.id);
+  chunked(authorIds, (chunk) => {
+    const ph = chunk.map(() => '?').join(',');
+    const found = db.prepare(`SELECT id, name FROM users WHERE id IN (${ph})`).all(...chunk) as { id: string; name: string }[];
+    for (const r of found) ctx.authorNames.set(r.id, r.name);
+  });
+  chunked(projectIds, (chunk) => {
+    const ph = chunk.map(() => '?').join(',');
+    const found = db.prepare(`SELECT * FROM projects WHERE id IN (${ph})`).all(...chunk) as ProjectRow[];
+    for (const p of found) {
+      ctx.projectNames.set(p.id, p.name);
+      ctx.editable.set(p.id, canWriteProjectTasks(user, p));
+    }
+  });
+  chunked(noteIds, (chunk) => {
+    const ph = chunk.map(() => '?').join(',');
+    const found = db.prepare(`SELECT note_id, task_id FROM note_links WHERE note_id IN (${ph})`).all(...chunk) as { note_id: string; task_id: string }[];
+    for (const r of found) {
+      const list = ctx.links.get(r.note_id) ?? [];
+      list.push(r.task_id);
+      ctx.links.set(r.note_id, list);
+    }
+  });
+  return ctx;
+}
+
+function mapNote(row: NoteRow, user: AuthUser, ctx: NoteContext = noteContext([row], user)): Note {
+  const projectName = row.project_id ? ctx.projectNames.get(row.project_id) : null;
   return {
-    id: row.id, authorId: row.author_id, authorName: author?.name,
-    projectId: row.project_id, projectName: project?.name ?? (row.project_id ? '已删除项目' : null),
+    id: row.id, authorId: row.author_id, authorName: ctx.authorNames.get(row.author_id),
+    projectId: row.project_id, projectName: projectName ?? (row.project_id ? '已删除项目' : null),
     title: row.title, content: row.content, pinned: !!row.pinned, archivedAt: row.archived_at,
-    createdAt: row.created_at, updatedAt: row.updated_at, taskIds,
-    isMine: row.author_id === user.id, canEdit: canEditNote(user, row),
+    createdAt: row.created_at, updatedAt: row.updated_at, taskIds: ctx.links.get(row.id) ?? [],
+    isMine: row.author_id === user.id,
+    canEdit: row.project_id ? (ctx.editable.get(row.project_id) ?? false) : row.author_id === user.id,
   };
 }
 
-export function listNotes(user: AuthUser, opts: { scope?: string; projectId?: string; q?: string; pinned?: boolean; includeArchived?: boolean } = {}): Note[] {
-  const vis = visibleNoteWhere(user);
-  const where = [vis.sql];
-  const params: string[] = [...vis.params];
-  if (opts.scope === 'personal') where.push('n.project_id IS NULL AND n.author_id=?'), params.push(user.id);
-  else if (opts.scope === 'project') where.push('n.project_id IS NOT NULL');
-  if (opts.projectId) { where.push('n.project_id=?'); params.push(opts.projectId); }
-  if (opts.q?.trim()) { where.push('(n.title LIKE ? OR n.content LIKE ?)'); params.push(`%${opts.q.trim()}%`, `%${opts.q.trim()}%`); }
-  if (opts.pinned) where.push('n.pinned=1');
-  if (!opts.includeArchived) where.push('n.archived_at IS NULL');
-  const rows = db.prepare(`SELECT n.* FROM notes n WHERE ${where.join(' AND ')}
-    ORDER BY n.pinned DESC, n.updated_at DESC`).all(...params) as NoteRow[];
-  return rows.map((r) => mapNote(r, user));
+function mapNotes(rows: NoteRow[], user: AuthUser): Note[] {
+  if (!rows.length) return [];
+  const ctx = noteContext(rows, user);
+  return rows.map((r) => mapNote(r, user, ctx));
+}
+
+export function listNotes(user: AuthUser, opts: {
+  scope?: string; projectId?: string; q?: string; pinned?: boolean; includeArchived?: boolean;
+  limit?: number; offset?: number;
+} = {}): Note[] {
+  // 两条走索引的分支 UNION ALL 取代 OR（OR 会让 idx_notes_scope / idx_notes_author_updated 失效）
+  const visible = visibleProjectIds(user);
+  const filters: string[] = [];
+  const filterParams: string[] = [];
+  if (opts.scope === 'personal') filters.push('n.project_id IS NULL AND n.author_id=?'), filterParams.push(user.id);
+  else if (opts.scope === 'project') filters.push('n.project_id IS NOT NULL');
+  if (opts.projectId) { filters.push('n.project_id=?'); filterParams.push(opts.projectId); }
+  if (opts.q?.trim()) { filters.push('(n.title LIKE ? OR n.content LIKE ?)'); filterParams.push(`%${opts.q.trim()}%`, `%${opts.q.trim()}%`); }
+  if (opts.pinned) filters.push('n.pinned=1');
+  if (!opts.includeArchived) filters.push('n.archived_at IS NULL');
+  const extra = filters.length ? ` AND ${filters.join(' AND ')}` : '';
+  const limit = Math.min(500, Math.max(1, Math.trunc(Number(opts.limit) || 200)));
+  const offset = Math.max(0, Math.trunc(Number(opts.offset) || 0));
+  const branches: { sql: string; params: string[] }[] = [
+    { sql: `SELECT n.* FROM notes n WHERE n.author_id=?${extra}`, params: [user.id, ...filterParams] },
+  ];
+  if (visible.length) {
+    branches.push({
+      sql: `SELECT n.* FROM notes n WHERE n.project_id IN (${visible.map(() => '?').join(',')}) AND n.author_id<>?${extra}`,
+      params: [...visible, user.id, ...filterParams],
+    });
+  }
+  const rows = db.prepare(`${branches.map((b) => b.sql).join(' UNION ALL ')}
+    ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?`)
+    .all(...branches.flatMap((b) => b.params), limit, offset) as NoteRow[];
+  return mapNotes(rows, user);
 }
 
 export function getNote(user: AuthUser, id: string): Note | null {
@@ -134,7 +201,7 @@ export function setNoteLinks(user: AuthUser, noteId: string, taskIds: string[]) 
   const vis = visibleTaskProjectWhere(user, 't');
   const unique = [...new Set(taskIds.filter((x): x is string => typeof x === 'string' && !!x.trim()))].slice(0, 50);
   const rows = unique.length
-    ? db.prepare(`SELECT t.id FROM tasks t WHERE t.id IN (${unique.map(() => '?').join(',')}) AND t.archived=0 ${vis.sql}`)
+    ? db.prepare(`SELECT t.id FROM tasks t WHERE t.id IN (${unique.map(() => '?').join(',')}) AND t.archived=0 AND t.deleted_at IS NULL ${vis.sql}`)
       .all(...unique, ...vis.params) as { id: string }[]
     : [];
   const allowed = new Set(rows.map((r) => r.id));
@@ -149,8 +216,8 @@ export function notesByTask(user: AuthUser, taskId: string): Note[] {
   const vis = visibleNoteWhere(user, 'n');
   const rows = db.prepare(`SELECT n.* FROM notes n JOIN note_links l ON l.note_id=n.id
     WHERE l.task_id=? AND n.archived_at IS NULL AND ${vis.sql}
-    ORDER BY n.updated_at DESC`).all(taskId, ...vis.params) as NoteRow[];
-  return rows.map((r) => mapNote(r, user));
+    ORDER BY n.updated_at DESC LIMIT 200`).all(taskId, ...vis.params) as NoteRow[];
+  return mapNotes(rows, user);
 }
 
 export function listRevisions(user: AuthUser, noteId: string): NoteRevision[] {

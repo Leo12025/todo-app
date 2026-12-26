@@ -43,7 +43,7 @@ export function computeWorkbenchKeydata(user: AuthUser, config: AppConfig = getC
       SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date < ? THEN 1 ELSE 0 END) AS overdue,
       SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date >= ? AND due_date <= ? THEN 1 ELSE 0 END) AS dueSoon,
       SUM(CASE WHEN status='DONE' AND substr(completed_at,1,10)=? THEN 1 ELSE 0 END) AS doneToday
-    FROM tasks t WHERE t.archived=0 AND t.assignee_id=?${vis.sql}`)
+    FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}`)
     .get(today, today, soon, today, user.id, ...vis.params) as Record<string, number | null>;
   const unread = computeUnread(user.id).total;
   const values: Record<WecomWorkbenchMetric, number> = {

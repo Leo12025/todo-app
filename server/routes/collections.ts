@@ -10,6 +10,7 @@ import {
   type CollectionRow,
 } from '../visibility.js';
 import { projectDto } from './index.js';
+import { safeJson } from '../pagination.js';
 import type { ApiResponse, ProjectVisibility } from '@shared/types';
 
 export const collectionRoutes = Router();
@@ -33,8 +34,7 @@ function buildCollection(c: CollectionRow, user: AuthUser) {
     const ph = ids.map(() => '?').join(',');
     recordCount = (db.prepare(`SELECT COUNT(*) AS n FROM project_records WHERE project_id IN (${ph})`).all(...ids) as { n: number }[])[0]?.n ?? 0;
   }
-  let memberIds: string[] = [];
-  try { memberIds = JSON.parse(c.member_ids || '[]') as string[]; } catch { /* ignore */ }
+  const memberIds = safeJson<string[]>(c.member_ids, []);
   return {
     id: c.id, name: c.name, code: c.code, description: c.description,
     ownerId: c.owner_id, memberIds, visibility: c.visibility, color: c.color,
@@ -60,7 +60,7 @@ collectionRoutes.get('/collections', (req, res) => {
   const user = req.authUser!;
   const vc = visibleCollectionWhere(user, 'c');
   const rows = db.prepare(`SELECT c.* FROM project_collections c
-    WHERE c.archived_at IS NULL${vc.sql} ORDER BY c.sort_order, c.created_at`).all(...vc.params) as CollectionRow[];
+    WHERE c.archived_at IS NULL${vc.sql} ORDER BY c.sort_order, c.created_at LIMIT 200`).all(...vc.params) as CollectionRow[];
   res.json(ok(rows.map((c) => buildCollection(c, user))));
 });
 

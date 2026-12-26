@@ -4,6 +4,8 @@ import { actor as currentActor } from '../auth.js';
 import { guardProjectView, guardProjectWrite, memberIdsOf, type ProjectRow } from '../visibility.js';
 import { foldActivities, describeAction, userName } from '../eventFold.js';
 import { projectNoteSummary } from '../notes.js';
+import { writeInboxReminder } from '../messageCenter.js';
+import { safeJson } from '../pagination.js';
 import type { AuthUser } from '../auth.js';
 import type { ApiResponse, EventRecordPayload, ProjectRecord } from '@shared/types';
 
@@ -26,10 +28,10 @@ interface CloseBody {
 
 export function buildPayload(project: ProjectRow, version: number, meta: CloseBody, generatedBy: string, actor?: AuthUser): EventRecordPayload {
   const pid = project.id;
-  const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? AND archived=0 ORDER BY created_at, sort_order').all(pid) as Record<string, unknown>[];
-  const activities = db.prepare('SELECT * FROM activities WHERE project_id=? ORDER BY created_at, rowid').all(pid) as Record<string, unknown>[];
-  const attachments = db.prepare(`SELECT a.* FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE t.project_id=? ORDER BY a.created_at`).all(pid) as Record<string, unknown>[];
-  const comments = db.prepare(`SELECT c.* FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.project_id=? ORDER BY c.created_at, c.rowid`).all(pid) as Record<string, unknown>[];
+  const tasks = db.prepare('SELECT * FROM tasks WHERE project_id=? AND deleted_at IS NULL AND archived=0 ORDER BY created_at, sort_order LIMIT 2000').all(pid) as Record<string, unknown>[];
+  const activities = db.prepare('SELECT * FROM activities WHERE project_id=? ORDER BY created_at, rowid LIMIT 2000').all(pid) as Record<string, unknown>[];
+  const attachments = db.prepare(`SELECT a.* FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE t.project_id=? AND t.deleted_at IS NULL ORDER BY a.created_at LIMIT 1000`).all(pid) as Record<string, unknown>[];
+  const comments = db.prepare(`SELECT c.* FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.project_id=? AND t.deleted_at IS NULL ORDER BY c.created_at, c.rowid LIMIT 1000`).all(pid) as Record<string, unknown>[];
 
   const total = tasks.length;
   const done = tasks.filter((t) => t.status === 'DONE').length;
@@ -71,7 +73,7 @@ export function buildPayload(project: ProjectRow, version: number, meta: CloseBo
     .filter((a) => a.type === 'ASSIGNEE_CHANGED' || a.type === 'STATUS_CHANGED')
     .slice(0, 6)
     .map((a) => {
-      const p = JSON.parse((a.payload as string) || '{}') as Record<string, unknown>;
+      const p = safeJson<Record<string, unknown>>(a.payload, {});
       return {
         time: time(a.created_at as string),
         from: a.type === 'ASSIGNEE_CHANGED' ? userName(String(p.from ?? '') || null) : userName(a.actor_id as string),
@@ -137,7 +139,7 @@ export function buildPayload(project: ProjectRow, version: number, meta: CloseBo
     retention: meta.retention || '长期',
     timeline: activities.map((a) => ({
       time: time(a.created_at as string),
-      text: `${userName(a.actor_id as string)}：${describeAction(a.type as string, JSON.parse((a.payload as string) || '{}'))}`,
+      text: `${userName(a.actor_id as string)}：${describeAction(a.type as string, safeJson<Record<string, unknown>>(a.payload, {}))}`,
     })),
     leftover,
     communications,
@@ -153,7 +155,7 @@ export function buildPayload(project: ProjectRow, version: number, meta: CloseBo
 function mapRecord(r: Record<string, unknown>): ProjectRecord {
   return {
     id: r.id as string, projectId: r.project_id as string, version: r.version as number,
-    payload: JSON.parse(r.payload_json as string) as EventRecordPayload,
+    payload: safeJson<EventRecordPayload>(r.payload_json, {} as EventRecordPayload),
     generatedBy: r.generated_by as string, generatedAt: r.generated_at as string,
   };
 }
@@ -161,7 +163,7 @@ function mapRecord(r: Record<string, unknown>): ProjectRecord {
 // ---------- 记录单查询 ----------
 recordRoutes.get('/projects/:id/records', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
-  const rows = db.prepare('SELECT * FROM project_records WHERE project_id=? ORDER BY version DESC').all(req.params.id) as Record<string, unknown>[];
+  const rows = db.prepare('SELECT * FROM project_records WHERE project_id=? ORDER BY version DESC LIMIT 200').all(req.params.id) as Record<string, unknown>[];
   res.json(ok(rows.map(mapRecord)));
 });
 
@@ -259,7 +261,7 @@ recordRoutes.post('/projects/:id/reopen', (req, res) => {
 recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
   const project = guardProjectWrite(req, res, req.params.id);
   if (!project) return;
-  const origin = db.prepare('SELECT * FROM tasks WHERE id=? AND project_id=?')
+  const origin = db.prepare('SELECT * FROM tasks WHERE id=? AND project_id=? AND deleted_at IS NULL')
     .get(req.params.taskId, req.params.id) as Record<string, unknown> | undefined;
   if (!origin) return res.status(404).json(fail('原任务不存在或不属于该项目', 404));
   const actorId = currentActor(req); const ts = now();
@@ -268,7 +270,7 @@ recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
   const created = db.transaction(() => {
     const { next_seq } = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq').get(project.id) as { next_seq: number };
     const code = `${project.code_prefix}-${next_seq}`;
-    const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=?').get(project.id) as { m: number | null }).m ?? 0;
+    const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=? AND deleted_at IS NULL').get(project.id) as { m: number | null }).m ?? 0;
     db.prepare(`INSERT INTO tasks (id,code,project_id,title,description,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       id, code, project.id, `遗留跟进：${String(origin.title)}`,
@@ -278,10 +280,9 @@ recordRoutes.post('/projects/:id/leftover/:taskId/convert', (req, res) => {
     db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)
       .run(uid(), id, project.id, actorId, 'TASK_CREATED', JSON.stringify({ code, title: `遗留跟进：${String(origin.title)}`, fromLeftover: String(origin.id) }), ts);
     if (targetAssignee !== actorId) {
-      db.prepare(`INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)`)
-        .run(uid(), targetAssignee, 'ASSIGNED', id, JSON.stringify({ title: `遗留跟进：${String(origin.title)}`, code }), ts);
+      writeInboxReminder(targetAssignee, 'ASSIGNED', id, { title: `遗留跟进：${String(origin.title)}`, code });
     }
-    return db.prepare('SELECT * FROM tasks WHERE id=?').get(id) as Record<string, unknown>;
+    return db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(id) as Record<string, unknown>;
   })();
   res.json(ok({ id: created.id, code: created.code, title: created.title }, '已转为新任务'));
 });

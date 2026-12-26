@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, UPLOAD_DIR } from '../db.js';
@@ -7,6 +7,8 @@ import { unfinishedDeps, depsOf } from '../taskRules.js';
 import { getConfig } from '../config.js';
 import { guardProjectView, guardProjectTaskWrite, guardTaskView, guardTaskWrite, visibleTaskProjectWhere } from '../visibility.js';
 import { validateTaskFields, type TaskPatch } from '../validation.js';
+import { writeInboxReminder } from '../messageCenter.js';
+import { listResult, safeJson, selectRows } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 
 const uid = () => globalThis.crypto.randomUUID();
@@ -20,10 +22,17 @@ export const extensions = Router();
 const taskIdOfAttachment = (id: string): string | undefined =>
   (db.prepare('SELECT task_id FROM attachments WHERE id=?').get(id) as { task_id: string } | undefined)?.task_id;
 
+/** 软删除进回收站的任务不再允许查看/操作其附件与版本 */
+function guardLiveTask(req: Request, res: Response, taskId: string, write = false) {
+  const found = write ? guardTaskWrite(req, res, taskId) : guardTaskView(req, res, taskId);
+  if (found?.task.deleted_at) { res.status(404).json(fail('任务不存在', 404)); return null; }
+  return found;
+}
+
 // ---------- 附件版本 ----------
 extensions.get('/attachments/:id/versions', (req, res) => {
   const taskId = taskIdOfAttachment(req.params.id);
-  if (!taskId || !guardTaskView(req, res, taskId)) return;
+  if (!taskId || !guardLiveTask(req, res, taskId)) return;
   const rows = db.prepare('SELECT * FROM attachment_versions WHERE attachment_id=? ORDER BY version').all(req.params.id) as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({
     id: r.id, attachmentId: r.attachment_id, version: r.version, url: r.url,
@@ -46,7 +55,7 @@ function cleanupUnreferencedUpload(url?: string) {
 // 保存标注（接收 PNG dataURL），生成新版本
 extensions.post('/attachments/:id/annotate', (req, res) => {
   const taskId = taskIdOfAttachment(req.params.id);
-  if (!taskId || !guardTaskWrite(req, res, taskId)) return;
+  if (!taskId || !guardLiveTask(req, res, taskId, true)) return;
   const att = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { id: string; file_name: string; url: string } | undefined;
   if (!att) return res.status(404).json(fail('附件不存在', 404));
   const { dataUrl, note } = req.body as { dataUrl: string; note?: string };
@@ -80,7 +89,7 @@ extensions.post('/attachments/:id/annotate', (req, res) => {
 // 恢复某个历史版本为主图
 extensions.post('/attachments/:id/versions/:version/restore', (req, res) => {
   const taskId = taskIdOfAttachment(req.params.id);
-  if (!taskId || !guardTaskWrite(req, res, taskId)) return;
+  if (!taskId || !guardLiveTask(req, res, taskId, true)) return;
   const row = db.prepare('SELECT url FROM attachment_versions WHERE attachment_id=? AND version=?')
     .get(req.params.id, Number(req.params.version)) as { url: string } | undefined;
   if (!row) return res.status(404).json(fail('版本不存在', 404));
@@ -91,12 +100,14 @@ extensions.post('/attachments/:id/versions/:version/restore', (req, res) => {
 });
 
 // ---------- 任务模板 ----------
-extensions.get('/templates', (_req, res) => {
-  const rows = db.prepare('SELECT * FROM task_templates ORDER BY created_at DESC').all() as Record<string, unknown>[];
-  res.json(ok(rows.map((r) => ({
+extensions.get('/templates', (req, res) => {
+  const { rows, total, paging } = selectRows<Record<string, unknown>>(
+    req, 'SELECT * FROM task_templates ORDER BY created_at DESC', []);
+  const list = rows.map((r) => ({
     id: r.id, name: r.name, description: r.description,
-    items: JSON.parse(r.items as string), createdBy: r.created_by, createdAt: r.created_at,
-  }))));
+    items: safeJson<unknown[]>(r.items, []), createdBy: r.created_by, createdAt: r.created_at,
+  }));
+  res.json(ok(listResult(list, total, paging)));
 });
 
 extensions.post('/templates', (req, res) => {
@@ -133,8 +144,7 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
     return res.status(400).json(fail('任务分组不存在或不属于该项目'));
   }
   let items: { title: string; assigneeId?: string; dueOffsetDays?: number; priority?: string }[];
-  try { items = JSON.parse(tpl.items) as typeof items; }
-  catch { return res.status(400).json(fail('模板内容损坏')); }
+  items = safeJson<typeof items>(tpl.items, []);
   if (!Array.isArray(items) || items.length > 100) return res.status(400).json(fail('模板任务数量不能超过 100 条'));
   const config = getConfig();
   for (const item of items) {
@@ -143,16 +153,19 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
   }
   const created = db.transaction(() => {
     const codes: string[] = [];
+    // 只在循环外取一次基准排序值，后续按序号递增
+    let maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=? AND deleted_at IS NULL')
+      .get(req.params.id) as { m: number | null }).m ?? 0;
     for (const item of items) {
       const { next_seq } = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq').get(req.params.id) as { next_seq: number };
       const code = `${project.code_prefix}-${next_seq}`;
       const due = item.dueOffsetDays !== undefined
         ? new Date(Date.now() + item.dueOffsetDays * 86400000).toISOString().slice(0, 10) : null;
       const id = `t-${uid()}`; const ts = now();
-      const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=?').get(req.params.id) as { m: number | null }).m ?? 0;
+      maxOrder += 1;
       db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,status,assignee_id,due_date,sort_order,priority,priority_source,created_by,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        id, code, req.params.id, taskSetId || null, item.title, 'TODO', item.assigneeId ?? currentActor(req), due, maxOrder + 1,
+        id, code, req.params.id, taskSetId || null, item.title, 'TODO', item.assigneeId ?? currentActor(req), due, maxOrder,
         item.priority ?? null, 'manual', currentActor(req), ts, ts,
       );
       db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)')
@@ -167,19 +180,21 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
 // ---------- 归档 ----------
 extensions.get('/projects/:id/archived', (req, res) => {
   if (!guardProjectView(req, res, req.params.id)) return;
-  const rows = db.prepare('SELECT * FROM tasks WHERE project_id=? AND archived=1 ORDER BY updated_at DESC').all(req.params.id) as Record<string, unknown>[];
-  res.json(ok(rows.map((r) => ({ id: r.id, code: r.code, title: r.title, updatedAt: r.updated_at }))));
+  const { rows, total, paging } = selectRows<Record<string, unknown>>(
+    req, 'SELECT * FROM tasks WHERE project_id=? AND archived=1 AND deleted_at IS NULL ORDER BY updated_at DESC', [req.params.id]);
+  const list = rows.map((r) => ({ id: r.id, code: r.code, title: r.title, updatedAt: r.updated_at }));
+  res.json(ok(listResult(list, total, paging)));
 });
 
 extensions.post('/tasks/:id/archive', (req, res) => {
-  if (!guardTaskWrite(req, res, req.params.id)) return;
-  db.prepare('UPDATE tasks SET archived=1, updated_at=? WHERE id=?').run(now(), req.params.id);
+  if (!guardLiveTask(req, res, req.params.id, true)) return;
+  db.prepare('UPDATE tasks SET archived=1, updated_at=? WHERE id=? AND deleted_at IS NULL').run(now(), req.params.id);
   res.json(ok({ id: req.params.id }));
 });
 
 extensions.post('/tasks/:id/unarchive', (req, res) => {
-  if (!guardTaskWrite(req, res, req.params.id)) return;
-  db.prepare('UPDATE tasks SET archived=0, updated_at=? WHERE id=?').run(now(), req.params.id);
+  if (!guardLiveTask(req, res, req.params.id, true)) return;
+  db.prepare('UPDATE tasks SET archived=0, updated_at=? WHERE id=? AND deleted_at IS NULL').run(now(), req.params.id);
   res.json(ok({ id: req.params.id }));
 });
 
@@ -190,10 +205,10 @@ extensions.get('/search', (req, res) => {
   const like = `%${q}%`;
   const vis = visibleTaskProjectWhere(req.authUser!, 't');
   const tasks = db.prepare(`SELECT t.id, t.code, t.title, t.project_id, t.status FROM tasks t
-    WHERE t.archived=0 AND (t.title LIKE ? OR t.code LIKE ? OR t.description LIKE ?)${vis.sql} LIMIT 30`)
+    WHERE t.archived=0 AND t.deleted_at IS NULL AND (t.title LIKE ? OR t.code LIKE ? OR t.description LIKE ?)${vis.sql} LIMIT 30`)
     .all(like, like, like, ...vis.params) as Record<string, unknown>[];
   const comments = db.prepare(`SELECT c.task_id, c.content, c.created_at, t.code, t.title
-    FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND c.content LIKE ?${vis.sql} LIMIT 30`)
+    FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND t.deleted_at IS NULL AND c.content LIKE ?${vis.sql} LIMIT 30`)
     .all(like, ...vis.params) as Record<string, unknown>[];
   res.json(ok({
     tasks: tasks.map((t) => ({ id: t.id, code: t.code, title: t.title, projectId: t.project_id, status: t.status })),
@@ -211,7 +226,8 @@ extensions.post('/tasks/batch', (req, res) => {
   const fieldErr = validateTaskFields(patch as TaskPatch, getConfig(), { partial: true });
   if (fieldErr) return res.status(400).json(fail(fieldErr));
   const uniqueIds = [...new Set(ids)];
-  const rows = db.prepare(`SELECT id, code, title, status, assignee_id, project_id FROM tasks WHERE id IN (${uniqueIds.map(() => '?').join(',')})`)
+  const rows = db.prepare(`SELECT id, code, title, status, assignee_id, project_id FROM tasks
+    WHERE deleted_at IS NULL AND id IN (${uniqueIds.map(() => '?').join(',')})`)
     .all(...uniqueIds) as { id: string; code: string; title: string; status: string; assignee_id: string | null; project_id: string }[];
   if (rows.length !== uniqueIds.length) return res.status(404).json(fail('部分任务不存在', 404));
   for (const r of rows) if (!guardTaskWrite(req, res, r.id)) return;
@@ -240,19 +256,19 @@ extensions.post('/tasks/batch', (req, res) => {
     values.push(patch.status, now());
   }
   sets.push('updated_at=?'); values.push(now());
+  sets.push('version=version+1');
   const me = currentActor(req);
   const placeholders = uniqueIds.map(() => '?').join(',');
   db.transaction(() => {
-    db.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE id IN (${placeholders})`).run(...values, ...uniqueIds);
+    db.prepare(`UPDATE tasks SET ${sets.join(',')} WHERE deleted_at IS NULL AND id IN (${placeholders})`).run(...values, ...uniqueIds);
     const log = db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)');
-    const notify = db.prepare('INSERT INTO inbox (id,user_id,type,task_id,payload,created_at) VALUES (?,?,?,?,?,?)');
     for (const r of rows) {
       log.run(uid(), r.id, r.project_id, me, 'BATCH_CHANGED', JSON.stringify({ patch }), now());
       if (patch.status && patch.status !== r.status && r.assignee_id && r.assignee_id !== me) {
-        notify.run(uid(), r.assignee_id, 'STATUS_CHANGED', r.id, JSON.stringify({ title: r.title, to: patch.status }), now());
+        writeInboxReminder(r.assignee_id, 'STATUS_CHANGED', r.id, { title: r.title, to: patch.status });
       }
       if (patch.assigneeId && patch.assigneeId !== r.assignee_id && patch.assigneeId !== me) {
-        notify.run(uid(), patch.assigneeId, 'ASSIGNED', r.id, JSON.stringify({ title: r.title, code: r.code }), now());
+        writeInboxReminder(patch.assigneeId, 'ASSIGNED', r.id, { title: r.title, code: r.code });
       }
     }
   })();

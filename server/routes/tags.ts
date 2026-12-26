@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { actor as currentActor, requireAdmin } from '../auth.js';
 import { getTaskTags, setTaskTags, recommendTags } from '../tags.js';
+import { safeJson } from '../pagination.js';
 import { guardProjectView, guardProjectWrite, guardTaskView, guardTaskWrite, projectRow, VISIBILITIES } from '../visibility.js';
 import type { ApiResponse, ProjectVisibility } from '@shared/types';
 
@@ -28,7 +29,7 @@ function mapGroup(r: Record<string, unknown>) {
 // ---------- 标签组 ----------
 tagRoutes.get('/tag-groups', (_req, res) => {
   const rows = db.prepare(`SELECT g.*, (SELECT COUNT(*) FROM tags t WHERE t.group_id=g.id) AS tag_count
-    FROM tag_groups g ORDER BY g.sort_order, g.created_at`).all() as Record<string, unknown>[];
+    FROM tag_groups g ORDER BY g.sort_order, g.created_at LIMIT 200`).all() as Record<string, unknown>[];
   res.json(ok(rows.map(mapGroup)));
 });
 
@@ -102,7 +103,7 @@ tagRoutes.get('/tags', (req, res) => {
   if (groupId) { where.push('tg.group_id=?'); params.push(groupId); }
   if (q) { where.push('(tg.name LIKE ? OR g.name LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
   if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
-  sql += ' ORDER BY g.sort_order, tg.sort_order, tg.name';
+  sql += ' ORDER BY g.sort_order, tg.sort_order, tg.name LIMIT 500';
   const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
   res.json(ok(rows.map(mapTag)));
 });
@@ -151,13 +152,17 @@ tagRoutes.delete('/tags/:id', requireAdmin, (req, res) => {
   db.transaction(() => {
     const affected = db.prepare('SELECT task_id FROM task_tags WHERE tag_id=?').all(req.params.id) as { task_id: string }[];
     db.prepare('DELETE FROM task_tags WHERE tag_id=?').run(req.params.id);
-    for (const a of affected) {
-      const names = (db.prepare('SELECT tags FROM tasks WHERE id=?').get(a.task_id) as { tags: string } | undefined)?.tags;
-      if (!names) continue;
-      try {
-        const arr = (JSON.parse(names) as string[]).filter((n) => n !== row.name);
-        db.prepare('UPDATE tasks SET tags=? WHERE id=?').run(JSON.stringify(arr), a.task_id);
-      } catch { /* 脏数据忽略 */ }
+    // 批量预取受影响任务的旧 tags 字段，替代循环内逐条 SELECT + UPDATE
+    const ids = [...new Set(affected.map((a) => a.task_id))];
+    const upd = db.prepare('UPDATE tasks SET tags=? WHERE id=?');
+    for (let i = 0; i < ids.length; i += 400) {
+      const chunk = ids.slice(i, i + 400);
+      const found = db.prepare(`SELECT id, tags FROM tasks WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { id: string; tags: string }[];
+      for (const t of found) {
+          const arr = safeJson<string[]>(t.tags, []);
+          if (!Array.isArray(arr)) continue;
+          upd.run(JSON.stringify(arr.filter((n) => n !== row.name)), t.id);
+      }
     }
     db.prepare('DELETE FROM tags WHERE id=?').run(req.params.id);
   })();

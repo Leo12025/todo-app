@@ -3,12 +3,12 @@ import { db } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js';
 import { businessToday } from '../env.js';
-import { visibleProjectWhere, visibleTaskProjectWhere } from '../visibility.js';
+import { visibleProjectWhere, visibleTaskProjectWhere, visibleProjectIds, projectRow, canWriteProjectTasks } from '../visibility.js';
+import { safeJson } from '../pagination.js';
 import { computeUnread, dmInboxPayload, isConversationMember } from '../messageCenter.js';
 import { validDate } from '../validation.js';
-import { listNotes } from '../notes.js';
 import type { AuthUser } from '../auth.js';
-import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, TaskStatus } from '@shared/types';
+import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, Note, TaskStatus } from '@shared/types';
 
 export const home = Router();
 const ok = <T>(data: T, message = 'ok'): ApiResponse<T> => ({ code: 0, data, message });
@@ -45,10 +45,49 @@ export function resolveHomeLayout(userId: string): HomeLayoutInfo {
   const row = db.prepare('SELECT layout_json FROM user_home_preferences WHERE user_id=?').get(userId) as { layout_json: string } | undefined;
   if (!row) return { layout: global, source: 'default' };
   try {
-    const parsed = JSON.parse(row.layout_json) as unknown;
+    const parsed = safeJson<unknown>(row.layout_json, null);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { layout: global, source: 'default' };
     return { layout: normalizeHomeLayout({ ...global, ...parsed }), source: 'custom' };
   } catch { return { layout: global, source: 'default' }; }
+}
+
+/** 首页最近笔记：在查询层限量，避免 listNotes 全量取回再 slice */
+function recentNotesFor(user: AuthUser, limit = 5): Note[] {
+  const visible = visibleProjectIds(user);
+  const scope = visible.length ? visible.map(() => '?').join(',') : 'NULL';
+  const rows = db.prepare(`SELECT n.* FROM notes n
+    WHERE (n.author_id=? OR (n.project_id IS NOT NULL AND n.project_id IN (${scope})))
+      AND n.archived_at IS NULL
+    ORDER BY n.pinned DESC, n.updated_at DESC LIMIT ?`).all(user.id, ...visible, limit) as {
+      id: string; author_id: string; project_id: string | null; title: string; content: string;
+      pinned: number; archived_at: string | null; created_at: string; updated_at: string;
+    }[];
+  if (!rows.length) return [];
+  const authorIds = [...new Set(rows.map((r) => r.author_id))];
+  const projectIds = [...new Set(rows.map((r) => r.project_id).filter((id): id is string => !!id))];
+  const names = (q: string, ids: string[]) => ids.length
+    ? db.prepare(`SELECT id, name FROM ${q} WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as { id: string; name: string }[]
+    : [];
+  const nameById = new Map([...names('users', authorIds), ...names('projects', projectIds)].map((r) => [r.id, r.name]));
+  const links = db.prepare(`SELECT note_id, task_id FROM note_links WHERE note_id IN (${rows.map(() => '?').join(',')})`)
+    .all(...rows.map((r) => r.id)) as { note_id: string; task_id: string }[];
+  const linkMap = new Map<string, string[]>();
+  for (const l of links) {
+    const arr = linkMap.get(l.note_id) ?? [];
+    arr.push(l.task_id);
+    linkMap.set(l.note_id, arr);
+  }
+  return rows.map((r) => {
+    const project = r.project_id ? projectRow(r.project_id) : null;
+    return {
+      id: r.id, authorId: r.author_id, authorName: nameById.get(r.author_id),
+      projectId: r.project_id, projectName: r.project_id ? (nameById.get(r.project_id) ?? '已删除项目') : null,
+      title: r.title, content: r.content, pinned: !!r.pinned, archivedAt: r.archived_at,
+      createdAt: r.created_at, updatedAt: r.updated_at, taskIds: linkMap.get(r.id) ?? [],
+      isMine: r.author_id === user.id,
+      canEdit: project ? canWriteProjectTasks(user, project) : r.author_id === user.id,
+    };
+  });
 }
 
 // 工作台首页聚合：一次请求拿到「与我相关 + 跨项目 + 今天」的全部信息及当前有效布局
@@ -68,12 +107,13 @@ home.get('/home', (req, res) => {
   // 我的未完成任务（跨项目，未归档，仅可见项目）
   const mine = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name
     FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.archived = 0 AND t.assignee_id = ? AND t.status <> 'DONE'${visP.sql}`).all(me, ...visP.params) as {
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE'${visP.sql}
+    LIMIT 500`).all(me, ...visP.params) as {
       id: string; code: string; title: string; status: string; due_date: string | null; project_id: string; project_name: string;
     }[];
 
   // 个人空间任务：仅当前用户可见，与项目任务一起纳入「需要关注」与概览计数
-  const personal = db.prepare(`SELECT id, title, status, due_date, completed_at FROM personal_tasks WHERE user_id=?`)
+  const personal = db.prepare(`SELECT id, title, status, due_date, completed_at FROM personal_tasks WHERE user_id=? LIMIT 500`)
     .all(me) as { id: string; title: string; status: string; due_date: string | null; completed_at: string | null }[];
   const personalOpen = personal.filter((t) => t.status !== 'DONE');
 
@@ -94,29 +134,37 @@ home.get('/home', (req, res) => {
 
   const totals = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
-    FROM tasks t WHERE t.archived = 0 AND t.assignee_id = ?${visT.sql}`).get(me, ...visT.params) as { total: number; done: number | null };
+    FROM tasks t WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visT.sql}`).get(me, ...visT.params) as { total: number; done: number | null };
   const projectDoneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
-    WHERE t.archived = 0 AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}`)
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}`)
     .get(me, today, ...visT.params) as { n: number }).n;
   const personalDoneToday = personal.filter((t) => t.status === 'DONE' && t.completed_at?.slice(0, 10) === today).length;
   const doneToday = projectDoneToday + personalDoneToday;
 
   const noticeRows = db.prepare(`SELECT * FROM inbox WHERE user_id = ? AND is_read = 0
     ORDER BY created_at DESC LIMIT ?`).all(me, layout.noticeLimit + 5) as Record<string, unknown>[];
-  const notices: HomeNotice[] = noticeRows.flatMap((r) => {
+  // 一次性批量取会话内容，避免每条通知再查一次 messages / users
+  const prepared = noticeRows.flatMap((r) => {
     const conversationId = (r.conversation_id as string) || undefined;
     if (conversationId && !isConversationMember(conversationId, me)) return [];
-    const p = JSON.parse(r.payload as string) as Record<string, string>;
-    const dm = conversationId ? dmInboxPayload(conversationId) : {};
-    const senderName = dm.senderId
-      ? (db.prepare('SELECT name FROM users WHERE id=?').get(dm.senderId) as { name: string } | undefined)?.name
-      : '';
-    return [{
+    const p = safeJson<Record<string, string>>(r.payload, {});
+    const dm: Record<string, string> = conversationId ? dmInboxPayload(conversationId) : {};
+    return [{ r, conversationId, p, dm }];
+  });
+  const senderIds = [...new Set(prepared.map((x) => x.dm.senderId).filter((id): id is string => !!id))];
+  const senderNames = senderIds.length
+    ? db.prepare(`SELECT id, name FROM users WHERE id IN (${senderIds.map(() => '?').join(',')})`)
+      .all(...senderIds) as { id: string; name: string }[]
+    : [];
+  const nameOf = new Map(senderNames.map((u) => [u.id, u.name]));
+  const notices: HomeNotice[] = prepared.map(({ r, conversationId, p, dm }) => {
+    const senderName = dm.senderId ? nameOf.get(dm.senderId) : '';
+    return {
       id: r.id as string, type: r.type as string, taskId: (r.task_id as string) ?? undefined,
       conversationId, senderId: dm.senderId,
       title: p.title ?? p.content ?? (dm.content ? (senderName ? `${senderName}：${dm.content}` : dm.content) : '任务动态'),
       code: p.code, createdAt: r.created_at as string,
-    }];
+    };
   }).slice(0, layout.noticeLimit);
   // 与顶栏、企微工作台共用同一口径：通知未读 + 会话未读
   const unread = computeUnread(me).total;
@@ -129,14 +177,14 @@ home.get('/home', (req, res) => {
     actorName: (r.actor_name as string) ?? '未知用户',
     projectName: (r.project_name as string) ?? '',
     taskId: (r.task_id as string) ?? undefined,
-    description: describe(r.type as string, JSON.parse(r.payload as string) as Record<string, unknown>),
+    description: describe(r.type as string, safeJson<Record<string, unknown>>(r.payload, {})),
     createdAt: r.created_at as string,
   }));
 
   const projectLoad = db.prepare(`SELECT p.id, p.name, p.code_prefix,
-      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.assignee_id = ?) AS total,
-      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.assignee_id = ? AND t.status <> 'DONE') AS open
-    FROM projects p WHERE 1=1${visP.sql} ORDER BY open DESC, p.name`).all(me, me, ...visP.params) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?) AS total,
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE') AS open
+    FROM projects p WHERE 1=1${visP.sql} ORDER BY open DESC, p.name LIMIT 100`).all(me, me, ...visP.params) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
 
   const data: HomeData = {
     generatedAt: now.toISOString(),
@@ -151,7 +199,7 @@ home.get('/home', (req, res) => {
     },
     attention,
     schedule,
-    recentNotes: listNotes(req.authUser!, {}).slice(0, 5),
+    recentNotes: recentNotesFor(req.authUser!, 5),
     notices,
     recent,
     projectLoad: projectLoad.map((p) => ({
@@ -189,7 +237,7 @@ export function queryMyCalendar(user: AuthUser, from: string, to: string): HomeT
   const visP = visibleProjectWhere(user, 'p');
   const rows = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name, t.assignee_id
     FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.archived = 0 AND t.assignee_id = ? AND t.due_date IS NOT NULL AND t.due_date BETWEEN ? AND ?${visP.sql}
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.due_date IS NOT NULL AND t.due_date BETWEEN ? AND ?${visP.sql}
     ORDER BY t.due_date, t.code`).all(user.id, from, to, ...visP.params) as {
       id: string; code: string; title: string; status: string; due_date: string;
       project_id: string; project_name: string; assignee_id: string | null;
@@ -209,9 +257,20 @@ export function queryMyCalendar(user: AuthUser, from: string, to: string): HomeT
   ];
 }
 
+/** 业务时区自然日的月偏移（按日历月裁剪到月末），用于日历默认窗口 */
+function shiftMonths(day: string, delta: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1 + delta, 1));
+  const last = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0)).getUTCDate();
+  dt.setUTCDate(Math.min(d, last));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
 home.get('/calendar/my', (req, res) => {
   const q = req.query as { from?: string; to?: string };
-  const from = q.from && validDate(q.from) ? q.from : '0000-01-01';
-  const to = q.to && validDate(q.to) ? q.to : '9999-12-31';
-  res.json(ok({ today: businessToday(), items: queryMyCalendar(req.authUser!, from, to) }));
+  // 默认只取业务时区今天前后各 6 个月，避免 0000~9999 的全表扫描
+  const today = businessToday();
+  const from = q.from && validDate(q.from) ? q.from : shiftMonths(today, -6);
+  const to = q.to && validDate(q.to) ? q.to : shiftMonths(today, 6);
+  res.json(ok({ today, items: queryMyCalendar(req.authUser!, from, to) }));
 });

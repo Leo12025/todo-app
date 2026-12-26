@@ -6,7 +6,8 @@ import path from 'node:path';
 import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { guardTaskWrite } from '../visibility.js';
-import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, DM_INBOX_WINDOW_MS, lastMessageOf } from '../messageCenter.js';
+import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, DM_INBOX_WINDOW_MS, lastMessageOf, shouldNotify } from '../messageCenter.js';
+import { safeJson } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 
 export const social = Router();
@@ -15,6 +16,12 @@ const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
 const ok = <T>(data: T): ApiResponse<T> => ({ code: 0, data, message: 'ok' });
 const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: null, message });
+
+/** 成员 ID JSON 兜底解析，脏数据不应打断会话列表 */
+function parseIds(raw: unknown): string[] {
+  const v = safeJson<unknown>(raw, []);
+  return Array.isArray(v) ? v.map(String) : [];
+}
 
 // ---------- 附件上传 ----------
 // 仅按文件头魔数识别类型，绝不信任客户端 MIME 或扩展名；拒绝 HTML/SVG 等可同源执行的内容
@@ -105,31 +112,48 @@ social.delete('/attachments/:id', (req, res) => {
 function assertMember(req: Request, res: Response, convId: string) {
   const conv = db.prepare('SELECT member_ids FROM conversations WHERE id=?').get(convId) as { member_ids: string } | undefined;
   if (!conv) { res.status(404).json(fail('会话不存在', 404)); return null; }
-  let members: string[] = [];
-  try { members = JSON.parse(conv.member_ids ?? '[]') as string[]; } catch { /* ignore */ }
+  const members = parseIds(conv.member_ids);
   if (!members.includes(currentActor(req))) { res.status(403).json(fail('无权访问该会话', 403)); return null; }
   return members;
 }
 
-function mapConversation(r: Record<string, unknown>, me: string) {
-  const last = db.prepare('SELECT content, sender_id, created_at FROM messages WHERE conversation_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1')
-    .get(r.id) as { content: string; sender_id: string; created_at: string } | undefined;
-  const read = db.prepare('SELECT last_read_at FROM conversation_reads WHERE conversation_id=? AND user_id=?')
-    .get(r.id, me) as { last_read_at: string } | undefined;
-  const unread = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id=? AND created_at>? AND sender_id<>?')
-    .get(r.id, read?.last_read_at ?? '1970-01-01', me) as { n: number };
+type ConversationCtx = { last: Map<string, string>; unread: Map<string, number> };
+
+/** 一次性批量预取末条消息与未读数，取代每条会话 3 次查询 */
+function conversationCtx(ids: string[], me: string): ConversationCtx {
+  const ctx: ConversationCtx = { last: new Map(), unread: new Map() };
+  const unique = [...new Set(ids.filter(Boolean))];
+  for (let i = 0; i < unique.length; i += 400) {
+    const chunk = unique.slice(i, i + 400);
+    const ph = chunk.map(() => '?').join(',');
+    const lastRows = db.prepare(`SELECT conversation_id, content FROM (
+        SELECT conversation_id, content, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY created_at DESC, rowid DESC) AS rn
+        FROM messages WHERE conversation_id IN (${ph})) WHERE rn=1`).all(...chunk) as { conversation_id: string; content: string }[];
+    for (const r of lastRows) ctx.last.set(r.conversation_id, r.content);
+    const unreadRows = db.prepare(`SELECT m.conversation_id, COUNT(*) AS n FROM messages m
+      LEFT JOIN conversation_reads cr ON cr.conversation_id=m.conversation_id AND cr.user_id=?
+      WHERE m.conversation_id IN (${ph}) AND m.sender_id<>? AND m.created_at>COALESCE(cr.last_read_at, '1970-01-01')
+      GROUP BY m.conversation_id`).all(me, me, ...chunk) as { conversation_id: string; n: number }[];
+    for (const r of unreadRows) ctx.unread.set(r.conversation_id, r.n);
+  }
+  return ctx;
+}
+
+function mapConversation(r: Record<string, unknown>, me: string, ctx: ConversationCtx = conversationCtx([String(r.id)], me)) {
   return {
-    id: r.id, type: r.type, name: r.name, memberIds: JSON.parse(r.member_ids as string),
+    id: r.id, type: r.type, name: r.name, memberIds: parseIds(r.member_ids),
     createdBy: r.created_by, createdAt: r.created_at, lastMessageAt: r.last_message_at,
-    lastMessage: last?.content ?? '', unread: unread.n,
+    lastMessage: ctx.last.get(String(r.id)) ?? '', unread: ctx.unread.get(String(r.id)) ?? 0,
   };
 }
 
 social.get('/conversations', (req, res) => {
   const me = currentActor(req);
-  const rows = db.prepare(`SELECT * FROM conversations WHERE member_ids LIKE ? ORDER BY last_message_at DESC`)
+  const rows = db.prepare(`SELECT * FROM conversations WHERE member_ids LIKE ? ORDER BY last_message_at DESC LIMIT 200`)
     .all(`%${me}%`) as Record<string, unknown>[];
-  res.json(ok(rows.filter((r) => (JSON.parse(r.member_ids as string) as string[]).includes(me)).map((r) => mapConversation(r, me))));
+  const visible = rows.filter((r) => parseIds(r.member_ids).includes(me));
+  const ctx = conversationCtx(visible.map((r) => String(r.id)), me);
+  res.json(ok(visible.map((r) => mapConversation(r, me, ctx))));
 });
 
 social.post('/conversations', (req, res) => {
@@ -186,7 +210,7 @@ social.post('/conversations/:id/messages', (req, res) => {
       .run(id, req.params.id, me, 'TEXT', content.trim(), ts);
     db.prepare('UPDATE conversations SET last_message_at=? WHERE id=?').run(ts, req.params.id);
     for (const m of members) {
-      if (m === me) continue;
+      if (m === me || !shouldNotify(m, 'DIRECT_MESSAGE', 'inbox')) continue;
       const existing = findNotice.get(m, ...DM_INBOX_TYPES, req.params.id, windowStart) as { id: string } | undefined;
       if (existing) touchNotice.run(ts, existing.id);
       else insertNotice.run(uid(), m, 'DIRECT_MESSAGE', req.params.id, '{}', ts);

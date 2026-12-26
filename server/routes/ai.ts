@@ -137,15 +137,15 @@ aiRoutes.post('/ai/summarize', asyncRoute(async (req, res) => {
 /** 只采集业务必要字段，不传递密码、Secret、企微凭证等敏感信息 */
 function collectContext(kind: 'summarize_project' | 'summarize_task', projectId?: string, taskId?: string) {
   if (kind === 'summarize_task' && taskId) {
-    const task = db.prepare('SELECT code,title,description,status,due_date FROM tasks WHERE id=?').get(taskId) as Record<string, unknown>;
+    const task = db.prepare('SELECT code,title,description,status,due_date FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown>;
     const comments = db.prepare('SELECT content,created_at FROM comments WHERE task_id=? ORDER BY created_at LIMIT 10').all(taskId);
     return { task, comments };
   }
   const p = projectId ? projectRow(projectId) : undefined;
-  const tasks = db.prepare('SELECT code,title,status,due_date FROM tasks WHERE project_id=? AND archived=0 ORDER BY created_at LIMIT 100')
+  const tasks = db.prepare('SELECT code,title,status,due_date FROM tasks WHERE project_id=? AND archived=0 AND deleted_at IS NULL ORDER BY created_at LIMIT 100')
     .all(projectId ?? '') as Record<string, unknown>[];
   const comments = db.prepare(`SELECT c.content FROM comments c JOIN tasks t ON t.id=c.task_id
-    WHERE t.project_id=? AND t.archived=0 ORDER BY c.created_at DESC LIMIT 10`).all(projectId ?? '') as { content: string }[];
+    WHERE t.project_id=? AND t.archived=0 AND t.deleted_at IS NULL ORDER BY c.created_at DESC LIMIT 10`).all(projectId ?? '') as { content: string }[];
   return {
     project: { name: p?.name, description: p?.description, createdAt: p?.created_at },
     stats: {
