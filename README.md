@@ -80,6 +80,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 - 企业微信登录：未配置凭据且 `DEMO_MODE` 开启时走演示扫码（三个白名单模拟身份）；已配置真实 CorpID/AgentID/Secret 时走官方 OAuth 二维码，回调校验一次性 `state`。回调 URL 由 `PUBLIC_BASE_URL` 推导，线上须与企微后台可信域名保持一致；token 缓存绑定当前 CorpID/Secret（更换凭据即时失效），失败时按凭据错误、扫码凭证失效、非企业成员（仅返回 OpenId）分类提示，并在服务端记录 `[wecom] getuserinfo failed` 日志便于排查 errcode；返回 60020 时登录页会直接提示把 `from ip` 中的出口公网 IP 加入企微应用「企业可信 IP」。
 - 默认品牌「序点」（XUDIAN），蓝色系配色：主色 `#2563EB`、浅底 `#EFF6FF`、登录页品牌面深蓝渐变 `#172554 → #1D4ED8 → #2563EB`；logo 为三条递短序列线 + 末端落点的 SVG 标记（`web/src/components/BrandLogo.tsx`），顶栏与登录页共用，颜色跟随主色配置。名称与主色可在设置页修改，登录页会同步读取 `/api/auth/brand`。
 - MiSans 字体位于 `web/public/fonts/`，为按 GB2312 常用字子集化的 WOFF2（3 个字重共约 1.4MB，原 TTF 共 23MB），缺字自动回退苹方。
+- 站点图标与 PWA 声明位于 `web/public/`：`favicon.svg`（与 `BrandLogo.tsx` 同图形，蓝底白标）、多尺寸 `favicon.ico`、`apple-touch-icon.png`、`icon-192/512.png`、`site.webmanifest`；`web/index.html` 声明 icon / theme-color / manifest，`robots.txt` 禁止内网系统被搜索引擎索引。这组图标为静态资源，与默认主色 `#2563EB` 一致，设置页改品牌名或主色后不会自动变化（需重新生成资源）。
 
 ## 功能
 
