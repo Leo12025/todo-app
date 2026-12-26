@@ -31,10 +31,28 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
   onOpenConversation?: (id: string) => void; onChanged?: () => void; embedded?: boolean;
 }) {
   const [items, setItems] = useState<InboxItem[]>([]);
-  const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('UNREAD');
+  const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('ALL');
+  const filterDecided = useRef(false);
+  const prevUnread = useRef(0);
   const [markAllBusy, setMarkAllBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { api.get<InboxItem[]>('/inbox').then(setItems).catch(() => setItems([])); }, []);
+  useEffect(() => {
+    api.get<InboxItem[]>('/inbox').then((list) => {
+      setItems(list);
+      // 首次进入按未读数落位：有未读直接进「未读」，没有则进「全部」看历史
+      if (!filterDecided.current) {
+        filterDecided.current = true;
+        prevUnread.current = list.filter((i) => !i.isRead).length;
+        if (prevUnread.current > 0) setFilter('UNREAD');
+      }
+    }).catch(() => setItems([]));
+  }, []);
+  useEffect(() => {
+    const n = items.filter((i) => !i.isRead).length;
+    // 未读清零后自动回「全部」，不覆盖用户手动切到空「未读」视图的选择
+    if (filter === 'UNREAD' && prevUnread.current > 0 && n === 0) setFilter('ALL');
+    prevUnread.current = n;
+  }, [items, filter]);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const label: Record<string, string> = {
     ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言',

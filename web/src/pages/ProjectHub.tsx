@@ -37,12 +37,6 @@ export function ProjectHubPage({
   const writable = mine.filter((p) => p.myPermission?.canWriteTasks);
   const manageable = mine.filter((p) => p.myPermission?.canEditProject);
   const readonly = mine.filter((p) => !p.myPermission?.canWriteTasks);
-  const permissionShown = mine.filter((p) => {
-    if (permFilter === 'task') return !!p.myPermission?.canWriteTasks;
-    if (permFilter === 'manage') return !!p.myPermission?.canEditProject;
-    if (permFilter === 'readonly') return !p.myPermission?.canWriteTasks;
-    return true;
-  });
   const [view, setView] = useState<'all' | 'grouped' | 'permissions'>(collections.length ? 'grouped' : 'all');
   const [activeCollectionId, setActiveCollectionId] = useState('');
   const [permFilter, setPermFilter] = useState<PermissionFilter>('all');
@@ -55,6 +49,12 @@ export function ProjectHubPage({
   const [globalTasks, setGlobalTasks] = useState<GlobalTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const permissionShown = mine.filter((p) => {
+    if (permFilter === 'task') return !!p.myPermission?.canWriteTasks;
+    if (permFilter === 'manage') return !!p.myPermission?.canEditProject;
+    if (permFilter === 'readonly') return !p.myPermission?.canWriteTasks;
+    return true;
+  });
 
   useEffect(() => {
     if (!tagIds.length) { setGlobalTasks([]); return; }
