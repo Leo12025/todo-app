@@ -21,6 +21,14 @@ import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
 import { db } from '../server/db.ts';
 import { confirmStatusChange, needsStatusConfirm, nextStatusAction, statusConfirmText, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
+import { clampLimit, paged, safeJson, parsePaging, limitSql, HARD_LIMIT, MAX_LIMIT } from '../server/pagination.ts';
+import { normalizeFeatures, DEFAULT_SYSTEM_FEATURES } from '../server/config.ts';
+import { rebuildProjectMembers, visibleProjectIds } from '../server/visibility.ts';
+import { addDays, nextRecurrenceDate } from '../server/recurrence.ts';
+import { validClock, notificationPreferences, shouldNotify } from '../server/messageCenter.ts';
+import { limited, recentAccessLogs } from '../server/hardening.ts';
+import { publish, liveStats } from '../server/events.ts';
+import type { Request } from 'express';
 
 test('业务时区自然日与去重起点一致', () => {
   const today = businessToday();
@@ -997,5 +1005,194 @@ test('项目权限派生与列表下发：角色、来源合集、能力与非�
       db.prepare('DELETE FROM projects WHERE id IN (?,?,?)').run(P.private, P.public, P.closed);
       db.prepare('DELETE FROM users WHERE id IN (?,?,?,?,?)').run(...Object.values(U));
     })();
+  }
+});
+
+test('分页协议、限量与安全 JSON 解析', () => {
+  assert.equal(clampLimit('20', MAX_LIMIT, 100), 20);
+  assert.equal(clampLimit('99999', MAX_LIMIT, 100), MAX_LIMIT);
+  assert.equal(clampLimit('abc', MAX_LIMIT, 100), 100);
+  assert.equal(clampLimit(0, MAX_LIMIT, 100), 100);
+  assert.deepEqual(paged([1, 2], 5, 2, 0), { items: [1, 2], total: 5, limit: 2, offset: 0, hasMore: true });
+  assert.equal(paged([], 5, 2, 5).hasMore, false);
+  assert.deepEqual(safeJson('{"a":1}', {}), { a: 1 });
+  assert.deepEqual(safeJson('{坏数据', ['fallback']), ['fallback']);
+  assert.deepEqual(safeJson(null, 0), 0);
+  const paging = parsePaging({ query: { limit: '25', offset: '50' } } as unknown as Request);
+  assert.deepEqual(paging, { limit: 25, offset: 50, enabled: true });
+  assert.equal(parsePaging({ query: {} } as unknown as Request).enabled, false);
+  assert.equal(limitSql(parsePaging({ query: {} } as unknown as Request)).sql, ` LIMIT ${HARD_LIMIT}`);
+  assert.deepEqual(limitSql(paging), { sql: ' LIMIT ? OFFSET ?', params: [25, 50] });
+});
+
+test('系统能力配置归一化与默认值', () => {
+  assert.deepEqual(normalizeFeatures(undefined), DEFAULT_SYSTEM_FEATURES);
+  const f = normalizeFeatures({ realtime: false, pageSize: 9999, trashRetentionDays: 7, writeRateLimit: 30 });
+  assert.equal(f.realtime, false);
+  assert.equal(f.pageSize, DEFAULT_SYSTEM_FEATURES.pageSize);
+  assert.equal(f.trashRetentionDays, 7);
+  assert.equal(f.writeRateLimit, 30);
+  assert.equal(validateConfig(getConfig()), null);
+  assert.ok(getConfig().features);
+});
+
+test('project_members 物化关系由触发器自动对账', () => {
+  const pid = 'p-test-materialized';
+  const owner = 'u-test-mv-owner';
+  const member = 'u-test-mv-member';
+  const ts = new Date().toISOString();
+  db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
+  db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner, member);
+  try {
+    db.prepare("INSERT INTO users (id,name,role,created_at) VALUES (?,?,'member',?)").run(owner, '物化负责人', ts);
+    db.prepare("INSERT INTO users (id,name,role,created_at) VALUES (?,?,'member',?)").run(member, '物化成员', ts);
+    db.prepare('INSERT INTO projects (id,name,code_prefix,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?)')
+      .run(pid, '物化测试项目', 'MV', owner, '[]', ts);
+    let rows = db.prepare('SELECT user_id,source FROM project_members WHERE project_id=? ORDER BY source').all(pid) as { user_id: string; source: string }[];
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0], { user_id: owner, source: 'owner' });
+
+    db.prepare('UPDATE projects SET member_ids=? WHERE id=?').run(JSON.stringify([member]), pid);
+    rows = db.prepare('SELECT user_id,source FROM project_members WHERE project_id=? ORDER BY source').all(pid) as { user_id: string; source: string }[];
+    assert.equal(rows.length, 2);
+    assert.ok(rows.some((r) => r.user_id === member && r.source === 'member'));
+    assert.ok(visibleProjectIds({ id: member, name: '物化成员', role: 'member' } as Parameters<typeof visibleProjectIds>[0]).includes(pid));
+
+    rebuildProjectMembers();
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM project_members WHERE project_id=?').get(pid) as { n: number }).n, 2);
+  } finally {
+    db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner, member);
+  }
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM project_members WHERE project_id=?').get(pid) as { n: number }).n, 0);
+});
+
+test('周期任务日期计算始终前进', () => {
+  type Row = Parameters<typeof nextRecurrenceDate>[0];
+  const base = (patch: Partial<Row> = {}) => ({
+    rule: 'daily', interval: 1, weekdays: '[]', month_day: null, start_date: '2026-01-01',
+    ...patch,
+  } as unknown as Row);
+  assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDays('2024-02-28', 1), '2024-02-29');
+  assert.equal(nextRecurrenceDate({ ...base(), rule: 'daily' }, '2026-03-01'), '2026-03-02');
+  assert.equal(nextRecurrenceDate({ ...base(), rule: 'daily', interval: 3 }, '2026-03-01'), '2026-03-04');
+  assert.equal(nextRecurrenceDate({ ...base(), rule: 'weekdays' }, '2026-12-25'), '2026-12-28');
+  assert.equal(nextRecurrenceDate({ ...base(), rule: 'weekly' }, '2026-03-01'), '2026-03-08');
+  for (const rule of ['weekly', 'monthly', 'weekdays', 'custom'] as const) {
+    const next = nextRecurrenceDate({ ...base(), rule, weekdays: '[1,3,5]' }, '2026-03-01');
+    assert.match(next, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(next > '2026-03-01', `${rule} 必须前进`);
+  }
+});
+
+test('通知偏好：时钟校验、静音类型与渠道开关', () => {
+  assert.equal(validClock('23:59'), true);
+  assert.equal(validClock('24:00'), false);
+  const uid = 'u-test-notify-prefs';
+  db.prepare('DELETE FROM user_notification_preferences WHERE user_id=?').run(uid);
+  try {
+    assert.deepEqual(notificationPreferences(uid), { channels: { inbox: true, wecom: true }, mutedTypes: [], quietHours: null });
+    assert.equal(shouldNotify(uid, 'STATUS_CHANGED'), true);
+    db.prepare('INSERT INTO user_notification_preferences (user_id,channels,muted_types,quiet_hours,updated_at) VALUES (?,?,?,?,?)')
+      .run(uid, '{"inbox":false,"wecom":true}', '["STATUS_CHANGED"]', null, new Date().toISOString());
+    assert.equal(notificationPreferences(uid).channels.inbox, false);
+    assert.deepEqual(notificationPreferences(uid).mutedTypes, ['STATUS_CHANGED']);
+    assert.equal(shouldNotify(uid, 'STATUS_CHANGED'), false);
+    assert.equal(shouldNotify(uid, 'STATUS_CHANGED', 'wecom'), false);
+  } finally {
+    db.prepare('DELETE FROM user_notification_preferences WHERE user_id=?').run(uid);
+  }
+});
+
+test('限流、访问日志与 SSE 事件总线', () => {
+  const key = `test:${Date.now()}:limit`;
+  assert.equal(limited(key, 2), false);
+  assert.equal(limited(key, 2), false);
+  assert.equal(limited(key, 2), true);
+  assert.ok(Array.isArray(recentAccessLogs(5)));
+  assert.ok(Array.isArray(recentAccessLogs(5, true)));
+  const before = liveStats().buffered;
+  publish('task', 'POST /api/tasks', { path: '/api/tasks' }, ['u-nobody']);
+  assert.ok(liveStats().buffered >= before);
+});
+
+test('通知偏好全链路：静音类型阻止单条与批量提醒，筛选下推与分页 total 一致', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { extensions } = await import('../server/routes/extensions.ts');
+  const a = { id: 'u-pref-a', name: '偏好甲', role: 'admin' as const };
+  const b = { id: 'u-pref-b', name: '偏好乙', role: 'member' as const };
+  const pid = 'p-pref-test';
+  const ts = new Date().toISOString();
+  const insertUser = 'INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)';
+  db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
+  db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
+  db.prepare('DELETE FROM user_notification_preferences WHERE user_id=?').run(b.id);
+  db.prepare(insertUser).run(a.id, a.name, 'pref_a', a.role, null, '[]', ts);
+  db.prepare(insertUser).run(b.id, b.name, 'pref_b', b.role, null, '[]', ts);
+  db.prepare('INSERT INTO projects (id,name,code_prefix,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?)')
+    .run(pid, '偏好测试项目', 'PREF', a.id, JSON.stringify([a.id, b.id]), ts);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = a; next(); });
+  app.use('/api', api, extensions);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = async (method: string, url: string, body?: unknown) => {
+    const res = await fetch(`${base}${url}`, {
+      method, headers: { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return await res.json() as { code: number; data: Record<string, unknown> & { id?: string } };
+  };
+  const inboxCount = (type: string) => (db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id=? AND type=?')
+    .get(b.id, type) as { n: number }).n;
+  const setPref = (muted: string[]) => db.prepare(`INSERT INTO user_notification_preferences
+    (user_id,channels,muted_types,quiet_hours,updated_at) VALUES (?,?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET muted_types=excluded.muted_types, updated_at=excluded.updated_at`)
+    .run(b.id, '{"inbox":true,"wecom":false}', JSON.stringify(muted), null, ts);
+
+  try {
+    // 静音 ASSIGNED：单条建任务与批量指派都不应写收件箱
+    setPref(['ASSIGNED', 'STATUS_CHANGED']);
+    const t1 = await call('POST', '/tasks', { projectId: pid, title: '静音指派任务', assigneeId: b.id });
+    assert.equal(t1.code, 0);
+    assert.equal(inboxCount('ASSIGNED'), 0);
+    const batch = await call('POST', '/tasks/batch', { ids: [t1.data.id], patch: { status: 'IN_PROGRESS' } });
+    assert.equal(batch.code, 0);
+    assert.equal(inboxCount('STATUS_CHANGED'), 0);
+
+    // 取消静音后恢复写入
+    setPref([]);
+    const t2 = await call('POST', '/tasks', { projectId: pid, title: '可提醒指派任务', assigneeId: b.id, dueDate: '2020-01-01' });
+    assert.equal(t2.code, 0);
+    assert.equal(inboxCount('ASSIGNED'), 1);
+    await call('POST', '/tasks/batch', { ids: [t1.data.id], patch: { status: 'DONE' } });
+    assert.equal(inboxCount('STATUS_CHANGED'), 1);
+
+    // 筛选下推与分页 total 同口径
+    const overdue = await call('GET', '/projects/' + pid + '/tasks?quick=overdue&limit=1&offset=0');
+    assert.equal(overdue.data.total, 1);
+    assert.equal((overdue.data.items as unknown[]).length, 1);
+    assert.equal((overdue.data.items as { id: string }[])[0].id, t2.data.id);
+    const searched = await call('GET', '/projects/' + pid + '/tasks?q=' + encodeURIComponent('指派任务') + '&limit=10');
+    assert.equal(searched.data.total, 2);
+    assert.equal(searched.data.hasMore, false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.prepare('DELETE FROM inbox WHERE user_id=?').run(b.id);
+    db.prepare('DELETE FROM user_notification_preferences WHERE user_id=?').run(b.id);
+    db.prepare('DELETE FROM activities WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM tasks WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
   }
 });
