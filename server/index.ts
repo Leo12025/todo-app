@@ -11,6 +11,7 @@ import { analytics } from './routes/analytics.js';
 import { home } from './routes/home.js';
 import { messageCenter } from './messageCenter.js';
 import { authRoutes } from './routes/auth.js';
+import { brandRoutes } from './routes/brand.js';
 import { wecomRoutes } from './routes/wecom.js';
 import { tagRoutes } from './routes/tags.js';
 import { recordRoutes } from './routes/records.js';
@@ -59,6 +60,8 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.use(express.json({ limit: '2mb' }));
+// 品牌图标 / manifest 按 app_config 实时渲染，须放在 /api 鉴权与静态资源之前
+app.use('/brand', brandRoutes);
 // 认证接口公开（登录/二维码/回调/绑定），业务接口统一鉴权
 app.use('/api/auth', authRoutes);
 // 企微 API 接收回调由企微服务器无 Cookie 访问，必须放在 /api 鉴权之前
@@ -154,7 +157,7 @@ if (isProd) {
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api/')) return res.status(404).json({ code: 404, data: null, message: '接口不存在' });
     // 静态资源类路径不存在时返回 404，避免 SPA 回退返回 index.html 干扰域名校验与探针
-    if (req.path.startsWith('/.well-known/') || /\.(txt|json|xml|csv|pdf|png|jpe?g|gif|webp|svg|ico|woff2?)$/i.test(req.path)) {
+    if (req.path.startsWith('/.well-known/') || /\.(txt|json|xml|csv|pdf|png|jpe?g|gif|webp|svg|ico|woff2?|webmanifest)$/i.test(req.path)) {
       return res.status(404).end();
     }
     res.sendFile(path.join(webDir, 'index.html'));

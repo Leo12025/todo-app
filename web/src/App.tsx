@@ -10,7 +10,7 @@ import { MyTasksPage, type MyTaskFilter } from './pages/MyTasks';
 import { ProjectsPage, UsersPage } from './pages/Admin';
 import { PersonalPage } from './pages/Personal';
 import { LoginPage, BindPage, type MeUser } from './pages/Auth';
-import { BrandLogo } from './components/BrandLogo';
+import { BrandLogo, applyBrandChrome } from './components/BrandLogo';
 import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
@@ -164,6 +164,12 @@ export default function App() {
   const [collections, setCollections] = useState<ProjectCollection[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [config, setConfig] = useState<AppConfig | null>(null);
+  // 品牌名/主色随后台配置变化（含设置页保存后），同步标签标题与移动端主题色
+  const brandName = config?.brand.name;
+  const brandColor = config?.brand.primaryColor;
+  useEffect(() => {
+    if (brandName || brandColor) applyBrandChrome({ name: brandName, primaryColor: brandColor });
+  }, [brandName, brandColor]);
   const [projectId, setProjectId] = useState('');
   const projectIdRef = useRef('');
   projectIdRef.current = projectId;

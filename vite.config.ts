@@ -28,6 +28,8 @@ export default defineConfig({
       // SSE 长连接：关闭代理超时，避免 60s 后被断开
       '/api': { target: API_PROXY_TARGET, changeOrigin: true, timeout: 0, proxyTimeout: 0 },
       '/uploads': { target: API_PROXY_TARGET, changeOrigin: true },
+      // 品牌图标 / manifest 由服务端按配置渲染，开发模式需一并代理，避免被 Vite SPA 兜底返回 index.html
+      '/brand': { target: API_PROXY_TARGET, changeOrigin: true },
     },
   },
 });

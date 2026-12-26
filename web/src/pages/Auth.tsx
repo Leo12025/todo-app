@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { api } from '../api';
-import { BrandLogo } from '../components/BrandLogo';
+import { BrandLogo, applyBrandChrome } from '../components/BrandLogo';
 import type { ApiResponse } from '@shared/types';
 
 export interface MeUser {
@@ -18,6 +18,8 @@ async function raw<T>(path: string, body: unknown): Promise<T> {
 }
 
 export function AuthShell({ children, subtitle, brand }: { children: React.ReactNode; subtitle: string; brand: typeof brandFallback }) {
+  // 登录 / 绑定页同样跟随品牌配置；图标由 /brand/favicon.svg 在服务端实时渲染
+  useEffect(() => applyBrandChrome(brand), [brand.name, brand.primaryColor]);
   return (
     <div className="auth-page" style={{ '--primary': brand.primaryColor } as CSSProperties}>
       <div className="auth-left">
