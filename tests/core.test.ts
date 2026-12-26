@@ -28,6 +28,11 @@ import { addDays, nextRecurrenceDate } from '../server/recurrence.ts';
 import { validClock, notificationPreferences, shouldNotify } from '../server/messageCenter.ts';
 import { limited, recentAccessLogs } from '../server/hardening.ts';
 import { publish, liveStats } from '../server/events.ts';
+import { canViewTask, visibleTaskWhere, SENSITIVITIES } from '../server/visibility.ts';
+import { encodeTaskCursor, decodeTaskCursor, taskCursorCondition, cursorResult } from '../server/pagination.ts';
+import { userNameMap } from '../server/eventFold.ts';
+import { invalidateReportCache } from '../server/reports.ts';
+import { distributedLimited, distributedStatus } from '../server/distributed.ts';
 import type { Request } from 'express';
 
 test('业务时区自然日与去重起点一致', () => {
@@ -1194,5 +1199,114 @@ test('通知偏好全链路：静音类型阻止单条与批量提醒，筛选�
     db.prepare('DELETE FROM tasks WHERE project_id=?').run(pid);
     db.prepare('DELETE FROM projects WHERE id=?').run(pid);
     db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
+  }
+});
+
+test('游标分页编解码、keyset 条件与分布式回退', async () => {
+  const c = encodeTaskCursor({ id: 't-1', due: '2026-12-30' });
+  assert.deepEqual(decodeTaskCursor(c), { id: 't-1', due: '2026-12-30' });
+  assert.equal(decodeTaskCursor('not-a-cursor'), null);
+  assert.deepEqual(taskCursorCondition({ id: 't-1', due: null }),
+    { sql: ' AND t.due_date IS NULL AND t.id > ?', params: ['t-1'] });
+  assert.equal(taskCursorCondition({ id: 't-1', due: '2026-12-30' }).params.length, 3);
+  const rows = [{ id: 'a', dueDate: '2026-01-01' }, { id: 'b', dueDate: null }, { id: 'c', dueDate: '2026-01-02' }];
+  const page = cursorResult(rows, 1);
+  assert.equal(page.items.length, 1);
+  assert.equal(page.hasMore, true);
+  assert.deepEqual(decodeTaskCursor(page.nextCursor!), { id: 'a', due: '2026-01-01' });
+  assert.equal(distributedStatus().enabled, false);
+  assert.equal(await distributedLimited('test:fallback', 10), null);
+  assert.equal(invalidateReportCache(), undefined);
+});
+
+test('事件折叠预取用户名映射', () => {
+  const map = userNameMap(['u-admin', null, 'u-not-exist']);
+  assert.equal(map.get('u-admin'), 'admin');
+  assert.equal(map.has('u-not-exist'), false);
+  const folded = foldActivities([
+    { id: 'a1', type: 'STATUS_CHANGED', actor_id: 'u-admin', created_at: new Date().toISOString(), payload: JSON.stringify({ from: 'TODO', to: 'DONE' }) },
+  ], map);
+  assert.ok(folded.length > 0);
+  assert.ok(JSON.stringify(folded).includes('admin') || JSON.stringify(folded).includes('TODO'));
+});
+
+test('字段级权限：敏感任务隔离、显式授权与游标翻页', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const owner = { id: 'u-sec-owner', name: '权限负责人', role: 'admin' as const };
+  const member = { id: 'u-sec-member', name: '权限成员', role: 'member' as const };
+  const pid = 'p-sec-test';
+  const ts = new Date().toISOString();
+  const insertUser = 'INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)';
+  db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
+  db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner.id, member.id);
+  db.prepare('DELETE FROM task_viewers WHERE task_id IN (SELECT id FROM tasks WHERE project_id=?)').run(pid);
+  db.prepare(insertUser).run(owner.id, owner.name, 'sec_owner', owner.role, null, '[]', ts);
+  db.prepare(insertUser).run(member.id, member.name, 'sec_member', member.role, null, '[]', ts);
+  db.prepare('INSERT INTO projects (id,name,code_prefix,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?)')
+    .run(pid, '权限测试项目', 'SEC', owner.id, JSON.stringify([owner.id, member.id]), ts);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = req.header('x-test-actor') === member.id ? member : owner; next(); });
+  app.use('/api', api);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = async (method: string, url: string, body?: unknown, actor = owner.id) => {
+    const res = await fetch(`${base}${url}`, {
+      method, headers: { 'content-type': 'application/json', 'x-test-actor': actor },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() as { code: number; data: Record<string, unknown> & { id?: string } } };
+  };
+  try {
+    assert.equal(SENSITIVITIES.has('confidential'), true);
+    const normal = await call('POST', '/tasks', { projectId: pid, title: '普通任务', dueDate: '2026-12-30' });
+    const secret = await call('POST', '/tasks', { projectId: pid, title: '机密任务', dueDate: '2026-12-31', sensitivity: 'confidential' });
+    assert.equal(normal.json.code, 0);
+    assert.equal(secret.json.code, 0);
+    const sid = secret.json.data.id!;
+
+    // 普通成员看不到机密任务（列表、详情、字段级 SQL 条件）
+    const memberList = await call('GET', `/projects/${pid}/tasks?limit=100`, undefined, member.id);
+    assert.equal((memberList.json.data.items as unknown[]).length, 1);
+    assert.equal((await call('GET', `/tasks/${sid}`, undefined, member.id)).status, 403);
+    const cond = visibleTaskWhere(member, 't');
+    const visibleIds = (db.prepare(`SELECT t.id FROM tasks t WHERE t.project_id=? AND t.deleted_at IS NULL ${cond.sql}`)
+      .all(pid, ...cond.params) as { id: string }[]).map((r) => r.id);
+    assert.equal(visibleIds.includes(sid), false);
+    assert.equal(canViewTask(member, { id: sid, sensitivity: 'confidential' }, db.prepare('SELECT * FROM projects WHERE id=?').get(pid) as never), false);
+
+    // 显式授权后可见；降级 normal 后清空授权
+    const grant = await call('PUT', `/tasks/${sid}/visibility`, { sensitivity: 'confidential', viewerIds: [member.id] });
+    assert.equal(grant.json.code, 0);
+    assert.equal((await call('GET', `/tasks/${sid}`, undefined, member.id)).status, 200);
+    const downgrade = await call('PUT', `/tasks/${sid}/visibility`, { sensitivity: 'normal', viewerIds: [member.id] });
+    assert.equal(downgrade.json.code, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM task_viewers WHERE task_id=?').get(sid) as { n: number }).n, 0);
+
+    // 游标分页：两条任务按 (due_date, id) 顺序无重复翻完
+    const first = await call('GET', `/projects/${pid}/tasks?limit=1&cursor=${encodeURIComponent(encodeTaskCursor({ id: '', due: '' }))}`);
+    assert.equal(first.json.code, 0);
+    assert.equal((first.json.data as { items: unknown[] }).items.length, 1);
+    assert.equal((first.json.data as { hasMore: boolean }).hasMore, true);
+    const next = (first.json.data as { nextCursor: string }).nextCursor;
+    const second = await call('GET', `/projects/${pid}/tasks?limit=1&cursor=${encodeURIComponent(next)}`);
+    assert.equal((second.json.data as { items: unknown[] }).items.length, 1);
+    assert.notEqual((second.json.data as { items: { id: string }[] }).items[0].id,
+      (first.json.data as { items: { id: string }[] }).items[0].id);
+    assert.equal((second.json.data as { hasMore: boolean }).hasMore, false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.prepare('DELETE FROM task_viewers WHERE task_id IN (SELECT id FROM tasks WHERE project_id=?)').run(pid);
+    db.prepare('DELETE FROM activities WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM tasks WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner.id, member.id);
   }
 });

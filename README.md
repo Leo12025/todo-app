@@ -44,6 +44,9 @@ cp .env.example .env
 | `TZ` | `Asia/Shanghai` | 业务时区；提醒、日报与统计统一按此时区计算自然日 |
 | `TRUST_PROXY` | `0` | 可信反向代理跳数；设为 `1` 等正整数后才采信 `X-Forwarded-Proto` 判断 Cookie `secure` |
 | `TODO_DATA_DIR` | `data` | 数据目录覆盖（供单元测试隔离数据库，`npm test` 使用 `data/.test-run`） |
+| `REDIS_URL` | 空 | 多实例部署时共享写限流与 SSE 事件广播（零新增依赖的最小 RESP 客户端）；留空回退进程内实现，会话已存 SQLite |
+| `BACKUP_REMOTE_DIR` | 空 | 异地备份目录（挂载卷/NFS），每次备份后自动复制数据库与附件目录 |
+| `BACKUP_REMOTE_CMD` | 空 | 自定义异地同步命令模板（不经 shell），支持 `{file}` / `{attachments}` 占位符 |
 | `NODE_ENV` | 由脚本设置 | `npm start` 自动设为 `production` |
 
 **两种运行方式**
@@ -71,7 +74,7 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 
 ## 首次运行
 
-- 自动建库 `data/todo.db`，执行 `server/migrations/*.sql`（001–018，带 checksum 校验防止历史迁移被篡改），只写入**系统默认值**：`app_config` 一条 + 1 个内置管理员账号。不导入任何项目、任务、留言等业务数据。
+- 自动建库 `data/todo.db`，执行 `server/migrations/*.sql`（001–019，带 checksum 校验防止历史迁移被篡改），只写入**系统默认值**：`app_config` 一条 + 1 个内置管理员账号。不导入任何项目、任务、留言等业务数据。
 - 服务提供 `GET /api/health` 健康检查（数据库连通性、迁移版本、实时连接数）；`npm run build` 串联 `tsc --noEmit`，`npm test` 运行核心纯函数回归测试，`npm run check` 一次跑完类型检查、单测与构建（CI 用同一条命令）。
 - 首次打开跳转登录页，登录后进入**工作台**（`/`）。内置管理员：`admin`（显示名同为 `admin`），开发环境初始密码 `123456`；生产环境未配置 `DEFAULT_PASSWORD` 时自动生成随机密码保存到 `data/.initial-password` 并在启动日志提示（scrypt 哈希存储）；登录后请到「成员管理」改名/改密并添加真实成员。
 - 企业微信登录：未配置凭据且 `DEMO_MODE` 开启时走演示扫码（三个白名单模拟身份）；已配置真实 CorpID/AgentID/Secret 时走官方 OAuth 二维码，回调校验一次性 `state`。回调 URL 由 `PUBLIC_BASE_URL` 推导，线上须与企微后台可信域名保持一致；token 缓存绑定当前 CorpID/Secret（更换凭据即时失效），失败时按凭据错误、扫码凭证失效、非企业成员（仅返回 OpenId）分类提示，并在服务端记录 `[wecom] getuserinfo failed` 日志便于排查 errcode；返回 60020 时登录页会直接提示把 `from ip` 中的出口公网 IP 加入企微应用「企业可信 IP」。
@@ -142,7 +145,8 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 权限关联同步 | ✅ | `projects.member_ids` 为可见性真相源，`users.project_ids` 为成员页展示字段，所有成员/项目变更双向同步；迁移 008 重建历史关联，删除成员时保护项目/合集负责人并清理残留 |
 | 任务级写权限 | ✅ | 管理员、项目负责人、项目成员、所属合集负责人均可操作项目内任务；项目设置/可见性/结项仍限管理员或项目负责人，结项项目只读 |
 | 实时协作 | ✅ | `GET /api/events` SSE 长连接，成功写操作自动广播 `task/inbox/message/config/project` 事件（`server/events.ts`），前端 800ms 合并节流刷新、页面重新可见时补刷，支持 `Last-Event-ID` 断线补发；`features.realtime` 可关闭 |
-| 统一分页 | ✅ | `server/pagination.ts` 统一 `limit/offset` 协议（上限 500），传参数返回 `{items,total,limit,offset,hasMore}`，不传保持原数组兼容；项目任务页搜索/快捷筛选/标签筛选与页码下推服务端（`quick`/`q`/`tagIds`），`total` 与筛选同口径；前端提供每页 100/200/500/1000 与上一页/下一页，>60 条启用动态行高虚拟滚动（`VirtualList` 用 ResizeObserver 测量分组头与任务行） |
+| 统一分页 | ✅ | `server/pagination.ts` 统一 `limit/offset` 协议（上限 500），传参数返回 `{items,total,limit,offset,hasMore}`，不传保持原数组兼容；项目任务页搜索/快捷筛选/标签筛选与页码下推服务端（`quick`/`q`/`tagIds`），`total` 与筛选同口径；前端提供每页 100/200/500/1000 与上一页/下一页，>60 条启用动态行高虚拟滚动（`VirtualList` 用 ResizeObserver 测量分组头与任务行）；同时支持 `?cursor=` keyset 游标分页（按 `due_date,id` 不跑 COUNT，前端「游标模式」可切换，适合超深翻页） |
+| 字段级权限 | ✅ | 迁移 019 新增 `tasks.sensitivity`（normal/sensitive/confidential）与 `task_viewers` 显式授权；`normal` 完全兼容既有行为，`sensitive` 仅管理员/项目负责人/创建人/负责人/授权人可见，`confidential` 仅管理员/项目负责人/授权人可见；`visibleTaskWhere` 统一覆盖任务列表、详情、聚合、搜索、日历、报表、笔记关联、附件、回收站、导入导出与依赖校验，任务详情可设置级别与授权成员，写操作同样受可见范围约束 |
 | 规模扩展性 | ✅ | `project_members` 物化关系表 + 018 触发器自动对账，替代 `json_each` 与逐项目权限查询；017 补齐 `created_at/completed_at/project_sort/activities_project` 等索引；工作台、`/tasks/my`、报表、笔记、会话、标签推荐消除 N+1 与全表扫描 |
 | 任务并发安全 | ✅ | `tasks.version` 乐观锁（版本不一致返回 409），`PATCH /tasks/:id` 主更新/审计/收件箱/标签同事务；脏 `payload` 的 `JSON.parse` 统一走 `safeJson` |
 | 回收站 | ✅ | 删除任务改为软删（`deleted_at/deleted_by`），全链路查询过滤；设置页「回收站」可查看/恢复/彻底删除/清空，按 `features.trashRetentionDays` 自动清理，彻底删除时事务内清理关联行与附件文件 |
@@ -153,6 +157,9 @@ PUBLIC_BASE_URL=https://todo.example.com   # 企微回调等绝对地址
 | 可观测性 | ✅ | `access_logs` 记录请求 ID/耗时/状态码，慢请求日志与 `GET /api/system/observability`（管理员）汇总实时连接数、慢请求、表计数与迁移版本；30 天自动清理 |
 | 安全防护 | ✅ | 安全响应头（CSP/HSTS/X-Frame-Options/nosniff，开发模式放行 Vite）、跨站 Origin 兜底、全局写接口限流与昂贵接口分类限额、遥测 payload 结构/深度/大小校验、`/api/stats` 不再向成员下发全系统名册、生产随机初始密码 |
 | 暗色模式与无障碍 | ✅ | 顶栏主题切换 + 跟随 `prefers-color-scheme`、`prefers-reduced-motion`、`100dvh`；弹窗焦点陷阱与焦点归还、listbox 键盘导航、虚拟滚动、拖拽的触屏/键盘替代菜单、骨架屏与可重试错误态 |
+| 移动端拍照上传 | ✅ | 任务详情附件区提供「拍照上传」（`accept="image/*" capture="environment"`），复用现有鉴权、20MB 与魔数校验，小屏突出显示且触控目标 ≥44px |
+| 报表缓存与事件折叠 | ✅ | `eventFold.ts` 支持批量预取用户名映射，消除逐活动查库；`reports.ts` 对原始聚合结果做 60s/100 条有界缓存（键含可见项目与字段权限指纹），保存报告时失效，裁剪仍按用户实时处理 |
+| 分布式适配与异地备份 | ✅ | `server/distributed.ts` 零新增依赖实现最小 RESP 客户端，配置 `REDIS_URL` 后跨实例共享写限流与 SSE 广播，故障自动降级内存；备份完成后按 `BACKUP_REMOTE_DIR` / `BACKUP_REMOTE_CMD` 复制数据库与附件到异地，失败仅告警不影响本地备份 |
 | 深链与多端同步 | ✅ | 视图模式/筛选/任务详情同步到 URL，`popstate` 恢复，任务 `?task=` 深链可复制分享；`api.ts` 支持 signal/超时/GET 去重与一次重试、中文错误文案、401 回跳地址 |
 
 ### 标签、可见性、结项与 AI
@@ -209,7 +216,8 @@ server/wecomWorkbench.ts 企微工作台关键数据计算、模板设置与按�
 server/passwordCode.ts   企微验证码生成、哈希存储、发送与一次性校验
 server/pagination.ts 统一分页协议、限量常量与安全 JSON 解析
 server/hardening.ts   安全响应头、跨站 Origin 兜底、限流、请求 ID/耗时访问日志
-server/events.ts      SSE 事件总线与 GET /api/events（写操作自动广播、断线补发）
+server/distributed.ts  可选 Redis 限流/事件总线（最小 RESP 客户端）与异地备份复制
+server/events.ts      SSE 事件总线与 GET /api/events（写操作自动广播、断线补发、跨实例转发）
 server/recurrence.ts  周期任务规则 CRUD 与按业务时区的下一次日期计算
 server/routes/system.ts 回收站/导入导出/备份恢复/通知偏好/可观测性
 server/routes/        API 路由（index + social + extensions + analytics + auth + home + tags + records + ai + collections + personal + reports + notes + wecom + system）
@@ -218,7 +226,7 @@ server/tags.ts        标签种子、旧标签迁移、任务标签全量覆盖�
 server/visibility.ts  项目与合集可见性、读写权限统一判定与路由守卫
 server/ai/provider.ts OpenAI 兼容协议适配器（环境变量密钥、超时、JSON 输出校验）
 server/jobs.ts        node-cron 4 定时任务（提醒/日报/备份含附件/周期任务/回收站与日志清理）
-server/migrations/    SQL 迁移（001–018：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum/企微绑定 state/工作台个人布局偏好/改密验证码/报告归档/笔记与版本/规模扩展与新功能表及索引/project_members 自动对账触发器）
+server/migrations/    SQL 迁移（001–019：标签/可见性/结项/AI 任务表/项目合集/权限关联修复/个人空间与前缀唯一/任务分组/完整性索引与迁移 checksum/企微绑定 state/工作台个人布局偏好/改密验证码/报告归档/笔记与版本/规模扩展与新功能表及索引/project_members 自动对账触发器/字段级权限与授权表）
 web/src/api.ts        fetch 封装（signal/超时/GET 去重与重试/401 回跳/中文错误文案）
 web/src/hooks/        useLiveEvents（SSE 节流刷新与可见性补刷）
 web/src/App.tsx       主界面（导航/路由/任务列表/详情/按分组看板/深链/主题）
@@ -320,11 +328,10 @@ npm run dev
 
 ## 待办
 
-剩余项均需外部条件或属于长期增强，不阻塞日常使用：
+剩余项均需真机或特定部署规模，不阻塞日常使用：
 
-- 企微真实凭据上线核对：在设置页填入 CorpID/AgentID/Secret（以及「接收消息 → API 接收」的 Token/EncodingAESKey），配置 `PUBLIC_BASE_URL` 为公网域名并与企微后台可信域名一致（静默授权、扫码登录与工作台跳转均依赖该域名），将服务器出口公网 IP 加入「企业可信 IP」（errcode 60020）；如需卡片点选回调，开启「接收消息 → API 接收」并指向 `${PUBLIC_BASE_URL}/api/wecom/callback`；若 OAuth 仍失败按 `[wecom] getuserinfo failed` 日志排查
-- 企微工作台自定义展示：企微后台「应用管理 → 应用 → 工作台自定义展示」启用，系统设置页配置关键数据项并点「设置模板并同步」（`set_workbench_template` + `set_workbench_data`）；应用主页设为 `https://todo.matu-niuniu.com` 并配置可信域名，点击关键数据即可跳回本系统。企微服务端无「创建待办」接口（仅 JS-SDK `ww.createTodo` 前端调起），因此本系统以关键数据型展示待办数量为主
-- 移动端拍照上传（手机/平板两套 UI 与底部导航已可用，拍照需真机调试）
-- 字段级权限（敏感任务可见范围，当前项目成员可见即可）
-- 异地备份与部署编排：`.github/workflows/ci.yml` 已覆盖类型检查、单测、构建与健康探针，设置页已提供含附件的备份/恢复与可观测性入口；异地容灾、多实例部署与限流/会话的分布式存储仍需按实际部署环境补齐
-- 千万级数据的游标分页（当前已做到筛选下推 + `limit/offset` + 虚拟滚动/翻页 UI，超深翻页需切换游标）与报表预聚合/物化视图
+- 移动端拍照真机核验：拍照上传入口与服务端魔数校验已就绪，需在 iOS / Android 真机验证 HEIC 兼容、EXIF 方向与 20MB 上限提示
+- 报表增量物化视图：当前已做到条件聚合 + 60s 有界缓存 + 事件折叠批量取用户名，超大数据量下可进一步引入按周期增量预聚合表
+- 分库多实例的会话共享：当前会话存于 SQLite `sessions` 表，多实例共享同一数据库即可；若按库拆分需为会话增加 Redis 存储
+- 历史已固化 `project_records` 快照的按读取者二次脱敏（结项与实时预览的 `buildPayload` 已按操作者过滤）
+- 千万级任务下的端到端压测与只读副本、数据库分区策略
