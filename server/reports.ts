@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { db } from './db.js';
 import { businessDayStartIso, businessToday } from './env.js';
 import { addCalendarDays } from '@shared/datePhrase';
-import { visibleProjectIds } from './visibility.js';
-import { foldActivities, userName } from './eventFold.js';
+import { visibleProjectIds, visibleTaskWhere } from './visibility.js';
+import { foldActivities, userName, userNameMap } from './eventFold.js';
 import { pushWecom, reportDeepLink } from './wecomPush.js';
 import { safeJson } from './pagination.js';
 import type { AuthUser } from './auth.js';
@@ -11,13 +12,55 @@ import type { ReportPayload, ReportPeriodType, ReportRecord } from '@shared/type
 const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
 const LABEL: Record<ReportPeriodType, string> = { day: '日报', week: '周报', month: '月报' };
-// foldActivities 每条活动会查一次用户名，限制输入规模避免逐条放大
+// 活动流上限，避免单次报告展开过多历史事件
 const ACTIVITY_LIMIT = 600;
 const IN_CHUNK = 400;
+const CACHE_TTL_MS = 60_000;
+const CACHE_MAX = 100;
 
 /** IN 查询分块，避免超出 SQLite 变量上限 */
 function chunked<T>(list: T[], fn: (chunk: T[]) => void) {
   for (let i = 0; i < list.length; i += IN_CHUNK) fn(list.slice(i, i + IN_CHUNK));
+}
+
+/** 字段级过滤条件，或直接传 user 由内部调用 visibleTaskWhere */
+export type TaskFilterInput = { sql: string; params: string[] } | AuthUser | undefined;
+export function resolveTaskFilter(input?: TaskFilterInput, alias = 't'): { sql: string; params: string[] } {
+  if (!input) return { sql: '', params: [] };
+  if ('sql' in input) return input;
+  return visibleTaskWhere(input, alias);
+}
+
+// ---------- 报表原始聚合缓存（仅缓存未裁剪结果，用户视图仍由 sanitizeReport 裁剪） ----------
+const reportCache = new Map<string, { expires: number; payload: ReportPayload }>();
+
+/** 任务/授权/活动/记录单/项目可见性变化时自动失效缓存 */
+function cacheVersion(): string {
+  const fp = db.prepare(`SELECT
+    (SELECT COUNT(*) FROM tasks) AS tasks,
+    (SELECT MAX(updated_at) FROM tasks) AS tasksUpdated,
+    (SELECT GROUP_CONCAT(id || ':' || sensitivity || ':' || updated_at, ',')
+      FROM (SELECT id, sensitivity, updated_at FROM tasks WHERE sensitivity <> 'normal' ORDER BY id)) AS sensitive,
+    (SELECT GROUP_CONCAT(task_id || ':' || user_id, ',')
+      FROM (SELECT task_id, user_id FROM task_viewers ORDER BY task_id, user_id)) AS viewers,
+    (SELECT COUNT(*) FROM activities) AS activities,
+    (SELECT MAX(created_at) FROM activities) AS activitiesCreated,
+    (SELECT COUNT(*) FROM project_records) AS records,
+    (SELECT MAX(generated_at) FROM project_records) AS recordsGenerated,
+    (SELECT MAX(visibility_updated_at) FROM projects) AS projectsVisibility`).get() as Record<string, unknown>;
+  return createHash('sha1').update(JSON.stringify(fp)).digest('hex');
+}
+
+export function invalidateReportCache(): void {
+  reportCache.clear();
+}
+
+function cacheSet(key: string, payload: ReportPayload): void {
+  if (reportCache.size >= CACHE_MAX) {
+    const oldest = reportCache.keys().next().value;
+    if (oldest !== undefined) reportCache.delete(oldest);
+  }
+  reportCache.set(key, { expires: Date.now() + CACHE_TTL_MS, payload: structuredClone(payload) });
 }
 
 export function periodWindow(type: ReportPeriodType, at: Date = new Date()) {
@@ -55,8 +98,9 @@ function rangeIso(from: string, toExclusive: string): [string, string] {
 }
 
 /** 遗留问题闭环率：历次记录单中带 taskId 的遗留项，在当前已完成的比例 */
-export function leftoverClosure(visible: string[]) {
+export function leftoverClosure(visible: string[], taskFilter?: TaskFilterInput) {
   if (!visible.length) return { total: 0, closed: 0, rate: 0 };
+  const vf = resolveTaskFilter(taskFilter);
   const inSql = visible.map(() => '?').join(',');
   const rows = db.prepare(`SELECT payload_json FROM project_records WHERE project_id IN (${inSql})`).all(...visible) as { payload_json: string }[];
   const ids = new Set<string>();
@@ -72,8 +116,8 @@ export function leftoverClosure(visible: string[]) {
   chunked(list, (chunk) => {
     const ph = chunk.map(() => '?').join(',');
     const agg = db.prepare(`SELECT COUNT(*) AS existing,
-        SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done
-      FROM tasks WHERE deleted_at IS NULL AND id IN (${ph})`).get(...chunk) as { existing: number; done: number | null };
+        SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done
+      FROM tasks t WHERE t.deleted_at IS NULL AND t.id IN (${ph})${vf.sql}`).get(...chunk, ...vf.params) as { existing: number; done: number | null };
     existing += agg.existing;
     closed += agg.done ?? 0;
   });
@@ -82,9 +126,20 @@ export function leftoverClosure(visible: string[]) {
 }
 
 /** 统一报告聚合：日/周/月共用同一口径，与 /stats 一致 */
-export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all', at: Date = new Date()): ReportPayload {
+export function buildReport(
+  type: ReportPeriodType, user: AuthUser, scope = 'all', at: Date = new Date(),
+  taskFilter?: TaskFilterInput,
+): ReportPayload {
   const win = periodWindow(type, at);
   const visible = visibleProjectIds(user);
+  const vf = resolveTaskFilter(taskFilter);
+  const cacheKey = [
+    type, win.key, scope, user.role, user.id, [...visible].sort().join(','),
+    vf.sql, JSON.stringify(vf.params), cacheVersion(),
+  ].join('|');
+  const cached = reportCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return structuredClone(cached.payload);
+  if (cached) reportCache.delete(cacheKey);
   const scopeId = scope.startsWith('project:') ? scope.slice(8) : '';
   const projectIds = scopeId ? (visible.includes(scopeId) ? [scopeId] : []) : visible;
   const inSql = projectIds.length ? projectIds.map(() => '?').join(',') : 'NULL';
@@ -95,16 +150,16 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
 
   // 条件聚合计数，不再把周期内全部任务行读到内存；GROUP BY 同时产出项目/成员维度
   type AggRow = { project_id: string; assignee_id: string | null; n: number };
-  const createdAgg = db.prepare(`SELECT project_id, assignee_id, COUNT(*) AS n FROM tasks
-    WHERE deleted_at IS NULL AND archived=0 AND project_id IN (${inSql}) AND created_at>=? AND created_at<?
-    GROUP BY project_id, assignee_id`).all(...projectIds, fromIso, toIso) as AggRow[];
-  const completedAgg = db.prepare(`SELECT project_id, assignee_id, COUNT(*) AS n FROM tasks
-    WHERE deleted_at IS NULL AND archived=0 AND project_id IN (${inSql}) AND status='DONE' AND completed_at>=? AND completed_at<?
-    GROUP BY project_id, assignee_id`).all(...projectIds, fromIso, toIso) as AggRow[];
-  const prevCreated = (db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE deleted_at IS NULL AND archived=0 AND project_id IN (${inSql}) AND created_at>=? AND created_at<?`)
-    .get(...projectIds, prevFromIso, prevToIso) as { n: number }).n;
-  const prevCompleted = (db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE deleted_at IS NULL AND archived=0 AND project_id IN (${inSql}) AND status='DONE' AND completed_at>=? AND completed_at<?`)
-    .get(...projectIds, prevFromIso, prevToIso) as { n: number }).n;
+  const createdAgg = db.prepare(`SELECT t.project_id, t.assignee_id, COUNT(*) AS n FROM tasks t
+    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.created_at>=? AND t.created_at<?${vf.sql}
+    GROUP BY t.project_id, t.assignee_id`).all(...projectIds, fromIso, toIso, ...vf.params) as AggRow[];
+  const completedAgg = db.prepare(`SELECT t.project_id, t.assignee_id, COUNT(*) AS n FROM tasks t
+    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.status='DONE' AND t.completed_at>=? AND t.completed_at<?${vf.sql}
+    GROUP BY t.project_id, t.assignee_id`).all(...projectIds, fromIso, toIso, ...vf.params) as AggRow[];
+  const prevCreated = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.created_at>=? AND t.created_at<?${vf.sql}`)
+    .get(...projectIds, prevFromIso, prevToIso, ...vf.params) as { n: number }).n;
+  const prevCompleted = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.status='DONE' AND t.completed_at>=? AND t.completed_at<?${vf.sql}`)
+    .get(...projectIds, prevFromIso, prevToIso, ...vf.params) as { n: number }).n;
 
   const createdByProject = new Map<string, number>();
   const completedByProject = new Map<string, number>();
@@ -124,17 +179,19 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
     if (r.assignee_id) bump(completedByUser, String(r.assignee_id), r.n);
   }
 
-  const totals = db.prepare(`SELECT COUNT(*) AS total, SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date<? THEN 1 ELSE 0 END) AS overdue
-    FROM tasks WHERE deleted_at IS NULL AND archived=0 AND project_id IN (${inSql})`).get(today, ...projectIds) as { total: number; done: number | null; overdue: number | null };
+  const totals = db.prepare(`SELECT COUNT(*) AS total, SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
+    FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})${vf.sql}`)
+    .get(today, ...projectIds, ...vf.params) as { total: number; done: number | null; overdue: number | null };
   const total = totals.total ?? 0;
   const done = totals.done ?? 0;
   const overdue = totals.overdue ?? 0;
 
-  const projectStats = db.prepare(`SELECT project_id, COUNT(*) AS total,
-      SUM(CASE WHEN status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN status<>'DONE' AND due_date IS NOT NULL AND due_date<? THEN 1 ELSE 0 END) AS overdue
-    FROM tasks WHERE deleted_at IS NULL AND archived=0 AND project_id IN (${inSql}) GROUP BY project_id`).all(today, ...projectIds) as { project_id: string; total: number; done: number; overdue: number }[];
+  const projectStats = db.prepare(`SELECT t.project_id, COUNT(*) AS total,
+      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
+    FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})${vf.sql} GROUP BY t.project_id`)
+    .all(today, ...projectIds, ...vf.params) as { project_id: string; total: number; done: number; overdue: number }[];
   const pstat = new Map(projectStats.map((r) => [r.project_id, r]));
   const projects = projectIds.length
     ? db.prepare(`SELECT id, name, code_prefix, status, closed_at FROM projects WHERE id IN (${inSql})`).all(...projectIds) as { id: string; name: string; code_prefix: string; status: string; closed_at: string | null }[]
@@ -150,8 +207,8 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
   const byMember = db.prepare(`SELECT u.id, u.name, COUNT(t.id) AS total,
       SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
-    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})
-    GROUP BY u.id ORDER BY total DESC`).all(today, ...projectIds) as { id: string; name: string; total: number; done: number; overdue: number }[];
+    FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})${vf.sql}
+    GROUP BY u.id ORDER BY total DESC`).all(today, ...projectIds, ...vf.params) as { id: string; name: string; total: number; done: number; overdue: number }[];
   const memberList = byMember.map((r) => ({
     id: r.id, name: r.name, total: r.total, done: r.done, overdue: r.overdue,
     created: createdByUser.get(r.id) ?? 0, completed: completedByUser.get(r.id) ?? 0,
@@ -162,8 +219,8 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
   const openTasks = db.prepare(`SELECT t.*, la.last_activity FROM tasks t
     LEFT JOIN (SELECT a.task_id, MAX(a.created_at) AS last_activity FROM activities a
       WHERE a.project_id IN (${inSql}) GROUP BY a.task_id) la ON la.task_id=t.id
-    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.status<>'DONE' AND t.project_id IN (${inSql})`)
-    .all(...projectIds, ...projectIds) as Record<string, unknown>[];
+    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.status<>'DONE' AND t.project_id IN (${inSql})${vf.sql}`)
+    .all(...projectIds, ...projectIds, ...vf.params) as Record<string, unknown>[];
   const staleCutoff = new Date(at.getTime() - 7 * 86400000).toISOString();
   const candidates: { t: Record<string, unknown>; kind: 'OVERDUE' | 'STALLED' | 'BLOCKED'; deps: string[] }[] = [];
   for (const t of openTasks) {
@@ -183,24 +240,35 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
   const openDeps = new Set<string>();
   chunked(depIds, (chunk) => {
     const ph = chunk.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT id FROM tasks WHERE deleted_at IS NULL AND archived=0 AND status<>'DONE' AND id IN (${ph})`).all(...chunk) as { id: string }[];
+    const rows = db.prepare(`SELECT t.id FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.status<>'DONE' AND t.id IN (${ph})${vf.sql}`)
+      .all(...chunk, ...vf.params) as { id: string }[];
     for (const r of rows) openDeps.add(r.id);
   });
+
+  // 活动与风险条目共用一次用户名批量预取，避免 foldActivities 逐活动查库
+  const activities = db.prepare(`SELECT * FROM activities WHERE created_at>=? AND created_at<?${projectIds.length ? ` AND project_id IN (${inSql})` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ${ACTIVITY_LIMIT}`)
+    .all(...(projectIds.length ? [fromIso, toIso, ...projectIds] : [fromIso, toIso])) as Record<string, unknown>[];
+  const nameIds: (string | null | undefined)[] = openTasks.map((t) => t.assignee_id as string | null);
+  for (const a of activities) {
+    nameIds.push(a.actor_id as string | null);
+    if (a.type === 'ASSIGNEE_CHANGED') {
+      const p = safeJson<Record<string, unknown>>(a.payload, {});
+      nameIds.push(String(p.from ?? '') || null, String(p.to ?? '') || null);
+    }
+  }
+  const names = userNameMap(nameIds);
   for (const c of candidates) {
     const t = c.t;
     if (c.kind === 'BLOCKED' && !c.deps.some((d) => openDeps.has(String(d)))) continue;
     risks.push({
       taskId: String(t.id), code: String(t.code), title: String(t.title), kind: c.kind,
       detail: c.kind === 'OVERDUE' ? `逾期（截止 ${String(t.due_date)}）` : c.kind === 'STALLED' ? '超过 7 天无进展' : '前置任务未完成',
-      assigneeName: userName(t.assignee_id as string | null),
+      assigneeName: userName(t.assignee_id as string | null, names),
     });
     if (risks.length >= 12) break;
   }
 
-  // foldActivities 内部逐活动查用户名（eventFold 接口不支持注入用户名缓存），故在此限流输入
-  const activities = db.prepare(`SELECT * FROM activities WHERE created_at>=? AND created_at<?${projectIds.length ? ` AND project_id IN (${inSql})` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ${ACTIVITY_LIMIT}`)
-    .all(...(projectIds.length ? [fromIso, toIso, ...projectIds] : [fromIso, toIso])) as Record<string, unknown>[];
-  const events = foldActivities(activities).reverse();
+  const events = foldActivities(activities, names).reverse();
   const highlights = events.filter((e) => e.to === '已完成' || e.action.includes('结项')).slice(0, 8);
   const recordRows = db.prepare(`SELECT pr.project_id, p.name, pr.version, pr.payload_json, pr.generated_at
     FROM project_records pr JOIN projects p ON p.id=pr.project_id
@@ -212,9 +280,9 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
     const eventNo = String(safeJson<{ index?: { eventNo?: string } }>(r.payload_json, {}).index?.eventNo ?? '');
     return { projectId: r.project_id, projectName: r.name, version: r.version, eventNo, generatedAt: r.generated_at };
   });
-  const left = leftoverClosure(visible);
+  const left = leftoverClosure(visible, vf);
 
-  return {
+  const payload: ReportPayload = {
     periodType: type, periodKey: win.key, from: win.from, to: addCalendarDays(win.toExclusive, -1),
     scope, generatedAt,
     overview: {
@@ -228,6 +296,8 @@ export function buildReport(type: ReportPeriodType, user: AuthUser, scope = 'all
     },
     byProject, byMember: memberList, risks, highlights, events: events.slice(0, 60), recordVersions,
   };
+  cacheSet(cacheKey, payload);
+  return payload;
 }
 
 export function saveReport(payload: ReportPayload, generatedBy: string): ReportRecord {
@@ -238,6 +308,10 @@ export function saveReport(payload: ReportPayload, generatedBy: string): ReportR
     ON CONFLICT(period_type,period_key,scope) DO UPDATE SET
       payload_json=excluded.payload_json, generated_by=excluded.generated_by, generated_at=excluded.generated_at`)
     .run(id, payload.periodType, payload.periodKey, payload.scope, JSON.stringify(payload), generatedBy, ts);
+  // 归档覆盖了同周期报告，使该周期所有用户/范围的缓存失效
+  for (const key of reportCache.keys()) {
+    if (key.startsWith(`${payload.periodType}|${payload.periodKey}|`)) reportCache.delete(key);
+  }
   const row = db.prepare('SELECT * FROM reports WHERE period_type=? AND period_key=? AND scope=?')
     .get(payload.periodType, payload.periodKey, payload.scope) as Record<string, unknown>;
   return mapReport(row);
@@ -252,11 +326,13 @@ export function mapReport(r: Record<string, unknown>): ReportRecord {
 }
 
 /** 一次性预取 task_id → project_id，供报表列表批量裁剪（避免每行全表扫描） */
-export function taskProjectMap(taskIds: string[]): Map<string, string> {
+export function taskProjectMap(taskIds: string[], taskFilter?: TaskFilterInput): Map<string, string> {
+  const vf = resolveTaskFilter(taskFilter);
   const map = new Map<string, string>();
   chunked([...new Set(taskIds.filter(Boolean))], (chunk) => {
     const ph = chunk.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT id, project_id FROM tasks WHERE deleted_at IS NULL AND id IN (${ph})`).all(...chunk) as { id: string; project_id: string | null }[];
+    const rows = db.prepare(`SELECT t.id, t.project_id FROM tasks t WHERE t.deleted_at IS NULL AND t.id IN (${ph})${vf.sql}`)
+      .all(...chunk, ...vf.params) as { id: string; project_id: string | null }[];
     for (const r of rows) if (r.project_id) map.set(r.id, r.project_id);
   });
   return map;
@@ -270,7 +346,7 @@ export function sanitizeReport(payload: ReportPayload, user: AuthUser, taskProje
     ...(payload.risks ?? []).map((r) => r.taskId),
     ...(payload.highlights ?? []).map((e) => e.taskId),
     ...(payload.events ?? []).map((e) => e.taskId),
-  ]);
+  ], visibleTaskWhere(user));
   const allowed = (id: string) => visible.has(map.get(id) ?? '');
   return {
     ...payload,
@@ -298,8 +374,8 @@ export function listReports(limit = 60, periodType?: string, offset = 0): Report
 }
 
 /** 生成、归档并推送企微摘要（cron 与「立即生成」共用） */
-export async function generateAndPushReport(type: ReportPeriodType, user: AuthUser, push = true) {
-  const payload = buildReport(type, user);
+export async function generateAndPushReport(type: ReportPeriodType, user: AuthUser, push = true, taskFilter?: TaskFilterInput) {
+  const payload = buildReport(type, user, 'all', new Date(), taskFilter ?? visibleTaskWhere(user));
   const record = saveReport(payload, user.id);
   if (push) {
     const o = payload.overview;
