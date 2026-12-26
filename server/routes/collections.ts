@@ -26,7 +26,7 @@ function buildCollection(c: CollectionRow, user: AuthUser) {
   const projectRows = db.prepare(`SELECT p.* FROM collection_projects cp
     JOIN projects p ON p.id=cp.project_id
     WHERE cp.collection_id=?${vis.sql} ORDER BY cp.sort_order, p.rowid`).all(c.id, ...vis.params) as Record<string, unknown>[];
-  const projects = projectRows.map((p) => projectDto(p, user.id));
+  const projects = projectRows.map((p) => projectDto(p, user));
   const ids = projects.map((p) => p.id);
   let recordCount = 0;
   if (ids.length) {

@@ -714,6 +714,12 @@ export default function App() {
   if (loading) return <div className="app"><div className="detail-empty">加载中…</div></div>;
 
   const isAdmin = me.role === 'admin';
+  // 项目能力由服务端按可见性/成员/合集负责人派生，仅用于收敛入口；写操作仍以后端守卫为准
+  const currentPermission = projects.find((p) => p.id === projectId)?.myPermission;
+  // 能力以服务端派生结果为准，仅在字段缺失（旧版本接口）时回退到管理员身份
+  const canWriteProjectTasks = currentPermission ? currentPermission.canWriteTasks : isAdmin;
+  const canEditProject = currentPermission ? currentPermission.canEditProject : isAdmin;
+  const writableProjects = projects.filter((p) => p.myPermission ? p.myPermission.canWriteTasks : isAdmin);
   const statusOptions = config?.task.statuses ?? NO_STATUS_OPTIONS;
   const subtasksEnabled = config?.task.subtasks.enabled !== false;
   const selectedSubtaskStats = subtaskStats(selected?.subtasks ?? []);
@@ -864,7 +870,7 @@ export default function App() {
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
             <span className="breadcrumb">{projects.find((p) => p.id === projectId)?.name}{selected ? ` / ${selected.code}` : ''}</span>
-            <button className="link-btn" onClick={() => setShowProjectSettings(true)}>项目设置</button>
+            {canEditProject && <button className="link-btn" onClick={() => setShowProjectSettings(true)}>项目设置</button>}
           </div>
           <div className="list-head">
             <div className="list-title-row">
@@ -900,17 +906,17 @@ export default function App() {
                   <div className="tag-picker-foot"><button className="primary" onClick={() => setTagFilterOpen(false)}>完成</button></div>
                 </div>}
               </div>
-              <button className="primary" onClick={() => setShowNewTask(true)}>+ 新任务</button>
+              {canWriteProjectTasks && <button className="primary" onClick={() => setShowNewTask(true)}>+ 新任务</button>}
               <div className="tools-menu">
                 <button onClick={() => setToolsOpen(!toolsOpen)}>工具 ▾</button>
                 {toolsOpen && <div className="tools-dropdown">
                   <button onClick={() => { setShowSearch(true); setToolsOpen(false); }}>🔍 全局搜索 <small>⌘K</small></button>
-                  <button onClick={() => { setShowTaskSets(true); setToolsOpen(false); }}>任务分组</button>
-                  <button onClick={() => { setShowTemplates(true); setToolsOpen(false); }}>任务模板</button>
+                  {canWriteProjectTasks && <button onClick={() => { setShowTaskSets(true); setToolsOpen(false); }}>任务分组</button>}
+                  {canWriteProjectTasks && <button onClick={() => { setShowTemplates(true); setToolsOpen(false); }}>任务模板</button>}
                   <button onClick={() => { setShowArchive(true); setToolsOpen(false); }}>归档任务</button>
                   <button onClick={() => { navigate('stats'); setToolsOpen(false); }}>统计看板</button>
                   <button onClick={() => { setViewMode('notes'); setToolsOpen(false); }}>项目笔记</button>
-                  <button onClick={() => { setShowProjectSettings(true); setToolsOpen(false); }}>项目设置</button>
+                  {canEditProject && <button onClick={() => { setShowProjectSettings(true); setToolsOpen(false); }}>项目设置</button>}
                   {isAdmin && <button onClick={() => {
                     const p = projects.find((x) => x.id === projectId);
                     setToolsOpen(false);
@@ -1198,7 +1204,7 @@ export default function App() {
       {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then((v) => { if (selectedIdRef.current === selected.id) setAttachments(v); })} />}
       {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => loadTasks(projectId)} onClose={() => setShowTemplates(false)} />}
       {showTaskSets && <TaskSetsPanel projectId={projectId} sets={taskSets} onChange={() => loadTasks(projectId)} onClose={() => setShowTaskSets(false)} />}
-      {showArchive && <ArchivePanel projectId={projectId} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
+      {showArchive && <ArchivePanel projectId={projectId} canRestore={canWriteProjectTasks} onClose={() => setShowArchive(false)} onRestored={() => loadTasks(projectId)} />}
       {showSearch && <GlobalSearch projects={projects} onClose={() => setShowSearch(false)} onOpenTask={openTaskById} />}
       {showDeps && selected && <DependencyPicker task={selected} tasks={tasks} onClose={() => setShowDeps(false)} onSave={(deps) => { patchTask({ dependsOn: deps }); track('set_dependency'); }} />}
       {batchConfirm && <StatusConfirmDialog
@@ -1212,9 +1218,9 @@ export default function App() {
           else setMe(await api.get<MeUser>('/auth/me'));
           await reloadBase().catch(() => {});
         }} />}
-      {showNewTask && <NewTaskDialog users={users} projects={projects} sets={taskSets}
+      {showNewTask && <NewTaskDialog users={users} projects={writableProjects} sets={taskSets}
         tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
-        defaultProjectId={projectId} defaultTarget={nav === 'home' ? 'personal' : 'project'}
+        defaultProjectId={canWriteProjectTasks ? projectId : undefined} defaultTarget={nav === 'home' ? 'personal' : 'project'}
         initialDueDate={newTaskDueDate} defaultAssigneeId={me.id}
         subtasksEnabled={subtasksEnabled} subtasksAutoSuggest={!!config?.task.subtasks.autoSuggest}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
@@ -1246,7 +1252,7 @@ export default function App() {
           </div>
         </div>
       </div>}
-      {showProjectSettings && projects.find((p) => p.id === projectId) && <ProjectDialog
+      {showProjectSettings && canEditProject && projects.find((p) => p.id === projectId) && <ProjectDialog
         mode="settings" title="项目设置" submitLabel="保存项目信息"
         project={projects.find((p) => p.id === projectId)!} projects={projects} users={users} meId={me.id}
         canManageOwner={isAdmin || projects.find((p) => p.id === projectId)!.ownerId === me.id}

@@ -14,7 +14,7 @@ import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, dmInboxPayload, isConversationMember
 import { getTaskTagIds, getTaskTags, getTaskTagsMap, setTaskTags, tagFilterSql } from '../tags.js';
 import {
   canViewProject, guardProjectView, guardProjectWrite, guardProjectTaskWrite, guardTaskView, guardTaskWrite,
-  projectIdsOfUser, projectRow, visibleCollectionWhere, visibleProjectIds, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
+  projectIdsOfUser, projectRow, projectPermission, visibleCollectionWhere, visibleProjectIds, visibleProjectWhere, visibleTaskProjectWhere, VISIBILITIES, type ProjectRow,
   detachUserFromMemberLists, ownerRelationsOf, refreshUsersProjectIds, setUserProjectMemberships,
   syncProjectMembersToUsers, withOwner,
 } from '../visibility.js';
@@ -75,14 +75,22 @@ api.patch('/config', requireAdmin, (req, res) => {
 });
 
 api.get('/users', (req, res) => {
+  const isAdmin = req.authUser!.role === 'admin';
   const rows = db.prepare('SELECT * FROM users ORDER BY rowid').all() as Record<string, unknown>[];
   const visible = visibleProjectIds(req.authUser!);
+  const visibleSet = new Set(visible);
   const scope = visible.length ? visible.map(() => '?').join(',') : 'NULL';
   const countStmt = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE assignee_id=? AND archived=0 AND project_id IN (${scope})`);
-  res.json(ok(rows.map((r) => ({
-    ...mapUser(r),
-    taskCount: (countStmt.get(r.id, ...visible) as { n: number }).n,
-  }))));
+  res.json(ok(rows.map((r) => {
+    const u = mapUser(r);
+    const taskCount = (countStmt.get(r.id, ...visible) as { n: number }).n;
+    // 非管理员只拿到展示所需的公开字段，账号名/企微 ID/不可见项目关联不下发
+    if (!isAdmin) return {
+      id: u.id, name: u.name, avatar: u.avatar, role: u.role, createdAt: u.createdAt,
+      projectIds: u.projectIds.filter((id) => visibleSet.has(id)), taskCount,
+    };
+    return { ...u, taskCount };
+  })));
 });
 
 function userRefCount(id: string): number {
@@ -194,13 +202,14 @@ function mapUser(r: Record<string, unknown>) {
   return {
     id: r.id, name: r.name, avatar: r.avatar, wecomUserId: r.wecom_user_id,
     username: (r.username as string) ?? '', role: r.role,
-    projectIds: JSON.parse(r.project_ids as string), createdAt: r.created_at,
+    projectIds: JSON.parse(r.project_ids as string) as string[], createdAt: r.created_at,
   };
 }
 
 // ---------- 项目 ----------
 /** 统一项目 DTO；合集入口复用同一映射，保证项目卡片字段一致 */
-export function projectDto(r: Record<string, unknown>, me: string, badges: { id: string; name: string }[] = []) {
+export function projectDto(r: Record<string, unknown>, user: AuthUser, badges: { id: string; name: string }[] = []) {
+  const me = user.id;
   const d = new Date();
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const s = db.prepare(`SELECT COUNT(*) AS total,
@@ -227,11 +236,11 @@ export function projectDto(r: Record<string, unknown>, me: string, badges: { id:
     closureSummary: (r.closure_summary as string) ?? null,
     closureMeta: (() => { try { return JSON.parse((r.closure_meta as string) || '{}'); } catch { return {}; } })(),
     collections: badges,
+    myPermission: projectPermission(user, r as unknown as ProjectRow),
   };
 }
 
 api.get('/projects', (req, res) => {
-  const me = currentActor(req);
   const vis = visibleProjectWhere(req.authUser!);
   const vc = visibleCollectionWhere(req.authUser!, 'c');
   const rows = db.prepare(`SELECT * FROM projects p WHERE 1=1${vis.sql} ORDER BY p.rowid`).all(...vis.params) as Record<string, unknown>[];
@@ -246,7 +255,7 @@ api.get('/projects', (req, res) => {
     arr.push({ id: b.id, name: b.name });
     badgeMap.set(b.project_id, arr);
   }
-  res.json(ok(rows.map((r) => projectDto(r, me, badgeMap.get(r.id as string) ?? []))));
+  res.json(ok(rows.map((r) => projectDto(r, req.authUser!, badgeMap.get(r.id as string) ?? []))));
 });
 
 // 根据项目名称推荐可用编号前缀（已占用/非法格式自动跳过）

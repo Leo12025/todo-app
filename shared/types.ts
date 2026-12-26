@@ -46,6 +46,17 @@ export interface User {
   taskCount?: number;
 }
 
+/** 当前登录用户在某项目上的派生权限（与 server/visibility.ts 守卫同源，仅用于展示） */
+export type ProjectPermissionRole = 'admin' | 'owner' | 'member' | 'collectionOwner' | 'viewer';
+export interface ProjectPermission {
+  role: ProjectPermissionRole;
+  /** 因负责这些合集而获得的查看/任务操作权 */
+  viaCollections: string[];
+  canWriteTasks: boolean;
+  canEditProject: boolean;
+  readOnlyReason: 'closed' | 'public' | null;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -71,6 +82,7 @@ export interface Project {
   closureMeta?: Record<string, unknown>;
   recordCount?: number;
   collections?: { id: string; name: string }[];
+  myPermission?: ProjectPermission;
 }
 
 export interface TaskSet {

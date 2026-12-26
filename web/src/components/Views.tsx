@@ -350,7 +350,9 @@ export function TemplatesPanel({ projectId, onCreated, onClose }: { projectId: s
 }
 
 // ---------- 归档区 ----------
-export function ArchivePanel({ projectId, onClose, onRestored }: { projectId: string; onClose: () => void; onRestored: () => void }) {
+export function ArchivePanel({ projectId, canRestore = true, onClose, onRestored }: {
+  projectId: string; canRestore?: boolean; onClose: () => void; onRestored: () => void;
+}) {
   const [items, setItems] = useState<{ id: string; code: string; title: string; updatedAt: string }[]>([]);
   const load = () => api.get<typeof items>(`/projects/${projectId}/archived`).then(setItems).catch(() => {});
   useEffect(() => { load(); }, [projectId]);
@@ -361,7 +363,7 @@ export function ArchivePanel({ projectId, onClose, onRestored }: { projectId: st
         <div className="modal-head"><h3>归档任务</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
           {items.length === 0 ? <div className="empty">暂无归档任务</div> : items.map((i) => (
-            <div key={i.id} className="tpl-row"><div><strong>{i.code} · {i.title}</strong><small>{new Date(i.updatedAt).toLocaleDateString('zh-CN')}</small></div><button onClick={() => restore(i.id)}>恢复</button></div>
+            <div key={i.id} className="tpl-row"><div><strong>{i.code} · {i.title}</strong><small>{new Date(i.updatedAt).toLocaleDateString('zh-CN')}</small></div>{canRestore && <button onClick={() => restore(i.id)}>恢复</button>}</div>
           ))}
         </div>
       </div>
@@ -522,6 +524,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
           ) : (
             <>
               <label className="field"><span>所属项目</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                {projects.length === 0 && <option value="">暂无可建任务的项目</option>}
                 {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select></label>
               <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>

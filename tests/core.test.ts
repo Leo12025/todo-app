@@ -927,3 +927,75 @@ test('消息中心：私信提醒聚合、会话直达与未读双向同步', as
     db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
   }
 });
+
+test('项目权限派生与列表下发：角色、来源合集、能力与非管理员成员投影', async () => {
+  const { projectPermission } = await import('../server/visibility.ts');
+  const { api } = await import('../server/routes/index.ts');
+  const express = (await import('express')).default;
+  const ts = new Date().toISOString();
+  const U = { admin: 'u-perm-admin', owner: 'u-perm-owner', member: 'u-perm-member', col: 'u-perm-col', viewer: 'u-perm-viewer' };
+  const P = { private: 'p-perm-private', public: 'p-perm-public', closed: 'p-perm-closed' };
+  const colId = 'col-perm';
+  db.transaction(() => {
+    const insUser = db.prepare('INSERT INTO users (id,name,username,password_hash,role,project_ids,created_at) VALUES (?,?,?,?,?,?,?)');
+    for (const [k, id] of Object.entries(U)) insUser.run(id, `权限${k}`, id, null, k === 'admin' ? 'admin' : 'member', '[]', ts);
+    const insProject = db.prepare(`INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,created_at,visibility,status)
+      VALUES (?,?,?,?,?,?,?,?,?)`);
+    insProject.run(P.private, '权限私密项目', 'PERMP', 1, U.owner, JSON.stringify([U.owner, U.member]), ts, 'private', 'ACTIVE');
+    insProject.run(P.public, '权限公开项目', 'PERMU', 1, U.owner, JSON.stringify([U.owner]), ts, 'public', 'ACTIVE');
+    insProject.run(P.closed, '权限结项项目', 'PERMC', 1, U.owner, JSON.stringify([U.owner]), ts, 'private', 'CLOSED');
+    db.prepare(`INSERT INTO project_collections
+      (id,name,code,description,owner_id,member_ids,visibility,color,sort_order,archived_at,created_by,updated_by,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,'private',NULL,0,NULL,?,?,?,?)`)
+      .run(colId, '权限测试合集', null, null, U.col, JSON.stringify([U.col]), U.col, U.col, ts, ts);
+    db.prepare('INSERT INTO collection_projects (collection_id,project_id,sort_order,added_by,added_at) VALUES (?,?,?,?,?)')
+      .run(colId, P.private, 0, U.col, ts);
+  })();
+
+  const rowOf = (id: string) => db.prepare('SELECT * FROM projects WHERE id=?').get(id) as Parameters<typeof projectPermission>[1];
+  const u = (id: string, role: 'admin' | 'member' = 'member') => ({ id, name: id, role });
+  const pick = (x: ReturnType<typeof projectPermission>) => ({
+    role: x.role, canWriteTasks: x.canWriteTasks, canEditProject: x.canEditProject, readOnlyReason: x.readOnlyReason,
+  });
+  const priv = rowOf(P.private);
+  assert.deepEqual(pick(projectPermission(u(U.admin, 'admin'), priv)), { role: 'admin', canWriteTasks: true, canEditProject: true, readOnlyReason: null });
+  assert.deepEqual(pick(projectPermission(u(U.owner), priv)), { role: 'owner', canWriteTasks: true, canEditProject: true, readOnlyReason: null });
+  assert.deepEqual(pick(projectPermission(u(U.member), priv)), { role: 'member', canWriteTasks: true, canEditProject: false, readOnlyReason: null });
+  const colPerm = projectPermission(u(U.col), priv);
+  assert.deepEqual(pick(colPerm), { role: 'collectionOwner', canWriteTasks: true, canEditProject: false, readOnlyReason: null });
+  assert.deepEqual(colPerm.viaCollections, ['权限测试合集']);
+  assert.deepEqual(pick(projectPermission(u(U.viewer), priv)), { role: 'viewer', canWriteTasks: false, canEditProject: false, readOnlyReason: 'public' });
+  assert.deepEqual(pick(projectPermission(u(U.viewer), rowOf(P.public))), { role: 'viewer', canWriteTasks: false, canEditProject: false, readOnlyReason: 'public' });
+  assert.deepEqual(pick(projectPermission(u(U.owner), rowOf(P.closed))), { role: 'owner', canWriteTasks: false, canEditProject: false, readOnlyReason: 'closed' });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = { id: U.col, name: '合集负责人', role: 'member' }; next(); });
+  app.use('/api', api);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+    const base = `http://127.0.0.1:${addr.port}/api`;
+    const projects = (await (await fetch(`${base}/projects`)).json() as { data: { id: string; myPermission: ReturnType<typeof projectPermission> }[] }).data;
+    assert.equal(projects.find((p) => p.id === P.private)?.myPermission.role, 'collectionOwner');
+    assert.deepEqual(projects.find((p) => p.id === P.private)?.myPermission.viaCollections, ['权限测试合集']);
+    assert.equal(projects.find((p) => p.id === P.public)?.myPermission.role, 'viewer');
+    // 无可见关系的私密结项项目不出现在列表里
+    assert.equal(projects.some((p) => p.id === P.closed), false);
+    const users = (await (await fetch(`${base}/users`)).json() as { data: Record<string, unknown>[] }).data;
+    assert.ok(users.length > 0);
+    assert.equal(users.every((x) => !('username' in x) && !('wecomUserId' in x)), true);
+    assert.equal(users.every((x) => (x.projectIds as string[]).every((id) => projects.some((p) => p.id === id))), true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.transaction(() => {
+      db.prepare('DELETE FROM collection_projects WHERE collection_id=?').run(colId);
+      db.prepare('DELETE FROM project_collections WHERE id=?').run(colId);
+      db.prepare('DELETE FROM projects WHERE id IN (?,?,?)').run(P.private, P.public, P.closed);
+      db.prepare('DELETE FROM users WHERE id IN (?,?,?,?,?)').run(...Object.values(U));
+    })();
+  }
+});

@@ -959,6 +959,29 @@ button.danger:hover { background: #FEE2E2; }
 .hub-head-actions { display: flex; align-items: center; gap: 8px; }
 .hub-badges { display: inline-flex; align-items: center; gap: 4px; }
 .hub-badges .vis-badge { margin-left: 0; }
+.hub-perm { border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; font-size: 11px; white-space: nowrap; }
+.hub-perm.write { background: #ECFDF5; color: #047857; border-color: #A7F3D0; }
+.hub-perm.readonly { background: #F1F5F9; color: #64748B; }
+/* 项目与权限：全员只读的权限清单 */
+.perm-summary { display: flex; flex-wrap: wrap; gap: 18px; padding: 4px 0 14px; color: var(--muted); font-size: 13px; }
+.perm-summary b { color: var(--text); font-size: 16px; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.perm-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.perm-filters button { border: 1px solid var(--border); background: #fff; color: var(--muted); border-radius: 999px; padding: 5px 12px; font-size: 12px; }
+.perm-filters button.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.perm-row { display: flex; align-items: center; gap: 12px; padding: 12px 2px; border-bottom: 1px solid #F1F5F9; }
+.perm-row:last-child { border-bottom: 0; }
+.perm-main { flex: 1; min-width: 0; }
+.perm-main strong { font-size: 14px; font-weight: 500; }
+.perm-main small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.5; }
+.perm-role { flex: 0 0 auto; border-radius: 999px; padding: 2px 9px; font-size: 11px; background: #F1F5F9; color: #475569; }
+.perm-role.admin, .perm-role.owner { background: #EFF6FF; color: #1D4ED8; }
+.perm-role.collectionOwner { background: #F5F3FF; color: #6D28D9; }
+.perm-role.viewer { background: #F8FAFC; color: #94A3B8; }
+.perm-caps { display: flex; gap: 6px; flex: 0 0 auto; }
+.perm-caps span { font-size: 11px; color: #CBD5E1; }
+.perm-caps span.on { color: #047857; font-weight: 500; }
+.perm-row button { border: 1px solid var(--border); background: #fff; color: var(--text); border-radius: 7px; padding: 5px 10px; font-size: 12px; flex: 0 0 auto; }
+.perm-note { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); color: var(--muted); font-size: 12px; line-height: 1.7; }
 .global-task-list { display: flex; flex-direction: column; }
 .global-task-row {
   display: grid; grid-template-columns: 84px 1fr 140px 70px; align-items: center; gap: 10px;
@@ -1203,6 +1226,9 @@ button.danger:hover { background: #FEE2E2; }
   .collection-chips button { white-space: nowrap; flex: 0 0 auto; }
   .collection-group-head { align-items: flex-start; }
   .collection-group-meta { gap: 8px; }
+  .perm-row { flex-wrap: wrap; gap: 8px; }
+  .perm-main { flex: 1 1 100%; }
+  .perm-caps { margin-right: auto; }
   .form-grid-2 { grid-template-columns: 1fr; }
   .collection-modal .modal-foot { flex-wrap: wrap; gap: 6px; }
   .collection-add-row select { flex: 1 1 100%; }

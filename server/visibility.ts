@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { db } from './db.js';
 import type { AuthUser } from './auth.js';
-import type { ProjectStatus, ProjectVisibility } from '@shared/types';
+import type { ProjectPermission, ProjectPermissionRole, ProjectStatus, ProjectVisibility } from '@shared/types';
 
 export interface ProjectRow {
   id: string;
@@ -86,6 +86,34 @@ export function canWriteProjectTasks(user: AuthUser, p: ProjectRow): boolean {
   if (!canViewProject(user, p)) return false;
   return user.role === 'admin' || p.owner_id === user.id || memberIdsOf(p).includes(user.id)
     || isCollectionOwnerOfProject(user.id, p.id);
+}
+
+/**
+ * 派生当前用户在某项目上的权限说明，供项目卡片与「我的权限」视图展示。
+ * 只应对已通过 canViewProject 的项目调用；判定与 canWriteProject / canWriteProjectTasks 同源，
+ * 前端仅用于展示与收敛按钮，真正的写权限仍以后端守卫为准。
+ */
+export function projectPermission(user: AuthUser, p: ProjectRow): ProjectPermission {
+  const viaCollections = (db.prepare(`SELECT c.name FROM collection_projects cp
+    JOIN project_collections c ON c.id=cp.collection_id
+    WHERE cp.project_id=? AND c.owner_id=? ORDER BY c.sort_order, c.created_at`)
+    .all(p.id, user.id) as { name: string }[]).map((r) => r.name);
+  const isAdmin = user.role === 'admin';
+  const isOwner = p.owner_id === user.id;
+  const isMember = memberIdsOf(p).includes(user.id);
+  const isCollectionOwner = viaCollections.length > 0;
+  const role: ProjectPermissionRole = isAdmin ? 'admin'
+    : isOwner ? 'owner'
+      : isMember ? 'member'
+        : isCollectionOwner ? 'collectionOwner' : 'viewer';
+  const closed = p.status === 'CLOSED';
+  const visible = canViewProject(user, p);
+  return {
+    role, viaCollections,
+    canWriteTasks: visible && !closed && (isAdmin || isOwner || isMember || isCollectionOwner),
+    canEditProject: visible && !closed && (isAdmin || isOwner),
+    readOnlyReason: closed ? 'closed' : (role === 'viewer' ? 'public' : null),
+  };
 }
 
 /** 生成项目可见性 SQL 条件（用于 JOIN projects p 的查询） */
