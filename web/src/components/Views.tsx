@@ -1,10 +1,36 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Project, Subtask, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { makeSubtaskId } from '@shared/subtasks';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
 import { StatusConfirmPanel, needsStatusConfirm } from './StatusSwitcher';
+import { divButton, useFocusTrap } from './a11y';
+import { VirtualList } from './VirtualList';
+
+/** 触屏与键盘通用替代路径：用可聚焦菜单完成拖拽才能做的「改状态 / 改分组 / 改期」 */
+export function MoveMenuDialog({ title, options, onPick, onClose }: {
+  title: string; options: { key: string; label: string }[];
+  onPick: (key: string) => void; onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(ref, true, onClose);
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div ref={ref} className="modal move-menu" role="dialog" aria-modal="true" aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>{title}</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
+        <div className="modal-body">
+          <div className="move-menu-options">
+            {options.map((o) => <button key={o.key} type="button"
+              onClick={() => { onPick(o.key); onClose(); }}>{o.label}</button>)}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** 业务时区「今天」（YYYY-MM-DD），用于新建任务默认截止日期与标题日期解析 */
 export function useBusinessToday(): string {
@@ -58,6 +84,7 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
 }) {
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [pendingDrop, setPendingDrop] = useState<{ id: string; to: TaskStatus } | null>(null);
+  const [moveMenu, setMoveMenu] = useState<{ id: string; title: string } | null>(null);
   const statuses = config?.task.statuses ?? [];
   const name = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
   const columns = groupBy === 'status'
@@ -80,6 +107,25 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
       onMove(id, target);
     } else onMoveSet(id, key === UNGROUPED_KEY ? null : key);
   };
+  const renderCard = (t: Task) => {
+    const st = statuses.find((x) => x.key === t.status);
+    return (
+      <div key={t.id} className="kanban-card" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)}
+        {...divButton(() => onOpen(t.id), `${t.code} ${t.title}`)}>
+        <button type="button" className="kanban-card-menu-btn" aria-label={`移动任务 ${t.code} ${t.title}`}
+          title="改状态 / 改分组（触屏与键盘可用）"
+          onClick={(e) => { e.stopPropagation(); setMoveMenu({ id: t.id, title: `${t.code} ${t.title}` }); }}>⋯</button>
+        <div className="kanban-code">{t.code}{groupBy === 'taskSet' && (
+          <span className="kanban-status" title={st?.label ?? t.status}>
+            <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
+            {st?.label ?? t.status}
+          </span>
+        )}</div>
+        <div className="kanban-title">{t.title}</div>
+        <div className="kanban-meta"><Avatar name={name(t.assigneeId)} small /><span>{t.dueDate?.slice(5).replace('-', '/') ?? '—'}</span></div>
+      </div>
+    );
+  };
   return (
     <div className="kanban">
       {columns.map((s) => (
@@ -101,25 +147,17 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
             );
           })()}
           <div className="kanban-col-body">
-            {s.list.map((t) => {
-              const st = statuses.find((x) => x.key === t.status);
-              return (
-                <div key={t.id} className="kanban-card" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', t.id)} onClick={() => onOpen(t.id)}>
-                  <div className="kanban-code">{t.code}{groupBy === 'taskSet' && (
-                    <span className="kanban-status" title={st?.label ?? t.status}>
-                      <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
-                      {st?.label ?? t.status}
-                    </span>
-                  )}</div>
-                  <div className="kanban-title">{t.title}</div>
-                  <div className="kanban-meta"><Avatar name={name(t.assigneeId)} small /><span>{t.dueDate?.slice(5).replace('-', '/') ?? '—'}</span></div>
-                </div>
-              );
-            })}
+            {s.list.length > 60
+              ? <VirtualList items={s.list} itemHeight={96} height="min(60vh, 520px)" getKey={(t) => t.id}
+                ariaLabel={`${s.label} 任务列表`} renderItem={(t) => renderCard(t)} />
+              : s.list.map(renderCard)}
             {s.list.length === 0 && <div className="kanban-empty">拖到此处</div>}
           </div>
         </div>
       ))}
+      {moveMenu && <MoveMenuDialog title={`移动到 · ${moveMenu.title}`}
+        options={columns.map((c) => ({ key: c.key, label: c.label }))}
+        onPick={(key) => drop(key, moveMenu.id)} onClose={() => setMoveMenu(null)} />}
     </div>
   );
 }
@@ -161,6 +199,7 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
     });
   }, [cursor, focusDate, mode, today]);
   const [dragOver, setDragOver] = useState<string | null>(null);
+  const [reschedule, setReschedule] = useState<CalendarTask | null>(null);
   const statuses: StatusConfig[] = config?.task.statuses ?? [];
   const statusOf = (key: string) => statuses.find((s) => s.key === key);
   const byDate = useMemo(() => {
@@ -207,19 +246,29 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
   };
   const chip = (t: CalendarTask, compact: boolean) => {
     const st = statusOf(t.status);
+    const chipA11y = divButton(() => onOpenTask(t), `打开任务 ${t.code} ${t.title}`);
     return (
       <div key={`${t.source ?? 'project'}:${t.id}`}
         className={`cal-chip${t.status === 'DONE' ? ' done' : ''}${t.source === 'personal' ? ' personal' : ''}`}
         draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', JSON.stringify({ id: t.id, source: t.source ?? 'project' }))}
-        onClick={(e) => { e.stopPropagation(); onOpenTask(t); }} title={`${t.code} ${t.title}`}>
+        {...chipA11y} onClick={(e) => { e.stopPropagation(); chipA11y.onClick(e); }} title={`${t.code} ${t.title}`}>
         <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
         <span className="cal-chip-code">{t.source === 'personal' ? '个人' : t.code}</span>
         <span className="cal-chip-title">{t.title}</span>
         {compact ? null : t.projectName ? <span className="cal-chip-proj">{t.projectName}</span> : null}
+        <button type="button" className="cal-chip-menu" aria-label={`改期 ${t.code} ${t.title}`}
+          title="改期（触屏与键盘可用）"
+          onClick={(e) => { e.stopPropagation(); setReschedule(t); }}>⋯</button>
       </div>
     );
   };
   const selectedList = byDate.get(selectedDay) ?? [];
+  const rescheduleOptions = (() => {
+    const base = today || cursor;
+    const dates = Array.from({ length: 14 }, (_, i) => addCalendarDays(base, i));
+    if (reschedule?.dueDate && !dates.includes(reschedule.dueDate)) dates.unshift(reschedule.dueDate);
+    return [...dates.map((d) => ({ key: d, label: `${d}${d === today ? '（今天）' : ''}` })), { key: '__none__', label: '设为未排期' }];
+  })();
 
   return (
     <div className="cal-wrap">
@@ -268,16 +317,27 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
         <div className="cal-day-panel-head"><strong>{selectedDay} · {selectedList.length} 项</strong>
           <button className="link-btn" onClick={() => onCreateOnDate(selectedDay)}>+ 在此日新建</button>
         </div>
-        {selectedList.length ? <div className="cal-day-list">{selectedList.map((t) => chip(t, false))}</div> : <div className="cal-empty">当天暂无任务</div>}
+        {selectedList.length > 40
+          ? <VirtualList items={selectedList} itemHeight={34} height="min(48vh, 320px)" ariaLabel="当天任务"
+            getKey={(t) => `${t.source ?? 'project'}:${t.id}`} renderItem={(t) => chip(t, false)} />
+          : selectedList.length
+            ? <div className="cal-day-list">{selectedList.map((t) => chip(t, false))}</div>
+            : <div className="cal-empty">当天暂无任务</div>}
       </div>
       {showUnscheduled && <div className="cal-unscheduled" onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropOn(e, null)}>
         <button className="cal-unscheduled-head" onClick={() => setUnscheduledOpen(!unscheduledOpen)}>
           未排期 {unscheduled.length} 项 {unscheduledOpen ? '▾' : '▸'} <small>拖到上方日期可设置截止日期</small>
         </button>
         {unscheduledOpen && (unscheduled.length
-          ? <div className="cal-day-list">{unscheduled.map((t) => chip(t, false))}</div>
+          ? (unscheduled.length > 40
+            ? <VirtualList items={unscheduled} itemHeight={34} height="min(48vh, 320px)" ariaLabel="未排期任务"
+              getKey={(t) => `${t.source ?? 'project'}:${t.id}`} renderItem={(t) => chip(t, false)} />
+            : <div className="cal-day-list">{unscheduled.map((t) => chip(t, false))}</div>)
           : <div className="cal-empty">所有任务均已排期</div>)}
       </div>}
+      {reschedule && <MoveMenuDialog title={`改期 · ${reschedule.code} ${reschedule.title}`}
+        options={rescheduleOptions} onClose={() => setReschedule(null)}
+        onPick={(date) => onMoveDate(reschedule, date === '__none__' ? null : date)} />}
     </div>
   );
 }
@@ -319,6 +379,9 @@ export function TemplatesPanel({ projectId, onCreated, onClose }: { projectId: s
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string; items: unknown[] }[]>([]);
   const [name, setName] = useState('');
   const [items, setItems] = useState('官网首页文案\n手机端适配\n验收清单');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   useEffect(() => { api.get<typeof templates>('/templates').then(setTemplates).catch(() => {}); }, []);
   const createTpl = async () => {
     const list = items.split('\n').map((s) => s.trim()).filter(Boolean).map((title) => ({ title }));
@@ -331,12 +394,12 @@ export function TemplatesPanel({ projectId, onCreated, onClose }: { projectId: s
   };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>任务模板</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>任务模板</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <div className="tool-group"><strong>从模板创建</strong>
             {templates.length === 0 && <div className="empty">暂无模板</div>}
-            {templates.map((t) => <div key={t.id} className="tpl-row" onClick={() => applyTpl(t.id)}><div><strong>{t.name}</strong><small>{t.items.length} 个任务</small></div><span>使用 →</span></div>)}
+            {templates.map((t) => <div key={t.id} className="tpl-row" {...divButton(() => applyTpl(t.id), `使用模板 ${t.name}`)}><div><strong>{t.name}</strong><small>{t.items.length} 个任务</small></div><span>使用 →</span></div>)}
           </div>
           <div className="tool-group"><strong>新建模板</strong>
             <input placeholder="模板名称" value={name} onChange={(e) => setName(e.target.value)} />
@@ -354,13 +417,16 @@ export function ArchivePanel({ projectId, canRestore = true, onClose, onRestored
   projectId: string; canRestore?: boolean; onClose: () => void; onRestored: () => void;
 }) {
   const [items, setItems] = useState<{ id: string; code: string; title: string; updatedAt: string }[]>([]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const load = () => api.get<typeof items>(`/projects/${projectId}/archived`).then(setItems).catch(() => {});
   useEffect(() => { load(); }, [projectId]);
   const restore = async (id: string) => { await api.post(`/tasks/${id}/unarchive`, {}); load(); onRestored(); };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>归档任务</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>归档任务</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         <div className="modal-body">
           {items.length === 0 ? <div className="empty">暂无归档任务</div> : items.map((i) => (
             <div key={i.id} className="tpl-row"><div><strong>{i.code} · {i.title}</strong><small>{new Date(i.updatedAt).toLocaleDateString('zh-CN')}</small></div>{canRestore && <button onClick={() => restore(i.id)}>恢复</button>}</div>
@@ -377,6 +443,9 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 }) {
   const [q, setQ] = useState('');
   const [result, setResult] = useState<{ tasks: Task[]; comments: { taskId: string; code: string; title: string; content: string; createdAt: string }[] } | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   useEffect(() => {
     if (!q.trim()) { setResult(null); return; }
     let alive = true;
@@ -389,11 +458,12 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
   }, [q]);
   return (
     <div className="modal-backdrop search-backdrop" onClick={onClose}>
-      <div className="modal search-modal" role="dialog" aria-modal="true" aria-label="全局搜索" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="modal search-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+        <h3 id={titleId} className="visually-hidden">全局搜索</h3>
         <input autoFocus placeholder="搜索任务、编号、留言内容…" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="search-results">
-          {result?.tasks.map((t) => <div key={t.id} className="search-row" onClick={() => { onOpenTask(t.id); onClose(); }}><span className="badge">{t.code}</span><strong>{t.title}</strong><small>{projects.find((p) => p.id === t.projectId)?.name}</small></div>)}
-          {result?.comments.map((c, i) => <div key={i} className="search-row" onClick={() => { onOpenTask(c.taskId); onClose(); }}><span className="badge">留言</span><div><strong>{c.title}</strong><small>{c.content}</small></div></div>)}
+          {result?.tasks.map((t) => <div key={t.id} className="search-row" {...divButton(() => { onOpenTask(t.id); onClose(); }, `打开任务 ${t.code} ${t.title}`)}><span className="badge">{t.code}</span><strong>{t.title}</strong><small>{projects.find((p) => p.id === t.projectId)?.name}</small></div>)}
+          {result?.comments.map((c, i) => <div key={i} className="search-row" {...divButton(() => { onOpenTask(c.taskId); onClose(); }, `打开任务 ${c.title}`)}><span className="badge">留言</span><div><strong>{c.title}</strong><small>{c.content}</small></div></div>)}
           {result && result.tasks.length === 0 && result.comments.length === 0 && <div className="empty">没有匹配结果</div>}
           {!q && <div className="empty">输入关键词开始搜索 · Esc 关闭</div>}
         </div>
@@ -433,6 +503,9 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [projectSets, setProjectSets] = useState<TaskSet[]>(sets);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
 
   useEffect(() => {
     if (!dateTouched && today) setDueDate(today);
@@ -499,8 +572,8 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="新建任务" style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>新建任务</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>新建任务</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <div className="segmented modal-target">
             <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => setTarget('personal')}>个人空间</button>
@@ -602,6 +675,9 @@ export function TaskSetsPanel({ projectId, sets, onChange, onClose }: {
   const [editingName, setEditingName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true); setError('');
@@ -635,8 +711,8 @@ export function TaskSetsPanel({ projectId, sets, onChange, onClose }: {
   };
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="任务分组" style={{ width: 'min(480px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>任务分组</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(480px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>任务分组</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <div className="rec-notice">每条任务只归属一个分组；看板可切换「按分组」展示，拖动卡片只调整分组、不改变状态。</div>
           <div className="tool-group">

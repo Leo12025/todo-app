@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { TaskListRow } from '../components/TaskListRow';
 
 export type MyTaskFilter = 'open' | 'overdue' | 'dueSoon' | 'doneToday';
@@ -23,6 +24,7 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
   const [today, setToday] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [loading, setLoading] = useState(true);
 
   const load = async () => {
     const data = await api.get<{ items: MyTaskItem[]; counts: Record<MyTaskFilter, number>; today: string }>(
@@ -30,7 +32,11 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
     );
     setItems(data.items); setCounts(data.counts); setToday(data.today);
   };
-  useEffect(() => { void load().catch((e) => setError(e instanceof Error ? e.message : '加载失败')); }, [filter, dueSoonDays]);
+  const reload = () => {
+    setLoading(true); setError('');
+    void load().catch((e) => setError(e instanceof Error ? e.message : '加载失败')).finally(() => setLoading(false));
+  };
+  useEffect(() => { reload(); }, [filter, dueSoonDays]);
 
   const changeStatus = async (item: MyTaskItem, status: TaskStatus) => {
     setBusy(item.id); setError('');
@@ -50,7 +56,7 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
           <span className="home-head-hint">跨项目分配给我 + 个人空间 · 与工作台指标同口径</span>
         </div>
         <div className="page-card-body">
-          {error && <div className="inline-error">{error}</div>}
+          {error && <RetryPanel message={error} onRetry={reload} busy={loading} />}
           <div className="segmented" style={{ marginBottom: 14 }}>
             {(Object.keys(LABELS) as MyTaskFilter[]).map((f) => (
               <button key={f} className={filter === f ? 'on' : ''} onClick={() => onFilterChange(f)}>
@@ -58,7 +64,8 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
               </button>
             ))}
           </div>
-          {items.length === 0 ? <div className="empty">当前筛选下暂无任务</div> : (
+          {loading && items.length === 0 ? <LoadingSkeleton lines={4} label="我的任务加载中" />
+            : items.length === 0 ? <div className="empty">{error ? '加载失败，请点击上方重试' : '当前筛选下暂无任务'}</div> : (
             <div className="task-list">
               {items.map((t) => (
                 <TaskListRow key={`${t.source}:${t.id}`}

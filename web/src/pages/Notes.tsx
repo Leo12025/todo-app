@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Note, NoteRevision, Project, Task } from '@shared/types';
 import { api } from '../api';
 import { NoteMarkdown } from '../components/NoteMarkdown';
+import { divButton } from '../components/a11y';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 
 const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
 const download = (filename: string, content: string, mime: string) => {
@@ -32,6 +34,8 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
   const [revisions, setRevisions] = useState<NoteRevision[]>([]);
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving'>('saved');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(true);
   const loadedRef = useRef('');
 
   const load = useCallback(async () => {
@@ -44,14 +48,18 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
     setNotes(list);
     return list;
   }, [scope, q, onlyPinned, isFixedProject, fixedProjectId]);
-  useEffect(() => { void load().catch((e) => setError(e instanceof Error ? e.message : '加载笔记失败')); }, [load]);
+  const reload = () => {
+    setLoadError(''); setLoading(true);
+    void load().catch((e) => setLoadError(e instanceof Error ? e.message : '加载笔记失败')).finally(() => setLoading(false));
+  };
+  useEffect(() => { reload(); }, [load]);
 
   useEffect(() => {
     if (!initialNoteId) return;
     let alive = true;
     api.get<Note>(`/notes/${initialNoteId}`)
       .then((n) => { if (alive) setSelectedId(n.id); })
-      .catch(() => {})
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '打开笔记失败'); })
       .finally(() => { if (alive) onFocusHandled?.(); });
     return () => { alive = false; };
   }, [initialNoteId, onFocusHandled]);
@@ -145,7 +153,8 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
     return { personal, byProject: [...byProject.entries()] };
   }, [notes]);
   const renderNoteRow = (n: Note) => (
-    <div key={n.id} className={`note-item${selectedId === n.id ? ' on' : ''}`} onClick={() => setSelectedId(n.id)}>
+    <div key={n.id} className={`note-item${selectedId === n.id ? ' on' : ''}`}
+      {...divButton(() => setSelectedId(n.id), `打开笔记 ${n.title}`)}>
       <strong>{n.pinned ? '📌 ' : ''}{n.title}</strong>
       <small>{n.content.replace(/[#*`>\n]/g, ' ').trim().slice(0, 60) || '空白笔记'}</small>
       <small>{time(n.updatedAt)} · {n.authorName ?? ''}</small>
@@ -164,6 +173,7 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
           <button className="primary small" onClick={() => void create()}>+ 新建笔记</button></div>}
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
+          {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
           <div className="notes-layout">
             <div className="notes-sidebar">
               {!isFixedProject && <div className="segmented" style={{ marginBottom: 8 }}>
@@ -178,6 +188,7 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
                 <label><input type="checkbox" checked={onlyPinned} onChange={(e) => setOnlyPinned(e.target.checked)} /> 只看置顶</label>
               </div>
               <div className="notes-list">
+                {loading && notes.length === 0 && <LoadingSkeleton lines={3} label="笔记加载中" />}
                 {grouped.personal.length > 0 && <>
                   <div className="notes-group-head">个人笔记</div>
                   {grouped.personal.map(renderNoteRow)}
@@ -188,7 +199,7 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
                     {list.map(renderNoteRow)}
                   </div>
                 ))}
-                {notes.length === 0 && <div className="empty">暂无笔记，点击「新建笔记」开始记录</div>}
+                {notes.length === 0 && !loading && <div className="empty">暂无笔记，点击「新建笔记」开始记录</div>}
               </div>
             </div>
 

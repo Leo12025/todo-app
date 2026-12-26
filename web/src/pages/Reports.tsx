@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReportPeriodType, ReportRecord } from '@shared/types';
 import { api } from '../api';
+import { divButton } from '../components/a11y';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 
 type LeftoverItem = {
   taskId: string; problem: string; owner: string; deadline: string;
@@ -58,6 +60,8 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
   const [filter, setFilter] = useState<ReportPeriodType | 'all'>('all');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(true);
 
   const load = async () => {
     const [list, left] = await Promise.all([
@@ -67,7 +71,11 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
     setReports(list); setLeftovers(left);
     setSelectedId((cur) => (list.some((r) => r.id === cur) ? cur : list[0]?.id ?? ''));
   };
-  useEffect(() => { load().catch((e) => setError(e instanceof Error ? e.message : '加载报告失败')); }, []);
+  const reload = () => {
+    setLoadError(''); setLoading(true);
+    void load().catch((e) => setLoadError(e instanceof Error ? e.message : '加载报告失败')).finally(() => setLoading(false));
+  };
+  useEffect(() => { reload(); }, []);
   const visible = useMemo(() => filter === 'all' ? reports : reports.filter((r) => r.payload.periodType === filter), [reports, filter]);
   const selected = reports.find((r) => r.id === selectedId) ?? visible[0] ?? null;
 
@@ -102,6 +110,7 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
         </div>
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
+          {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
           <div className="reports-layout">
             <div className="reports-list">
               <div className="segmented" style={{ marginBottom: 10 }}>
@@ -109,10 +118,12 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
                   <button key={t} className={filter === t ? 'on' : ''} onClick={() => setFilter(t)}>{t === 'all' ? '全部' : PERIOD_LABEL[t]}</button>
                 ))}
               </div>
-              {visible.length === 0 ? <div className="empty">暂无报告，点击上方「立即生成」或等待定时任务</div> : visible.map((r) => {
+              {loading && <LoadingSkeleton lines={3} label="报告加载中" />}
+              {!loading && visible.length === 0 ? <div className="empty">暂无报告，点击上方「立即生成」或等待定时任务</div> : visible.map((r) => {
                 const o = r.payload.overview;
                 return (
-                  <div key={r.id} className={`report-item${selected?.id === r.id ? ' on' : ''}`} onClick={() => setSelectedId(r.id)}>
+                  <div key={r.id} className={`report-item${selected?.id === r.id ? ' on' : ''}`}
+                    {...divButton(() => setSelectedId(r.id), `查看${PERIOD_LABEL[r.payload.periodType]} ${r.payload.from}`)}>
                     <strong>{PERIOD_LABEL[r.payload.periodType]} · {r.payload.from}{r.payload.from === r.payload.to ? '' : ` ~ ${r.payload.to}`}</strong>
                     <small>新增 {o.created} · 完成 {o.completed} · 逾期 {o.overdue}</small>
                   </div>
@@ -156,7 +167,7 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
 
                     <h4>风险清单</h4>
                     {p.risks.length ? <div className="report-list">{p.risks.map((r) => (
-                      <div key={r.taskId} className="report-row" onClick={() => onOpenTask(r.taskId)}>
+                      <div key={r.taskId} className="report-row" {...divButton(() => onOpenTask(r.taskId), `打开任务 ${r.code}`)}>
                         <span className={`badge ${r.kind === 'OVERDUE' ? 'badge-overdue' : 'badge-due_soon'}`}>{RISK_LABEL[r.kind]}</span>
                         <strong>{r.code} {r.title}</strong><small>{r.detail} · {r.assigneeName}</small>
                       </div>
@@ -164,7 +175,8 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
 
                     <h4>关键事件（折叠）</h4>
                     {p.highlights.length ? <div className="report-list">{p.highlights.map((e, i) => (
-                      <div key={`${e.taskId}-${i}`} className="report-row" onClick={() => e.taskId && onOpenTask(e.taskId)}>
+                      <div key={`${e.taskId}-${i}`} className="report-row"
+                        {...(e.taskId ? divButton(() => { if (e.taskId) onOpenTask(e.taskId); }, '打开相关任务') : {})}>
                         <small>{e.day}</small><strong>{e.code} {e.action}</strong><small>{e.actors.join('、')}</small>
                       </div>
                     ))}</div> : <div className="empty">本周期无关键事件</div>}
@@ -172,7 +184,8 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
                     {p.recordVersions.length > 0 && <>
                       <h4>关联事件折叠记录单</h4>
                       <div className="report-list">{p.recordVersions.map((r) => (
-                        <div key={`${r.projectId}-${r.version}`} className="report-row" onClick={() => onOpenRecord?.(r.projectId, r.version)}>
+                        <div key={`${r.projectId}-${r.version}`} className="report-row"
+                          {...divButton(() => onOpenRecord?.(r.projectId, r.version), `打开记录单 ${r.eventNo}`)}>
                           <strong>{r.projectName} · v{r.version}</strong><small>{r.eventNo} · {r.generatedAt.replace('T', ' ').slice(0, 16)}</small>
                         </div>
                       ))}</div>

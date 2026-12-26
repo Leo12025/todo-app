@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useFocusTrap } from './a11y';
 import { api } from '../api';
 import type { MeUser } from '../pages/Auth';
 
@@ -7,6 +8,9 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
   onUpdated: (u?: MeUser) => void | Promise<void>;
   onClose: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const [name, setName] = useState(me.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -84,8 +88,8 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="个人设置" style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>个人设置</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>个人设置</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <label className="field"><span>显示姓名</span>
             <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)}

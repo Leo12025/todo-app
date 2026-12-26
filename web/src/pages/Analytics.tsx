@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { Project, Task } from '@shared/types';
 import { api } from '../api';
+import { useFocusTrap } from '../components/a11y';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 
 type Stats = {
   total: number;
@@ -18,13 +20,28 @@ export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
   const [scopeMode, setScopeMode] = useState<'mine' | 'all' | 'project'>(initialScope);
   const [projectScope, setProjectScope] = useState(projectId);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [nonce, setNonce] = useState(0);
   useEffect(() => {
+    let alive = true;
     const qs = new URLSearchParams({ scope: scopeMode });
     if (scopeMode === 'project' && projectScope) qs.set('projectId', projectScope);
-    api.get<Stats>(`/stats?${qs.toString()}`).then(setStats).catch(() => setStats(null));
-  }, [scopeMode, projectScope]);
+    setLoading(true); setError('');
+    api.get<Stats>(`/stats?${qs.toString()}`)
+      .then((v) => { if (alive) setStats(v); })
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '统计数据加载失败'); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [scopeMode, projectScope, nonce]);
+  const reload = () => setNonce((n) => n + 1);
 
-  if (!stats) return <div className="page"><div className="empty">统计加载中…</div></div>;
+  if (!stats) return (
+    <div className="page">
+      {error && <RetryPanel message={error} onRetry={reload} busy={loading} />}
+      {loading ? <LoadingSkeleton cards lines={4} label="统计加载中" /> : !error && <div className="empty">暂无统计数据</div>}
+    </div>
+  );
 
   const statusColors: Record<string, string> = { TODO: '#94A3B8', IN_PROGRESS: '#EAB308', DONE: '#22C55E' };
   const statusLabels: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
@@ -34,6 +51,7 @@ export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
 
   return (
     <div className="page stats-page">
+      {error && <RetryPanel message={error} onRetry={reload} busy={loading} />}
       <div className="stats-head">
         <h2>统计看板</h2>
         <div className="segmented">
@@ -120,13 +138,16 @@ export function DependencyPicker({ task, tasks, onSave, onClose }: {
   task: Task; tasks: Task[]; onSave: (deps: string[]) => void; onClose: () => void;
 }) {
   const [selected, setSelected] = useState<string[]>(task.dependsOn ?? []);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const candidates = tasks.filter((t) => t.id !== task.id);
   const nameOf = (id: string) => candidates.find((t) => t.id === id)?.title ?? id;
   const toggle = (id: string) => setSelected((s) => s.includes(id) ? s.filter((x) => x !== id) : [...s, id]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>前置任务 · {task.code}</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>前置任务 · {task.code}</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <p className="hint">前置任务全部完成后，此任务才能标记为「已完成」。系统会自动阻止循环依赖。</p>
           {selected.length > 0 && <div className="dep-selected">已选：{selected.map((id) => nameOf(id)).join('、')}</div>}

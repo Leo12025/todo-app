@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { divButton, useFocusTrap } from './a11y';
 import type { Attachment } from '@shared/types';
 import { api } from '../api';
 
@@ -14,6 +15,9 @@ export default function Annotator({ attachment, onClose, onSaved }: {
   const [color, setColor] = useState('#EF4444');
   const [width, setWidth] = useState(4);
   const [versions, setVersions] = useState<Version[]>([]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const [viewUrl, setViewUrl] = useState(attachment.url);
   const drawing = useRef(false);
   const start = useRef({ x: 0, y: 0 });
@@ -109,8 +113,8 @@ export default function Annotator({ attachment, onClose, onSaved }: {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal annotator" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>图片标注 · {attachment.fileName}</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal annotator" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>图片标注 · {attachment.fileName}</h3><button onClick={onClose}>✕</button></div>
         <div className="annotator-body">
           <div className="canvas-wrap">
             <img ref={imgRef} src={viewUrl} alt="原图" crossOrigin="anonymous" style={{ display: 'none' }} />
@@ -132,7 +136,7 @@ export default function Annotator({ attachment, onClose, onSaved }: {
             </div>
             <div className="tool-group"><button onClick={undo}>↶ 撤销</button><button onClick={clear}>清空</button></div>
             <div className="tool-group versions"><strong>历史版本 ({versions.length})</strong>
-              {versions.map((v) => <div key={v.id} className="version-row" onClick={() => restore(v)}><span>v{v.version}{v.annotated ? ' · 标注' : ''}</span><small>{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</small></div>)}
+              {versions.map((v) => <div key={v.id} className="version-row" {...divButton(() => restore(v), `恢复版本 v${v.version}`)}><span>v{v.version}{v.annotated ? ' · 标注' : ''}</span><small>{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</small></div>)}
             </div>
           </div>
         </div>

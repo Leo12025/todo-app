@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { divButton } from './a11y';
 import type { Tag, TagGroup } from '@shared/types';
 
 /** 分组标签选择器：同组多选（或），跨组组合（与）；支持搜索、折叠与快捷新建 */
@@ -55,9 +56,9 @@ export function TagPicker({
           const closed = collapsed.has(g.id);
           return (
             <div key={g.id} className="tag-group">
-              <div className="tag-group-head" onClick={() => setCollapsed((s) => {
+              <div className="tag-group-head" {...divButton(() => setCollapsed((s) => {
                 const n = new Set(s); n.has(g.id) ? n.delete(g.id) : n.add(g.id); return n;
-              })}>
+              }), `${closed ? '展开' : '折叠'}标签分组 ${g.name}`)}>
                 <span className={`chev${closed ? ' collapsed' : ''}`}>⌄</span>
                 <i className="tag-dot" style={{ background: g.color ?? '#2563EB' }} />
                 <strong>{g.name}</strong>

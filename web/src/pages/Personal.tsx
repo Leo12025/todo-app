@@ -3,6 +3,7 @@ import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
 import { DatePhraseChips, useBusinessToday } from '../components/Views';
 import { TaskListRow } from '../components/TaskListRow';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 
 type PersonalTask = {
   id: string; title: string; description: string | null; status: TaskStatus;
@@ -22,15 +23,21 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
   const [editing, setEditing] = useState<PersonalTask | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const load = async () => setTasks(await api.get<PersonalTask[]>('/personal/tasks'));
-  useEffect(() => { load().catch((e) => setError(e instanceof Error ? e.message : '加载失败')); }, []);
+  const reload = () => {
+    setLoadError(''); setLoading(true);
+    void load().catch((e) => setLoadError(e instanceof Error ? e.message : '加载失败')).finally(() => setLoading(false));
+  };
+  useEffect(() => { reload(); }, []);
   useEffect(() => {
     if (!focusId) return;
     let alive = true;
     api.get<PersonalTask[]>('/personal/tasks')
       .then((list) => { if (alive) { const t = list.find((x) => x.id === focusId); if (t) setEditing(t); } })
-      .catch(() => {})
+      .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '打开任务失败'); })
       .finally(() => { if (alive) onFocusHandled?.(); });
     return () => { alive = false; };
   }, [focusId, onFocusHandled]);
@@ -86,6 +93,7 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
         </div>
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
+          {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
           <form className="personal-form" onSubmit={create}>
             <input className="field-input" value={title} onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} placeholder="记下一件自己的事…" />
             <input className="field-input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="备注（选填）" />
@@ -99,8 +107,9 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
               setTitle(nextTitle); setDueDate(date); setDateTouched(true);
             }} />
           <div className="personal-summary">未完成 {open} · 已完成 {done}</div>
-          {tasks.length === 0 ? <div className="empty">暂无个人任务，从上面添加一条吧。</div> : (
-            <div className="task-list">
+          {loading && tasks.length === 0 && <LoadingSkeleton lines={3} label="个人任务加载中" />}
+          {tasks.length === 0 ? <div className="empty">{loading ? '' : '暂无个人任务，从上面添加一条吧。'}</div> : (
+          <div className="task-list">
               {tasks.map((t) => editing?.id === t.id ? (
                 <div key={t.id} className="personal-edit">
                   <input className="field-input" value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="任务标题" />

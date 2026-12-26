@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useFocusTrap } from './a11y';
 import type { EventRecordPayload, Project, ProjectRecord } from '@shared/types';
 import { api } from '../api';
 
@@ -190,6 +191,9 @@ export function EventRecordDialog({
   onAiDraft?: (kind: 'summarize_project') => Promise<DraftResult>;
   onOpenTask?: (id: string) => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const [meta, setMeta] = useState(emptyMeta());
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -272,9 +276,9 @@ export function EventRecordDialog({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal record-modal" role="dialog" aria-modal="true" aria-label="结项记录单" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="modal record-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>{viewing ? `事件折叠记录单 · ${project.name}（v${viewing.version}）` : `项目结项 · ${project.name}`}</h3>
+          <h3 id={titleId}>{viewing ? `事件折叠记录单 · ${project.name}（v${viewing.version}）` : `项目结项 · ${project.name}`}</h3>
           <button onClick={onClose}>×</button>
         </div>
         <div className="modal-body">

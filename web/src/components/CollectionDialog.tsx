@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { useFocusTrap } from './a11y';
 import type { Project, ProjectCollection, ProjectVisibility, User } from '@shared/types';
 import { api } from '../api';
 import { ProjectDialog } from './ProjectDialog';
@@ -19,6 +20,8 @@ export function CollectionDialog({
   onChange: () => void;
   onOpenProject?: (id: string) => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   const isNew = !collection;
   const [form, setForm] = useState<Form>({
     name: collection?.name ?? '', code: collection?.code ?? '', description: collection?.description ?? '',
@@ -29,6 +32,7 @@ export function CollectionDialog({
   const [creatingProject, setCreatingProject] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  useFocusTrap(dialogRef, !creatingProject, onClose);
   // 父级刷新后同步表单（只跟随集合身份与更新时间，不覆盖正在输入的内容）
   useEffect(() => {
     setForm({
@@ -99,9 +103,9 @@ export function CollectionDialog({
   return (
     <>
     <div className="modal-backdrop" style={creatingProject ? { display: 'none' } : undefined} onClick={onClose}>
-      <div className="modal collection-modal" role="dialog" aria-modal="true" aria-label="项目合集" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="modal collection-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>{isNew ? '新建项目合集' : `项目合集 · ${collection!.name}`}</h3>
+          <h3 id={titleId}>{isNew ? '新建项目合集' : `项目合集 · ${collection!.name}`}</h3>
           <button onClick={onClose}>✕</button>
         </div>
         <div className="modal-body">

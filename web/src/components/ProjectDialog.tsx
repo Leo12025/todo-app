@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { useFocusTrap } from './a11y';
 import { validateProjectPrefixFormat, normalizeProjectPrefix } from '@shared/projectPrefix';
 import type { Project, ProjectVisibility, User } from '@shared/types';
 import { api } from '../api';
@@ -18,6 +19,9 @@ export function ProjectDialog({ project, projects, users, meId, mode = 'full', c
   onSubmit?: (payload: ProjectFormPayload) => Promise<unknown>;
   onClose: () => void; onSaved: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const isEdit = !!project;
   const isSettings = mode === 'settings';
   const [form, setForm] = useState<ProjectFormPayload>({
@@ -67,9 +71,9 @@ export function ProjectDialog({ project, projects, users, meId, mode = 'full', c
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title ?? (isEdit ? '编辑项目' : '新建项目')}
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
         style={{ width: 'min(520px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>{title ?? (isEdit ? '编辑项目' : '新建项目')}</h3><button onClick={onClose}>✕</button></div>
+        <div className="modal-head"><h3 id={titleId}>{title ?? (isEdit ? '编辑项目' : '新建项目')}</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body admin-form">
           {error && <div className="inline-error">{error}</div>}
           <label className="field"><span>项目名称</span>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Project, ProjectCollection, ProjectPermissionRole, Tag, TagGroup, Task, User } from '@shared/types';
 import { api } from '../api';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { TagPicker } from '../components/TagPicker';
 import { CollectionDialog } from '../components/CollectionDialog';
 
@@ -49,6 +50,7 @@ export function ProjectHubPage({
   const [globalTasks, setGlobalTasks] = useState<GlobalTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [nonce, setNonce] = useState(0);
   const permissionShown = mine.filter((p) => {
     if (permFilter === 'task') return !!p.myPermission?.canWriteTasks;
     if (permFilter === 'manage') return !!p.myPermission?.canEditProject;
@@ -65,7 +67,7 @@ export function ProjectHubPage({
       .catch((e) => { if (alive) setError(e instanceof Error ? e.message : '加载失败'); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [tagIds]);
+  }, [tagIds, nonce]);
 
   const renderCard = (p: Project) => {
     const myTotal = (p.myOpen ?? 0) + (p.myDone ?? 0);
@@ -134,7 +136,8 @@ export function ProjectHubPage({
           <div className="page-card-head"><h2>跨项目标签聚合 {loading ? '…' : `(${globalTasks.length})`}</h2>
             <button onClick={() => setTagIds([])}>清除标签筛选</button></div>
           <div className="page-card-body">
-            {error && <div className="inline-error">{error}</div>}
+            {error && <RetryPanel message={error} onRetry={() => setNonce((n) => n + 1)} busy={loading} />}
+            {loading && <LoadingSkeleton lines={3} label="跨项目任务加载中" />}
             {!loading && !error && globalTasks.length === 0 ? <div className="empty">没有符合标签条件的可见任务</div> : (
               <div className="global-task-list">
                 {globalTasks.map((t) => (

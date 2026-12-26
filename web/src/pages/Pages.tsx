@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AppConfig, UnreadSummary, User, Project } from '@shared/types';
 import { api } from '../api';
+import { divButton } from '../components/a11y';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
+import { SystemPanels } from '../components/SystemPanels';
 
 type InboxItem = {
   id: string; userId: string; type: string; taskId?: string; conversationId?: string;
@@ -36,7 +39,11 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
   const prevUnread = useRef(0);
   const [markAllBusy, setMarkAllBusy] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [nonce, setNonce] = useState(0);
   useEffect(() => {
+    setLoading(true); setLoadError('');
     api.get<InboxItem[]>('/inbox').then((list) => {
       setItems(list);
       // 首次进入按未读数落位：有未读直接进「未读」，没有则进「全部」看历史
@@ -45,8 +52,9 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
         prevUnread.current = list.filter((i) => !i.isRead).length;
         if (prevUnread.current > 0) setFilter('UNREAD');
       }
-    }).catch(() => setItems([]));
-  }, []);
+    }).catch((e) => setLoadError(e instanceof Error ? e.message : '收件箱加载失败'))
+      .finally(() => setLoading(false));
+  }, [nonce]);
   useEffect(() => {
     const n = items.filter((i) => !i.isRead).length;
     // 未读清零后自动回「全部」，不覆盖用户手动切到空「未读」视图的选择
@@ -72,7 +80,7 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
     api.patch(`/inbox/${i.id}/read`, {}).then(() => {
       setItems((xs) => xs.map((x) => x.id === i.id ? { ...x, isRead: true } : x));
       onChanged?.();
-    }).catch(() => {});
+    }).catch((e) => setError(e instanceof Error ? e.message : '标记已读失败'));
   };
   const markAllRead = async () => {
     if (markAllBusy || !noticeUnread) return;
@@ -93,8 +101,11 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
           </div>
         )}
         {error && <div className="inline-error">{error}</div>}
+        {loadError && <RetryPanel message={loadError} onRetry={() => setNonce((n) => n + 1)} busy={loading} />}
+        {loading && items.length === 0 && <LoadingSkeleton lines={3} label="收件箱加载中" />}
         {shown.length === 0 ? <div className="empty">{filter === 'UNREAD' ? '暂无未读消息' : '暂无消息'}</div> : shown.map((i) => (
-          <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`} onClick={() => open(i)}>
+          <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`}
+            {...divButton(() => open(i), `查看消息 ${titleOf(i)}`)}>
             <span className={`badge badge-${i.type.toLowerCase()}`}>{label[i.type] ?? i.type}</span>
             <div className="list-item-main"><strong>{titleOf(i)}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}</small></div>
             <time>{time(i.createdAt)}</time>
@@ -108,7 +119,15 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
 export function ActivitiesPage({ users, projects }: { users: UserLite[]; projects: Project[] }) {
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [projectId, setProjectId] = useState('');
-  useEffect(() => { api.get<ActivityItem[]>('/activities').then(setItems).catch(() => setItems([])); }, []);
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    setLoading(true); setLoadError('');
+    api.get<ActivityItem[]>('/activities').then(setItems)
+      .catch((e) => setLoadError(e instanceof Error ? e.message : '操作记录加载失败'))
+      .finally(() => setLoading(false));
+  }, [nonce]);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const desc = (a: ActivityItem) => {
     const p = a.payload;
@@ -127,6 +146,8 @@ export function ActivitiesPage({ users, projects }: { users: UserLite[]; project
   return (
     <div className="page">
       <Card title="操作记录" actions={<select className="mini-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">全部项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}>
+        {loadError && <RetryPanel message={loadError} onRetry={() => setNonce((n) => n + 1)} busy={loading} />}
+        {loading && items.length === 0 && <LoadingSkeleton lines={3} label="操作记录加载中" />}
         {shown.length === 0 ? <div className="empty">暂无记录</div> : shown.map((a) => (
           <div key={a.id} className="list-item"><div className="avatar sm">{name(a.actorId).slice(0, 1)}</div><div className="list-item-main"><strong>{name(a.actorId)}</strong> {desc(a)}<small>{projects.find((p) => p.id === a.projectId)?.name ?? ''}</small></div><time>{time(a.createdAt)}</time></div>
         ))}
@@ -152,6 +173,9 @@ export function MessagesPage({ users, meId, initialConversationId, onChanged, em
   const [newName, setNewName] = useState('');
   // 手机端会话列表与聊天窗口互斥显示，平板/桌面保持双栏
   const [mobileChat, setMobileChat] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [nonce, setNonce] = useState(0);
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
 
   // 从收件箱/工作台跳转过来时按 ?conversation= 选中会话，会话不存在则回落到第一条
@@ -161,11 +185,17 @@ export function MessagesPage({ users, meId, initialConversationId, onChanged, em
     setActive((cur) => wanted || (cur && cs.some((c) => c.id === cur) ? cur : (cs[0]?.id ?? '')));
     if (wanted) setMobileChat(true);
   });
-  useEffect(() => { loadConvs().catch(() => {}); }, []);
+  const reload = () => { setLoadError(''); setLoading(true); setNonce((n) => n + 1); };
+  useEffect(() => {
+    loadConvs().catch((e) => setLoadError(e instanceof Error ? e.message : '会话加载失败'))
+      .finally(() => setLoading(false));
+  }, [nonce]);
   useEffect(() => {
     if (active) {
-      api.get<ChatMessage[]>(`/conversations/${active}/messages`).then(setMessages).catch(() => setMessages([]));
-      api.patch(`/conversations/${active}/read`, {}).then(loadConvs).then(() => onChanged?.()).catch(() => {});
+      api.get<ChatMessage[]>(`/conversations/${active}/messages`).then(setMessages)
+        .catch((e) => { setMessages([]); setLoadError(e instanceof Error ? e.message : '消息加载失败'); });
+      api.patch(`/conversations/${active}/read`, {}).then(loadConvs).then(() => onChanged?.())
+        .catch((e) => setLoadError(e instanceof Error ? e.message : '标记会话已读失败'));
     }
   }, [active]);
 
@@ -203,7 +233,10 @@ export function MessagesPage({ users, meId, initialConversationId, onChanged, em
           <select value={newMember} onChange={(e) => setNewMember(e.target.value)}><option value="">选择成员</option>{users.filter((u) => u.id !== meId).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
           <button className="primary" onClick={create}>创建</button>
         </div>}
-        {convs.map((c) => <div key={c.id} className={`conv-item${c.id === active ? ' active' : ''}`} onClick={() => { setActive(c.id); setMobileChat(true); }}>
+        {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
+        {loading && convs.length === 0 && <LoadingSkeleton lines={3} label="会话加载中" />}
+        {convs.map((c) => <div key={c.id} className={`conv-item${c.id === active ? ' active' : ''}`}
+          {...divButton(() => { setActive(c.id); setMobileChat(true); }, `打开会话 ${c.name ?? ''}`)}>
           <div className="avatar sm">{c.type === 'GROUP' ? '群' : name(c.memberIds.find((m) => m !== meId) ?? '').slice(0, 1)}</div>
           <div><strong>{c.type === 'GROUP' ? c.name : name(c.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{c.lastMessage || '暂无消息'}</small></div>
           {c.unread > 0 && <span className="unread-dot">{c.unread}</span>}
@@ -254,7 +287,8 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
 
   useEffect(() => {
     api.get<{ apiKeyConfigured: boolean }>('/ai/config')
-      .then((r) => setAiKeyReady(r.apiKeyConfigured)).catch(() => setAiKeyReady(false));
+      .then((r) => setAiKeyReady(r.apiKeyConfigured))
+      .catch((e) => { setAiKeyReady(false); setConfigInfo(e instanceof Error ? e.message : 'AI 状态读取失败'); });
   }, []);
 
   const exportConfig = async () => {
@@ -487,6 +521,10 @@ export function ConfigPage({ config, onSave }: { config: AppConfig; onSave: (c: 
           {configInfo && <small className="wecom-tip">{configInfo}</small>}
         </div>
         <small className="hint" style={{ marginLeft: 140 }}>导出的配置中 Secret 已脱敏；导入时保留当前 Secret，避免密钥泄露。</small>
+      </Card>
+      <Card title="系统能力设置">
+        <p className="panel-hint">回收站、数据迁移、通知偏好、周期任务与可观测性均从系统接口读写，独立于上方配置草稿。</p>
+        <SystemPanels />
       </Card>
       <div className="config-actions"><button className="primary" onClick={save}>保存配置</button>{saved && <span className="saved-tip">已保存并生效</span>}</div>
     </div>

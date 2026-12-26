@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useFocusTrap } from './a11y';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { StatusConfig, TaskStatus } from '@shared/types';
 
 export const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
@@ -84,9 +86,14 @@ export function StatusConfirmPanel({ from, to, title, statuses, message, confirm
 
 /** 统一轻弹窗（批量等全屏场景） */
 export function StatusConfirmDialog(props: Parameters<typeof StatusConfirmPanel>[0]) {
+  const ref = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(ref, true, props.onCancel);
   return (
     <div className="status-confirm-overlay" onClick={props.onCancel}>
-      <div className="status-confirm-modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+      <div ref={ref} className="status-confirm-modal" role="dialog" aria-modal="true" aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}>
+        <h3 id={titleId} className="visually-hidden">确认状态切换</h3>
         <StatusConfirmPanel {...props} />
       </div>
     </div>
@@ -105,13 +112,28 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
   const [open, setOpen] = useState(false);
   const [above, setAbove] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<TaskStatus | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const close = () => { setOpen(false); setConfirmTarget(null); };
+  const listRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const optionId = (i: number) => `${listId}-opt-${i}`;
+  const options = resolveStatuses(statuses);
+  const current = options.find((s) => s.key === status);
+  const close = () => { setOpen(false); setConfirmTarget(null); triggerRef.current?.focus(); };
+  const openList = (index?: number) => {
+    const at = index ?? Math.max(0, options.findIndex((s) => s.key === status));
+    setActiveIndex(at);
+    setOpen(true);
+  };
   useLayoutEffect(() => {
     if (!open || !wrapRef.current) return;
     const rect = wrapRef.current.getBoundingClientRect();
     setAbove(window.innerHeight - rect.bottom < 160);
   }, [open]);
+  useEffect(() => {
+    if (open && !confirmTarget) listRef.current?.focus();
+  }, [open, confirmTarget]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => { if (!wrapRef.current?.contains(e.target as Node)) close(); };
@@ -120,8 +142,6 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
     document.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open]);
-  const options = resolveStatuses(statuses);
-  const current = options.find((s) => s.key === status);
   const pick = (next: StatusConfig) => {
     const target = next.key as TaskStatus;
     if (target === status) { close(); return; }
@@ -129,19 +149,45 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
     close();
     onChange(target);
   };
+  const onListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (confirmTarget) return;
+    const last = options.length - 1;
+    switch (e.key) {
+      case 'ArrowDown': e.preventDefault(); setActiveIndex((i) => Math.min(last, i + 1)); break;
+      case 'ArrowUp': e.preventDefault(); setActiveIndex((i) => Math.max(0, i - 1)); break;
+      case 'Home': e.preventDefault(); setActiveIndex(0); break;
+      case 'End': e.preventDefault(); setActiveIndex(last); break;
+      case 'Enter':
+      case ' ':
+      case 'Spacebar': {
+        e.preventDefault();
+        const option = options[activeIndex];
+        if (option) pick(option);
+        break;
+      }
+      case 'Escape': e.preventDefault(); close(); break;
+      default: break;
+    }
+  };
   return (
     <div className={`popover-wrap status-switcher${compact ? ' compact' : ''}${className ? ` ${className}` : ''}`} ref={wrapRef}>
-      <button type="button" className={compact ? 'status-dot-btn' : 'clickable status-switcher-btn'}
+      <button ref={triggerRef} type="button" className={compact ? 'status-dot-btn' : 'clickable status-switcher-btn'}
         disabled={disabled}
         title={compact ? `切换状态（当前：${statusLabel(status, options)}）` : '点击切换状态'}
         aria-label={compact ? `切换状态，当前为${statusLabel(status, options)}` : undefined}
-        aria-haspopup="listbox" aria-expanded={open}
-        onClick={(e) => { e.stopPropagation(); if (open) close(); else setOpen(true); }}>
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
+        onClick={(e) => { e.stopPropagation(); if (open) close(); else openList(); }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!open) openList(e.key === 'ArrowUp' ? options.length - 1 : 0); }
+        }}>
         <StatusDot status={status} color={current?.color} />
         {!compact && <>{statusLabel(status, options)} <span>▾</span></>}
       </button>
       {open && (
-        <div className={`popover status-popover${above ? ' above' : ''}`} role="listbox" onClick={(e) => e.stopPropagation()}>
+        <div ref={listRef} id={listId} role="listbox" tabIndex={-1} aria-label="切换状态"
+          aria-activedescendant={confirmTarget ? undefined : optionId(activeIndex)}
+          className={`popover status-popover${above ? ' above' : ''}`}
+          onClick={(e) => e.stopPropagation()} onKeyDown={onListKeyDown}>
           {confirmTarget ? (
             <StatusConfirmPanel from={status} to={confirmTarget} title={title} statuses={options}
               onConfirm={() => { const target = confirmTarget; close(); onChange(target); }}
@@ -149,9 +195,10 @@ export function StatusSwitcher({ status, statuses, title, compact = false, disab
           ) : (
             <>
               <div className="status-popover-title">切换状态</div>
-              {options.map((s) => (
-                <div key={s.key} className="item" role="option" aria-selected={s.key === status}
-                  onClick={() => pick(s)}>
+              {options.map((s, i) => (
+                <div key={s.key} id={optionId(i)} className={`item${i === activeIndex ? ' active' : ''}`}
+                  role="option" aria-selected={s.key === status}
+                  onMouseEnter={() => setActiveIndex(i)} onClick={() => pick(s)}>
                   <StatusDot status={s.key as TaskStatus} color={s.color} />{s.label}
                   {s.key === status && <span className="check">✓</span>}
                   {needsStatusConfirm(status, s.key as TaskStatus, options) && <span className="tag">需确认</span>}

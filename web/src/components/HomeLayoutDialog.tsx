@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { useFocusTrap } from './a11y';
 import type { HomeLayout } from '@shared/types';
 
 const MODULE_LABEL: Record<string, string> = {
@@ -17,6 +18,9 @@ export function HomeLayoutDialog({ layout, source, onSave, onReset, onClose }: {
   onReset: () => Promise<void>;
   onClose: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useFocusTrap(dialogRef, true, onClose);
   const [draft, setDraft] = useState<HomeLayout>({ ...layout, modules: [...layout.modules], metrics: [...layout.metrics] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -87,8 +91,8 @@ export function HomeLayoutDialog({ layout, source, onSave, onReset, onClose }: {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label="自定义工作台显示" style={{ width: 'min(520px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head"><h3>自定义工作台显示</h3><button onClick={onClose}>✕</button></div>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(520px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head"><h3 id={titleId}>自定义工作台显示</h3><button onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <div className="rec-notice">当前布局：{source === 'custom' ? '个人自定义（覆盖全员默认）' : '全员默认'}。仅影响你自己的工作台，不改变任务权限。</div>
           <div className="tool-group"><strong>模块显隐与顺序</strong>{renderOrder('modules', MODULE_LABEL)}</div>

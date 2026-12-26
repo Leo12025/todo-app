@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { addCalendarDays, weekdayIndex } from '@shared/datePhrase';
 import type { HomeData, HomeLayout, HomeMetric, HomeNotice, HomeTask } from '@shared/types';
 import { api } from '../api';
 import { HomeLayoutDialog } from '../components/HomeLayoutDialog';
+import { divButton } from '../components/a11y';
+import { LoadingSkeleton, RetryPanel } from '../components/States';
 
 const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
 const NOTICE_LABEL: Record<string, string> = {
@@ -33,11 +35,19 @@ export function HomePage({
   onOpenConversation?: (id: string) => void;
 }) {
   const [data, setData] = useState<HomeData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [selectedScheduleDay, setSelectedScheduleDay] = useState('');
   const [noticeRead, setNoticeRead] = useState<Set<string>>(new Set());
   const [showLayout, setShowLayout] = useState(false);
   const [layoutError, setLayoutError] = useState('');
-  useEffect(() => { api.get<HomeData>('/home').then(setData).catch(() => setData(null)); }, []);
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try { setData(await api.get<HomeData>('/home')); }
+    catch (e) { setError(e instanceof Error ? e.message : '工作台加载失败'); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
   const weekDays = useMemo(() => data ? Array.from({ length: 7 }, (_, i) => addCalendarDays(data.today, i)) : [], [data?.today]);
   const scheduleByDate = useMemo(() => {
     const map = new Map<string, HomeTask[]>();
@@ -49,7 +59,12 @@ export function HomePage({
     return map;
   }, [data?.schedule]);
 
-  if (!data) return <div className="page home-page"><div className="empty">工作台加载中…</div></div>;
+  if (!data) return (
+    <div className="page home-page">
+      {error && <RetryPanel message={error} onRetry={() => void load()} busy={loading} />}
+      {loading ? <LoadingSkeleton cards lines={4} label="工作台加载中" /> : !error && <div className="empty">暂无工作台数据</div>}
+    </div>
+  );
   const s = data.summary;
   const { layout, source } = data.layout;
   const dateLabel = new Date(`${data.today}T00:00:00`).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
@@ -88,16 +103,20 @@ export function HomePage({
   const rightModules = (['notices', 'projectLoad', 'recent'] as const).filter(has).sort((a, b) => rank(a) - rank(b));
 
   const saveLayout = async (next: HomeLayout) => {
-    await api.patch('/home/layout', next);
-    setData(await api.get<HomeData>('/home'));
-    setLayoutError('');
-    setShowLayout(false);
+    try {
+      await api.patch('/home/layout', next);
+      setData(await api.get<HomeData>('/home'));
+      setLayoutError('');
+      setShowLayout(false);
+    } catch (e) { setLayoutError(e instanceof Error ? e.message : '保存布局失败'); }
   };
   const resetLayout = async () => {
-    await api.post('/home/layout/reset', {});
-    setData(await api.get<HomeData>('/home'));
-    setLayoutError('');
-    setShowLayout(false);
+    try {
+      await api.post('/home/layout/reset', {});
+      setData(await api.get<HomeData>('/home'));
+      setLayoutError('');
+      setShowLayout(false);
+    } catch (e) { setLayoutError(e instanceof Error ? e.message : '重置布局失败'); }
   };
 
   const renderModule = (mod: string) => {
@@ -124,7 +143,7 @@ export function HomePage({
             const soon = !!t.dueDate && t.dueDate >= data.today && t.dueDate <= inSoon;
             return (
               <div key={`${t.source ?? 'project'}:${t.id}`} className="home-task"
-                onClick={() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id)}>
+                {...divButton(() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id), `打开任务 ${t.title}`)}>
                 <span className={`state-mark ${t.status}`} />
                 <div className="home-task-main">
                   <strong>{t.title}</strong>
@@ -165,7 +184,7 @@ export function HomePage({
           <div className="home-schedule-list">
             {activeScheduleList.length ? activeScheduleList.map((t) => (
               <div key={`${t.source ?? 'project'}:${t.id}`} className="home-task"
-                onClick={() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id)}>
+                {...divButton(() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id), `打开任务 ${t.title}`)}>
                 <span className={`state-mark ${t.status}`} />
                 <div className="home-task-main">
                   <strong>{t.title}</strong>
@@ -183,7 +202,7 @@ export function HomePage({
         <div className="page-card-head"><h2>最近笔记</h2><button className="link-btn" onClick={() => onNavigate('notes')}>全部笔记 ›</button></div>
         <div className="page-card-body">
           {!data.recentNotes?.length ? <div className="empty">暂无笔记</div> : data.recentNotes.map((n) => (
-            <div key={n.id} className="home-task" onClick={() => onOpenNote?.(n.id)}>
+            <div key={n.id} className="home-task" {...divButton(() => onOpenNote?.(n.id), `打开笔记 ${n.title}`)}>
               <div className="home-task-main"><strong>{n.pinned ? '📌 ' : ''}{n.title}</strong>
                 <small>{n.projectName ?? '个人空间'} · {n.authorName ?? ''} · {time(n.updatedAt)}</small></div>
             </div>
@@ -202,7 +221,7 @@ export function HomePage({
           {data.notices.filter((n) => !noticeRead.has(n.id)).length === 0
             ? <div className="empty">暂无未读提醒</div>
             : data.notices.filter((n) => !noticeRead.has(n.id)).map((n) => (
-              <div key={n.id} className="home-notice" onClick={() => openNotice(n)}>
+              <div key={n.id} className="home-notice" {...divButton(() => openNotice(n), `查看提醒 ${n.title}`)}>
                 <span className={`badge badge-${n.type.toLowerCase()}`}>{NOTICE_LABEL[n.type] ?? n.type}</span>
                 <div className="home-task-main"><strong>{n.title}</strong><small>{n.code ? `${n.code} · ` : ''}{time(n.createdAt)}</small></div>
               </div>
@@ -218,7 +237,7 @@ export function HomePage({
         </div>
         <div className="page-card-body">
           {data.projectLoad.length === 0 ? <div className="empty">暂无项目</div> : data.projectLoad.map((p) => (
-            <div key={p.id} className="home-load" onClick={() => onOpenProject(p.id)}>
+            <div key={p.id} className="home-load" {...divButton(() => onOpenProject(p.id), `打开项目 ${p.name}`)}>
               <div className="home-load-top"><strong>{p.name}</strong><span>{p.open} / {p.total} 未完成</span></div>
               <div className="ov-progress"><i style={{ width: `${p.total ? Math.round((p.total - p.open) / p.total * 100) : 0}%` }} /></div>
             </div>
@@ -231,7 +250,8 @@ export function HomePage({
         <div className="page-card-head"><h2>最近动态</h2><button className="link-btn" onClick={() => onNavigate('messages')}>会话 ›</button></div>
         <div className="page-card-body">
           {data.recent.length === 0 ? <div className="empty">暂无动态</div> : data.recent.map((a) => (
-            <div key={a.id} className={`home-activity${a.taskId ? ' clickable-row' : ''}`} onClick={() => a.taskId && onOpenTask(a.taskId)}>
+            <div key={a.id} className={`home-activity${a.taskId ? ' clickable-row' : ''}`}
+              {...(a.taskId ? divButton(() => { if (a.taskId) onOpenTask(a.taskId); }, '打开相关任务') : {})}>
               <div className="avatar sm">{a.actorName.slice(0, 1)}</div>
               <div className="home-task-main"><strong>{a.actorName}</strong> {a.description}<small>{a.projectName} · {time(a.createdAt)}</small></div>
             </div>
@@ -260,6 +280,7 @@ export function HomePage({
         </div>
       </div>
       {layoutError && <div className="inline-error">{layoutError}</div>}
+      {error && <RetryPanel message={error} onRetry={() => void load()} busy={loading} />}
 
       <div className="home-grid">
         <div className="home-main-col">{leftModules.map(renderModule)}</div>
