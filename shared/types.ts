@@ -100,6 +100,15 @@ export interface Subtask {
   done: boolean;
 }
 
+export type TaskSensitivity = 'normal' | 'sensitive' | 'confidential';
+
+/** 任务级可见范围：normal 项目可见即可；sensitive 限创建人/负责人/授权人/管理员/项目负责人；confidential 限管理员/项目负责人/授权人 */
+export interface TaskVisibilityInfo {
+  sensitivity: TaskSensitivity;
+  viewerIds: string[];
+  canManage: boolean;
+}
+
 export interface Task {
   id: string;
   code: string;
@@ -118,6 +127,7 @@ export interface Task {
   tagRefs?: Tag[];
   subtasks?: Subtask[];
   dependsOn?: string[]; // 前置任务 id 列表
+  sensitivity?: TaskSensitivity;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

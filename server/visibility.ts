@@ -40,6 +40,7 @@ export interface CollectionRow {
 }
 
 export const VISIBILITIES = new Set<ProjectVisibility>(['public', 'private', 'member']);
+export const SENSITIVITIES = new Set(['normal', 'sensitive', 'confidential']);
 export const NO_PERMISSION = '你没有权限查看该项目';
 export const NO_COLLECTION_PERMISSION = '你没有权限访问该项目合集';
 
@@ -206,6 +207,41 @@ export function guardProjectTaskWrite(req: Request, res: Response, projectId: st
   return p;
 }
 
+/** 字段级权限：normal 项目可见即可；sensitive 额外限创建人/负责人/授权人；confidential 仅管理员、项目负责人与显式授权 */
+export interface SensitivityTask {
+  id?: string;
+  sensitivity?: string | null;
+  assignee_id?: string | null;
+  created_by?: string | null;
+}
+
+export function canViewTask(user: AuthUser, task: SensitivityTask, project: ProjectRow): boolean {
+  if (!canViewProject(user, project)) return false;
+  const level = task.sensitivity || 'normal';
+  if (level === 'normal') return true;
+  if (user.role === 'admin' || project.owner_id === user.id) return true;
+  if (task.id && db.prepare('SELECT 1 FROM task_viewers WHERE task_id=? AND user_id=?').get(task.id, user.id)) return true;
+  if (level === 'sensitive' && (task.assignee_id === user.id || task.created_by === user.id)) return true;
+  return false;
+}
+
+/** 字段级写权限：先满足项目任务写权限，再满足任务可见范围 */
+export function canWriteTask(user: AuthUser, task: SensitivityTask, project: ProjectRow): boolean {
+  return canWriteProjectTasks(user, project) && canViewTask(user, task, project);
+}
+
+/** 任务级字段可见性 SQL 片段（追加到含 tasks 别名的查询 WHERE 后；与 visibleTaskProjectWhere 叠加） */
+export function visibleTaskWhere(user: AuthUser, alias = 't'): { sql: string; params: string[] } {
+  if (user.role === 'admin') return { sql: '', params: [] };
+  return {
+    sql: ` AND (COALESCE(${alias}.sensitivity,'normal')='normal'
+      OR EXISTS (SELECT 1 FROM projects sp WHERE sp.id=${alias}.project_id AND sp.owner_id=?)
+      OR EXISTS (SELECT 1 FROM task_viewers tv WHERE tv.task_id=${alias}.id AND tv.user_id=?)
+      OR (COALESCE(${alias}.sensitivity,'normal')='sensitive' AND (${alias}.assignee_id=? OR ${alias}.created_by=?)))`,
+    params: [user.id, user.id, user.id, user.id],
+  };
+}
+
 /** 由 taskId 反查项目并做可见性校验 */
 export function guardTaskView(req: Request, res: Response, taskId: string): { task: Record<string, unknown>; project: ProjectRow } | null {
   const user = req.authUser;
@@ -213,7 +249,7 @@ export function guardTaskView(req: Request, res: Response, taskId: string): { ta
   const task = db.prepare('SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL').get(taskId) as Record<string, unknown> | undefined;
   if (!task) { res.status(404).json({ code: 404, data: null, message: '任务不存在' }); return null; }
   const project = projectRow(task.project_id as string);
-  if (!project || !canViewProject(user, project)) {
+  if (!project || !canViewTask(user, task, project)) {
     res.status(403).json({ code: 403, data: null, message: NO_PERMISSION });
     return null;
   }
@@ -224,7 +260,7 @@ export function guardTaskWrite(req: Request, res: Response, taskId: string): { t
   const found = guardTaskView(req, res, taskId);
   if (!found) return null;
   const user = req.authUser!;
-  if (!canWriteProjectTasks(user, found.project)) {
+  if (!canWriteTask(user, found.task, found.project)) {
     res.status(403).json({ code: 403, data: null, message: found.project.status === 'CLOSED' ? '项目已结项，仅可查看与导出记录单' : '你没有权限操作该任务' });
     return null;
   }
