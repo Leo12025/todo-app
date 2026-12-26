@@ -12,6 +12,7 @@ import { generateAndPushReport } from './reports.js';
 import { syncWorkbenchAll } from './wecomWorkbench.js';
 import { runRecurrences } from './recurrence.js';
 import { purgeExpiredTrash } from './routes/system.js';
+import { replicateBackup } from './distributed.js';
 import { writeInboxReminder, shouldNotify } from './messageCenter.js';
 import type { BackupInfo } from '@shared/types';
 
@@ -272,6 +273,8 @@ export async function createBackup(opts: { stem?: string } = {}): Promise<Backup
   const size = fs.statSync(file).size;
   if (size <= 0) throw new Error('备份文件为空');
   const includesAttachments = bundleAttachments(stem);
+  // 异地备份：失败只告警不影响本地备份，复制目标由部署环境变量决定
+  void replicateBackup(file, path.join(BACKUP_DIR, `${stem}.attachments`));
   rotateBackups(date);
   return listBackups().find((b) => b.name === `${stem}.db`)
     ?? { name: `${stem}.db`, size, createdAt: now(), includesAttachments };

@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
 import { getConfig } from './config.js';
+import { INSTANCE_ID, distributedPublish, distributedStatus, distributedSubscribe, initDistributed } from './distributed.js';
 import type { LiveEvent } from '@shared/types';
 
 interface Subscriber { userId: string; res: Response }
@@ -12,9 +13,7 @@ function eventOf(type: LiveEvent['type'], action: string, payload?: unknown, use
   return { id: crypto.randomUUID(), type, action, userIds, payload, createdAt: new Date().toISOString() };
 }
 
-/** 广播业务变更；userIds 为空表示推给所有在线连接 */
-export function publish(type: LiveEvent['type'], action: string, payload?: unknown, userIds?: string[]) {
-  const evt = eventOf(type, action, payload, userIds);
+function deliver(evt: LiveEvent) {
   recent.push(evt);
   if (recent.length > MAX_RECENT) recent.splice(0, recent.length - MAX_RECENT);
   const data = `id: ${evt.id}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`;
@@ -23,6 +22,19 @@ export function publish(type: LiveEvent['type'], action: string, payload?: unkno
     try { sub.res.write(data); } catch { subscribers.delete(sub); }
   }
 }
+
+/** 广播业务变更；userIds 为空表示推给所有在线连接；配置 Redis 时同步跨实例转发 */
+export function publish(type: LiveEvent['type'], action: string, payload?: unknown, userIds?: string[]) {
+  const evt = eventOf(type, action, payload, userIds);
+  deliver(evt);
+  void distributedPublish(JSON.stringify({ origin: INSTANCE_ID, event: evt }));
+}
+
+// 订阅其它实例的广播（带 origin 防回环），仅在本机投递
+initDistributed();
+distributedSubscribe((_origin, raw) => {
+  try { deliver(JSON.parse(raw) as LiveEvent); } catch { /* 忽略坏消息 */ }
+});
 
 /** 由请求上下文自动推断的通用变更广播（覆盖所有成功写接口，无需逐路由埋点） */
 export function broadcastChange(req: Request, status: number) {
@@ -74,5 +86,5 @@ eventsRouter.get('/events', (req, res) => {
 });
 
 export function liveStats() {
-  return { subscribers: subscribers.size, buffered: recent.length };
+  return { subscribers: subscribers.size, buffered: recent.length, distributed: distributedStatus() };
 }

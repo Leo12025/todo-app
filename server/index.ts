@@ -23,10 +23,11 @@ import { systemRoutes } from './routes/system.js';
 import { recurrenceRoutes } from './recurrence.js';
 import { requireAuth } from './auth.js';
 import { DATA_DIR, UPLOAD_DIR, db, releaseInstanceLock } from './db.js';
-import { projectRow, canViewProject, NO_PERMISSION, rebuildProjectMembers } from './visibility.js';
+import { projectRow, canViewProject, NO_PERMISSION, rebuildProjectMembers, visibleTaskWhere } from './visibility.js';
 import { seedTagSystem, migrateLegacyTags, needsLegacyMigration } from './tags.js';
 import { securityHeaders, originGuard, writeRateLimit, requestContext, flushAccessLogs } from './hardening.js';
 import { eventsRouter, liveStats } from './events.js';
+import { closeDistributed } from './distributed.js';
 import './jobs.js';
 
 // 系统标签幂等初始化；首次升级或中断补偿时把旧 tasks.tags 字符串迁移到 task_tags
@@ -87,10 +88,13 @@ app.use('/uploads', requireAuth, (req, res, next) => {
   const file = path.basename(req.path);
   const url = `/uploads/${file}`;
   if (file === 'sample-design.svg') return next(); // 内置示例图由下方专用路由提供
-  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id WHERE a.url=? AND t.deleted_at IS NULL
+  const vt = visibleTaskWhere(req.authUser!, 't');
+  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id
+      WHERE a.url=? AND t.deleted_at IS NULL${vt.sql}
     UNION SELECT t.project_id FROM attachment_versions v
-      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id WHERE v.url=? AND t.deleted_at IS NULL LIMIT 1`)
-    .get(url, url) as { project_id: string } | undefined;
+      JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id
+      WHERE v.url=? AND t.deleted_at IS NULL${vt.sql} LIMIT 1`)
+    .get(url, ...vt.params, url, ...vt.params) as { project_id: string } | undefined;
   if (!ref) return res.status(404).json({ code: 404, data: null, message: '附件不存在' });
   const p = projectRow(ref.project_id);
   if (!p || !canViewProject(req.authUser!, p)) {
@@ -216,6 +220,7 @@ function shutdown(signal: string) {
     try { flushAccessLogs(); } catch (e) { console.error('[access-log] final flush failed:', e); }
     try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('[db] checkpoint failed:', e); }
     try { db.close(); } catch (e) { console.error('[db] close failed:', e); }
+    closeDistributed();
     releaseInstanceLock();
     process.exit(0);
   });

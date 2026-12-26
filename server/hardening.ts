@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { db } from './db.js';
 import { getConfig } from './config.js';
 import { broadcastChange } from './events.js';
+import { distributedLimited } from './distributed.js';
 import { PUBLIC_BASE_URL } from './env.js';
 import type { AccessLogEntry } from '@shared/types';
 
@@ -96,14 +97,18 @@ const STRICT_LIMITS: { test: RegExp; max: number }[] = [
   { test: /^\/api\/(ai|wecom\/)/, max: 30 },
 ];
 
-export function writeRateLimit(req: Request, res: Response, next: NextFunction) {
+export async function writeRateLimit(req: Request, res: Response, next: NextFunction) {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
   const actor = req.authUser?.id || req.ip || 'anonymous';
   // 中间件挂在 /api 下时 req.path 会剥掉前缀，这里统一用 originalUrl 匹配分类限额
   const fullPath = req.originalUrl.split('?')[0];
   const strict = STRICT_LIMITS.find((x) => x.test.test(fullPath));
   const max = strict?.max ?? getConfig().features?.writeRateLimit ?? 120;
-  if (limited(`w:${actor}:${strict?.test.source ?? 'general'}`, max)) {
+  const key = `w:${actor}:${strict?.test.source ?? 'general'}`;
+  // 配置了 Redis 时跨实例共享配额；Redis 不可用自动回退进程内限流
+  const remote = await distributedLimited(key, max);
+  const hit = remote === null ? limited(key, max) : remote;
+  if (hit) {
     res.setHeader('Retry-After', '60');
     return res.status(429).json({ code: 429, data: null, message: '操作过于频繁，请稍后再试' });
   }
