@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ReportPeriodType, ReportRecord } from '@shared/types';
+import type { Paged, ReportPeriodType, ReportRecord } from '@shared/types';
 import { api } from '../api';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
@@ -64,10 +64,12 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
-    const [list, left] = await Promise.all([
-      api.get<ReportRecord[]>('/reports?limit=60'),
+    const [res, left] = await Promise.all([
+      api.get<ReportRecord[] | Paged<ReportRecord>>('/reports?limit=60'),
       api.get<{ summary: { total: number; closed: number; rate: number }; items: LeftoverItem[] }>('/reports/leftovers'),
     ]);
+    const list = Array.isArray(res) ? res : res?.items;
+    if (!Array.isArray(list)) throw new Error('报告列表格式错误');
     setReports(list); setLeftovers(left);
     setSelectedId((cur) => (list.some((r) => r.id === cur) ? cur : list[0]?.id ?? ''));
   };
