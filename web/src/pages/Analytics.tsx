@@ -3,6 +3,7 @@ import type { Project, Task } from '@shared/types';
 import { api } from '../api';
 import { useFocusTrap } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
+import { PageShell } from '../components/PageShell';
 
 type Stats = {
   total: number;
@@ -36,11 +37,22 @@ export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
   }, [scopeMode, projectScope, nonce]);
   const reload = () => setNonce((n) => n + 1);
 
+  const scopeActions = <>
+    <div className="segmented">
+      <button className={scopeMode === 'mine' ? 'on' : ''} onClick={() => setScopeMode('mine')}>我的</button>
+      <button className={scopeMode === 'all' ? 'on' : ''} onClick={() => setScopeMode('all')}>全部项目</button>
+      <button className={scopeMode === 'project' ? 'on' : ''} onClick={() => setScopeMode('project')}>当前项目</button>
+    </div>
+    {scopeMode === 'project' && <select className="mini-select" value={projectScope} onChange={(e) => setProjectScope(e.target.value)}>
+      {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>}
+  </>;
+
   if (!stats) return (
-    <div className="page">
+    <PageShell title="统计看板" subtitle="任务总量、完成率与成员工作量" actions={scopeActions}>
       {error && <RetryPanel message={error} onRetry={reload} busy={loading} />}
       {loading ? <LoadingSkeleton cards lines={4} label="统计加载中" /> : !error && <div className="empty">暂无统计数据</div>}
-    </div>
+    </PageShell>
   );
 
   const statusColors: Record<string, string> = { TODO: '#94A3B8', IN_PROGRESS: '#EAB308', DONE: '#22C55E' };
@@ -50,19 +62,8 @@ export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
   const maxUser = Math.max(1, ...stats.byAssignee.map((u) => u.total));
 
   return (
-    <div className="page stats-page">
+    <PageShell title="统计看板" subtitle="任务总量、完成率与成员工作量" actions={scopeActions} className="stats-page">
       {error && <RetryPanel message={error} onRetry={reload} busy={loading} />}
-      <div className="stats-head">
-        <h2>统计看板</h2>
-        <div className="segmented">
-          <button className={scopeMode === 'mine' ? 'on' : ''} onClick={() => setScopeMode('mine')}>我的</button>
-          <button className={scopeMode === 'all' ? 'on' : ''} onClick={() => setScopeMode('all')}>全部项目</button>
-          <button className={scopeMode === 'project' ? 'on' : ''} onClick={() => setScopeMode('project')}>当前项目</button>
-        </div>
-        {scopeMode === 'project' && <select className="mini-select" value={projectScope} onChange={(e) => setProjectScope(e.target.value)}>
-          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>}
-      </div>
 
       <div className="stat-cards">
         <div className="stat-card"><div className="stat-num">{stats.total}</div><div className="stat-label">任务总数</div></div>
@@ -118,7 +119,7 @@ export function StatsPage({ projects, projectId, initialScope = 'mine' }: {
           ))}
         </div>
       </div>
-    </div>
+    </PageShell>
   );
 }
 

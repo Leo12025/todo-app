@@ -4,6 +4,7 @@ import { api } from '../api';
 import { DatePhraseChips, useBusinessToday } from '../components/Views';
 import { TaskListRow } from '../components/TaskListRow';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
+import { PageMetric, PageShell } from '../components/PageShell';
 
 type PersonalTask = {
   id: string; title: string; description: string | null; status: TaskStatus;
@@ -85,12 +86,12 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
   const done = tasks.length - open;
 
   return (
-    <div className="page">
+    <PageShell title="个人空间" subtitle="仅自己可见 · 不占用项目编号，不进入项目统计与合集">
+      <div className="home-metrics">
+        <PageMetric label="未完成" value={open} hint="仅自己可见" tone="blue" />
+        <PageMetric label="已完成" value={done} hint={`共 ${tasks.length} 条`} tone="green" />
+      </div>
       <div className="page-card">
-        <div className="page-card-head">
-          <h2>个人空间</h2>
-          <span className="home-head-hint">仅自己可见 · 不占用项目编号，不进入项目统计与合集</span>
-        </div>
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
           {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
@@ -106,7 +107,6 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
               setUndoDate({ title, dueDate });
               setTitle(nextTitle); setDueDate(date); setDateTouched(true);
             }} />
-          <div className="personal-summary">未完成 {open} · 已完成 {done}</div>
           {loading && tasks.length === 0 && <LoadingSkeleton lines={3} label="个人任务加载中" />}
           {tasks.length === 0 ? <div className="empty">{loading ? '' : '暂无个人任务，从上面添加一条吧。'}</div> : (
           <div className="task-list">
@@ -134,6 +134,6 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
           )}
         </div>
       </div>
-    </div>
+    </PageShell>
   );
 }

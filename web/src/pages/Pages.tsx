@@ -5,6 +5,7 @@ import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { SystemPanels } from '../components/SystemPanels';
 import { RelatedEvents } from '../components/CalendarTimeline';
+import { PageShell } from '../components/PageShell';
 
 type InboxItem = {
   id: string; userId: string; type: string; taskId?: string; conversationId?: string;
@@ -145,15 +146,20 @@ export function ActivitiesPage({ users, projects }: { users: UserLite[]; project
   };
   const shown = items.filter((a) => !projectId || a.projectId === projectId);
   return (
-    <div className="page">
-      <Card title="操作记录" actions={<select className="mini-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">全部项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}>
-        {loadError && <RetryPanel message={loadError} onRetry={() => setNonce((n) => n + 1)} busy={loading} />}
-        {loading && items.length === 0 && <LoadingSkeleton lines={3} label="操作记录加载中" />}
-        {shown.length === 0 ? <div className="empty">暂无记录</div> : shown.map((a) => (
-          <div key={a.id} className="list-item"><div className="avatar sm">{name(a.actorId).slice(0, 1)}</div><div className="list-item-main"><strong>{name(a.actorId)}</strong> {desc(a)}<small>{projects.find((p) => p.id === a.projectId)?.name ?? ''}</small></div><time>{time(a.createdAt)}</time></div>
-        ))}
-      </Card>
-    </div>
+    <PageShell title="操作记录" subtitle="项目任务变更与系统操作审计"
+      actions={<select className="mini-select" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+        <option value="">全部项目</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>}>
+      <div className="page-card">
+        <div className="page-card-body">
+          {loadError && <RetryPanel message={loadError} onRetry={() => setNonce((n) => n + 1)} busy={loading} />}
+          {loading && items.length === 0 && <LoadingSkeleton lines={3} label="操作记录加载中" />}
+          {shown.length === 0 ? <div className="empty">暂无记录</div> : shown.map((a) => (
+            <div key={a.id} className="list-item"><div className="avatar sm">{name(a.actorId).slice(0, 1)}</div><div className="list-item-main"><strong>{name(a.actorId)}</strong> {desc(a)}<small>{projects.find((p) => p.id === a.projectId)?.name ?? ''}</small></div><time>{time(a.createdAt)}</time></div>
+          ))}
+        </div>
+      </div>
+    </PageShell>
   );
 }
 
@@ -264,18 +270,16 @@ export function MessageCenterPage({ tab, onTabChange, unread, users, meId, onOpe
   onOpenConversation: (id: string) => void; conversationId?: string; onChanged?: () => void;
 }) {
   return (
-    <div className="page message-center-page">
-      <div className="msg-center-head">
-        <div><h2>消息中心</h2><span className="home-head-hint">任务通知与会话消息集中处理</span></div>
-        <div className="segmented">
-          <button className={tab === 'notices' ? 'on' : ''} onClick={() => onTabChange('notices')}>通知{unread.notices ? ` ${unread.notices}` : ''}</button>
-          <button className={tab === 'chats' ? 'on' : ''} onClick={() => onTabChange('chats')}>会话{unread.chats ? ` ${unread.chats}` : ''}</button>
-        </div>
-      </div>
+    <PageShell title="消息中心" subtitle="任务通知与会话消息集中处理" fullBleed
+      className="message-center-page"
+      actions={<div className="segmented">
+        <button className={tab === 'notices' ? 'on' : ''} onClick={() => onTabChange('notices')}>通知{unread.notices ? ` ${unread.notices}` : ''}</button>
+        <button className={tab === 'chats' ? 'on' : ''} onClick={() => onTabChange('chats')}>会话{unread.chats ? ` ${unread.chats}` : ''}</button>
+      </div>}>
       {tab === 'notices'
         ? <InboxPage embedded users={users} onOpenTask={onOpenTask} onOpenConversation={onOpenConversation} onChanged={onChanged} />
         : <MessagesPage embedded users={users} meId={meId} initialConversationId={conversationId} onChanged={onChanged} />}
-    </div>
+    </PageShell>
   );
 }
 

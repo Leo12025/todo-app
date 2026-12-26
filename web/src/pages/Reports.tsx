@@ -3,6 +3,7 @@ import type { Paged, ReportPeriodType, ReportRecord } from '@shared/types';
 import { api } from '../api';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
+import { PageShell } from '../components/PageShell';
 
 type LeftoverItem = {
   taskId: string; problem: string; owner: string; deadline: string;
@@ -99,21 +100,15 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
   };
 
   return (
-    <div className="page">
-      <div className="page-card">
-        <div className="page-card-head">
-          <h2>报告中心</h2>
-          <span className="home-head-hint">日 / 周 / 月报自动归档 · 事件折叠口径统一</span>
-          {isAdmin && <div className="tool-group" style={{ flexDirection: 'row', margin: 0 }}>
-            {(['day', 'week', 'month'] as const).map((t) => (
-              <button key={t} disabled={!!busy} onClick={() => void generate(t)}>{busy === t ? '生成中…' : `立即生成${PERIOD_LABEL[t]}`}</button>
-            ))}
-          </div>}
-        </div>
-        <div className="page-card-body">
-          {error && <div className="inline-error">{error}</div>}
-          {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
-          <div className="reports-layout">
+    <PageShell title="报告中心" subtitle="日 / 周 / 月报自动归档 · 事件折叠口径统一"
+      actions={isAdmin && <div className="toolbar">
+        {(['day', 'week', 'month'] as const).map((t) => (
+          <button key={t} disabled={!!busy} onClick={() => void generate(t)}>{busy === t ? '生成中…' : `立即生成${PERIOD_LABEL[t]}`}</button>
+        ))}
+      </div>}>
+      {error && <div className="inline-error">{error}</div>}
+      {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
+      <div className="reports-layout shell-split">
             <div className="reports-list">
               <div className="segmented" style={{ marginBottom: 10 }}>
                 {(['all', 'day', 'week', 'month'] as const).map((t) => (
@@ -207,8 +202,6 @@ export function ReportsPage({ isAdmin, onOpenTask, onOpenRecord }: {
               ))}</div> : <div className="empty">暂无遗留问题</div>}
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+    </PageShell>
   );
 }

@@ -3,6 +3,7 @@ import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { TaskListRow } from '../components/TaskListRow';
+import { PageMetric, PageShell } from '../components/PageShell';
 
 export type MyTaskFilter = 'open' | 'overdue' | 'dueSoon' | 'doneToday';
 export type MyTaskItem = {
@@ -49,12 +50,18 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
   };
 
   return (
-    <div className="page">
+    <PageShell title="我的任务" subtitle="跨项目分配给我 + 个人空间 · 与工作台指标同口径">
+      <div className="home-metrics">
+        <PageMetric label="我的待办" value={counts.open ?? 0} hint="跨项目未完成" tone="blue"
+          onClick={() => onFilterChange('open')} />
+        <PageMetric label="已逾期" value={counts.overdue ?? 0} hint="建议优先处理" tone="red"
+          onClick={() => onFilterChange('overdue')} />
+        <PageMetric label={`${dueSoonDays} 天内到期`} value={counts.dueSoon ?? 0} hint="临期提醒" tone="yellow"
+          onClick={() => onFilterChange('dueSoon')} />
+        <PageMetric label="今日完成" value={counts.doneToday ?? 0} hint="今天已完成" tone="green"
+          onClick={() => onFilterChange('doneToday')} />
+      </div>
       <div className="page-card">
-        <div className="page-card-head">
-          <h2>我的任务</h2>
-          <span className="home-head-hint">跨项目分配给我 + 个人空间 · 与工作台指标同口径</span>
-        </div>
         <div className="page-card-body">
           {error && <RetryPanel message={error} onRetry={reload} busy={loading} />}
           <div className="segmented" style={{ marginBottom: 14 }}>
@@ -81,6 +88,6 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
           )}
         </div>
       </div>
-    </div>
+    </PageShell>
   );
 }

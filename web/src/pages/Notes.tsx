@@ -5,6 +5,7 @@ import { NoteMarkdown } from '../components/NoteMarkdown';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { RelatedEvents } from '../components/CalendarTimeline';
+import { PageShell } from '../components/PageShell';
 
 const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
 const download = (filename: string, content: string, mime: string) => {
@@ -162,20 +163,10 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
     </div>
   );
 
-  return (
-    <div className={embedded ? 'notes-embedded' : 'page'}>
-      <div className={embedded ? '' : 'page-card'}>
-        {!embedded && <div className="page-card-head">
-          <h2>笔记</h2>
-          <span className="home-head-hint">个人笔记仅自己可见 · 项目笔记按项目可见性共享</span>
-          <button className="primary small" onClick={() => void create()}>+ 新建笔记</button>
-        </div>}
-        {embedded && <div className="notes-embedded-bar"><strong>{projects.find((p) => p.id === fixedProjectId)?.name ?? '当前项目'} · 项目笔记</strong>
-          <button className="primary small" onClick={() => void create()}>+ 新建笔记</button></div>}
-        <div className="page-card-body">
-          {error && <div className="inline-error">{error}</div>}
-          {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
-          <div className="notes-layout">
+  const body = <>
+    {error && <div className="inline-error">{error}</div>}
+    {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
+    <div className={`notes-layout${embedded ? '' : ' shell-split'}`}>
             <div className="notes-sidebar">
               {!isFixedProject && <div className="segmented" style={{ marginBottom: 8 }}>
                 {(['all', 'personal', 'project'] as const).map((s) => (
@@ -267,8 +258,19 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
               </>}
             </div>
           </div>
-        </div>
-      </div>
+  </>;
+
+  if (embedded) return (
+    <div className="notes-embedded">
+      <div className="notes-embedded-bar"><strong>{projects.find((p) => p.id === fixedProjectId)?.name ?? '当前项目'} · 项目笔记</strong>
+        <button className="primary small" onClick={() => void create()}>+ 新建笔记</button></div>
+      {body}
     </div>
+  );
+  return (
+    <PageShell title="笔记" subtitle="个人笔记仅自己可见 · 项目笔记按项目可见性共享"
+      actions={<button className="primary" onClick={() => void create()}>+ 新建笔记</button>}>
+      {body}
+    </PageShell>
   );
 }

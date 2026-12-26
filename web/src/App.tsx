@@ -23,6 +23,7 @@ import { CalendarTimeline, RelatedEvents, type EventDraft } from './components/C
 import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
+import { PageShell } from './components/PageShell';
 import { ProjectDialog } from './components/ProjectDialog';
 import { VirtualList } from './components/VirtualList';
 import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, STATUS_LABEL, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
@@ -30,6 +31,18 @@ import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, STATUS_LABEL, n
 type NavKey = 'home' | 'tasks' | 'calendar' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
 const ADMIN_NAV_KEYS: NavKey[] = ['projects', 'users', 'config'];
+const NAV_LABEL: Record<NavKey, string> = {
+  home: '工作台', tasks: '项目任务', calendar: '日历', myTasks: '我的任务',
+  personal: '个人空间', notes: '笔记', inbox: '消息中心', messages: '会话消息',
+  activities: '操作记录', stats: '统计看板', reports: '报告中心',
+  projects: '项目管理', users: '成员管理', config: '系统设置',
+};
+const SECONDARY_NAV_KEYS: NavKey[] = ['calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports'];
+const MORE_GROUPS: { title: string; keys: NavKey[] }[] = [
+  { title: '个人效率', keys: ['myTasks', 'calendar', 'personal', 'notes'] },
+  { title: '消息与归档', keys: ['inbox', 'messages', 'stats', 'reports', 'activities'] },
+  { title: '管理', keys: ['projects', 'users', 'config'] },
+];
 
 type TaskWithVersion = Task & { version?: number };
 /** 游标分页响应（后端 keyset 分页，不走 COUNT） */
@@ -241,6 +254,8 @@ export default function App() {
   const [showNewTask, setShowNewTask] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [mobileMore, setMobileMore] = useState(false);
+  const [topbarMenu, setTopbarMenu] = useState<'more' | 'user' | null>(null);
+  const topbarRef = useRef<HTMLElement>(null);
   const [me, setMe] = useState<MeUser | null>(null);
   const meRef = useRef<MeUser | null>(null);
   meRef.current = me;
@@ -554,11 +569,26 @@ export default function App() {
     setRoute(next);
   }, [viewMode, query, selectedTagIds, quickFilter, myTaskFilter, selectedId, route, authChecked, me, loading]);
   const navigate = (key: NavKey) => {
+    setTopbarMenu(null);
     setNav(key);
     if (key === 'tasks' || key === 'calendar') setTaskRouteId('');
     if (key === 'messages') setCenterConversation('');
     go(key === 'home' ? '/' : `/${key}`);
   };
+
+  useEffect(() => {
+    if (!topbarMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (topbarRef.current && e.target instanceof Node && !topbarRef.current.contains(e.target)) setTopbarMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setTopbarMenu(null); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [topbarMenu]);
 
   // 消息中心两个 Tab 复用 /inbox 与 /messages 深链，手动切换时不带会话参数
   const changeCenterTab = (tab: MessageCenterTab) => {
@@ -1260,35 +1290,52 @@ export default function App() {
 
   return (
     <div className="app" style={{ '--primary': config?.brand.primaryColor ?? '#2563EB', '--primary-soft': softColor(config?.brand.primaryColor ?? '#2563EB') } as React.CSSProperties}>
-      <header className="topbar">
+      <header className="topbar" ref={topbarRef}>
         <div className="brand"><div className="brand-mark"><BrandLogo size={20} /></div>{config?.brand.name ?? '序点'}</div>
-        <nav className="nav">
-          <button className={nav === 'home' ? 'active' : ''} onClick={() => navigate('home')}>工作台</button>
-          <button className={nav === 'myTasks' ? 'active' : ''} onClick={() => navigate('myTasks')}>我的任务</button>
-          <button className={nav === 'calendar' ? 'active' : ''} onClick={() => navigate('calendar')}>日历</button>
+        <nav className="nav" aria-label="主导航">
+          <button className={nav === 'home' ? 'active' : SECONDARY_NAV_KEYS.includes(nav) ? 'ancestor' : ''} onClick={() => navigate('home')}>工作台</button>
           <button className={nav === 'tasks' ? 'active' : ''} onClick={() => navigate('tasks')}>项目任务</button>
-          <button className={nav === 'personal' ? 'active' : ''} onClick={() => navigate('personal')}>个人空间</button>
-          <button className={nav === 'notes' ? 'active' : ''} onClick={() => navigate('notes')}>笔记</button>
-          <button className={nav === 'inbox' || nav === 'messages' ? 'active' : ''} onClick={() => navigate('inbox')}>
-            消息{unread.total > 0 && <span className="nav-badge">{unread.total > 99 ? '99+' : unread.total}</span>}
-          </button>
-          <button className={nav === 'stats' ? 'active' : ''} onClick={() => { navigate('stats'); track('nav_stats'); }}>统计</button>
-          <button className={nav === 'reports' ? 'active' : ''} onClick={() => { navigate('reports'); track('nav_reports'); }}>报告</button>
-          <button className={nav === 'activities' ? 'active' : ''} onClick={() => { navigate('activities'); track('nav_activities'); }}>操作记录</button>
         </nav>
+        {SECONDARY_NAV_KEYS.includes(nav) && <div className="topbar-crumb"><span>工作台</span><i>/</i><strong>{NAV_LABEL[nav]}</strong></div>}
         <div className="topbar-right">
-          {isAdmin && <div className="nav nav-admin">
-            <button className={nav === 'projects' ? 'active' : ''} onClick={() => { navigate('projects'); track('nav_projects'); }}>项目</button>
-            <button className={nav === 'users' ? 'active' : ''} onClick={() => { navigate('users'); track('nav_users'); }}>成员</button>
-            <button className={nav === 'config' ? 'active' : ''} onClick={() => { navigate('config'); track('nav_config'); }}>设置</button>
-          </div>}
-          <span className="topbar-divider" />
-          <button className="theme-toggle-btn" onClick={toggleTheme} aria-label="切换深浅色主题"
-            title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}>{theme === 'dark' ? '☀' : '☾'}</button>
-          <button className="me-profile-btn" onClick={() => setShowProfile(true)} title="个人设置：修改姓名、绑定/解绑企业微信">
-            <Avatar name={me.name} /><span className="me-name">{me.name}</span>
+          <button className={`topbar-icon-btn${nav === 'inbox' || nav === 'messages' ? ' active' : ''}`}
+            onClick={() => { navigate('inbox'); track('nav_inbox'); }}
+            title="消息中心" aria-label={`消息中心${unread.total > 0 ? `，${unread.total} 条未读` : ''}`}>
+            <span aria-hidden="true">▣</span>
+            {unread.total > 0 && <span className="nav-badge">{unread.total > 99 ? '99+' : unread.total}</span>}
           </button>
-          <button className="logout-btn" onClick={logout} title="退出登录">退出</button>
+          <div className="topbar-menu-wrap">
+            <button className={`topbar-menu-btn${topbarMenu === 'more' ? ' on' : ''}`}
+              aria-expanded={topbarMenu === 'more'} aria-haspopup="menu"
+              onClick={() => setTopbarMenu((m) => m === 'more' ? null : 'more')}>更多 ▾</button>
+            {topbarMenu === 'more' && <div className="topbar-dropdown" role="menu">
+              {MORE_GROUPS.map((g) => {
+                const keys = g.title === '管理' ? (isAdmin ? g.keys : []) : g.keys;
+                if (!keys.length) return null;
+                return <div key={g.title} className="topbar-menu-group">
+                  <div className="topbar-group-title">{g.title}</div>
+                  {keys.map((k) => <button key={k} role="menuitem"
+                    className={`topbar-menu-item${nav === k ? ' on' : ''}`}
+                    onClick={() => { navigate(k); track(`nav_${k}`); }}>{NAV_LABEL[k]}</button>)}
+                </div>;
+              })}
+            </div>}
+          </div>
+          <span className="topbar-divider" />
+          <div className="topbar-menu-wrap">
+            <button className="me-profile-btn" aria-expanded={topbarMenu === 'user'} aria-haspopup="menu"
+              onClick={() => setTopbarMenu((m) => m === 'user' ? null : 'user')} title="个人设置与主题">
+              <Avatar name={me.name} /><span className="me-name">{me.name}</span>
+            </button>
+            {topbarMenu === 'user' && <div className="topbar-dropdown" role="menu">
+              <button role="menuitem" className="topbar-menu-item" onClick={() => { setTopbarMenu(null); setShowProfile(true); }}>个人设置</button>
+              <button role="menuitem" className="topbar-menu-item" onClick={() => { setTopbarMenu(null); toggleTheme(); }}>
+                {theme === 'dark' ? '切换到浅色模式 ☀' : '切换到深色模式 ☾'}
+              </button>
+              <div className="topbar-menu-sep" />
+              <button role="menuitem" className="topbar-menu-item danger" onClick={() => { setTopbarMenu(null); logout(); }}>退出登录</button>
+            </div>}
+          </div>
         </div>
       </header>
 
@@ -1310,22 +1357,17 @@ export default function App() {
           if (source === 'personal') { setPersonalFocusId(id); navigate('personal'); }
           else void openTaskById(id);
         }} />}
-      {nav === 'calendar' && <div className="page calendar-page">
-        <div className="page-card">
-          <div className="page-card-head">
-            <div className="calendar-page-title">
-              <h2>我的日历</h2>
-              <span className="home-head-hint">任务排期 · 日程邀请 · 接受 / 暂定 / 拒绝</span>
-            </div>
-            <div className="toolbar">
-              <div className="segmented">
-                <button className={calendarMode === 'month' ? 'on' : ''} onClick={() => setCalendarMode('month')}>月</button>
-                <button className={calendarMode === 'week' ? 'on' : ''} onClick={() => setCalendarMode('week')}>周</button>
-                <button className={calendarMode === 'timeline' ? 'on' : ''} onClick={() => setCalendarMode('timeline')}>日程</button>
-              </div>
-              {calendarMode !== 'timeline' && <button className="primary" onClick={() => { setNewTaskDueDate(businessTodayStr || calendarCursor || undefined); setShowNewTask(true); }}>+ 新任务</button>}
-            </div>
+      {nav === 'calendar' && <PageShell title="我的日历" subtitle="任务排期 · 日程邀请 · 接受 / 暂定 / 拒绝"
+        className="calendar-page"
+        actions={<div className="toolbar">
+          <div className="segmented">
+            <button className={calendarMode === 'month' ? 'on' : ''} onClick={() => setCalendarMode('month')}>月</button>
+            <button className={calendarMode === 'week' ? 'on' : ''} onClick={() => setCalendarMode('week')}>周</button>
+            <button className={calendarMode === 'timeline' ? 'on' : ''} onClick={() => setCalendarMode('timeline')}>日程</button>
           </div>
+          {calendarMode !== 'timeline' && <button className="primary" onClick={() => { setNewTaskDueDate(businessTodayStr || calendarCursor || undefined); setShowNewTask(true); }}>+ 新任务</button>}
+        </div>}>
+        <div className="page-card">
           {!calendarCursor ? <div className="empty">加载中…</div>
             : calendarMode === 'timeline'
               ? <CalendarTimeline events={calendarEvents} today={businessTodayStr || calendarCursor}
@@ -1339,7 +1381,7 @@ export default function App() {
                 onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
                 onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />}
         </div>
-      </div>}
+      </PageShell>}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
         projects={projects} collections={collections} users={users} meId={me.id}
         isAdmin={isAdmin} tagGroups={tagGroups} tags={tags}
@@ -1756,7 +1798,7 @@ export default function App() {
         <button className={nav === 'inbox' || nav === 'messages' ? 'active' : ''} onClick={() => navigate('inbox')}>
           <span>▣</span>消息{unread.total > 0 && <i className="mobile-nav-badge">{unread.total > 99 ? '99+' : unread.total}</i>}
         </button>
-        <button className={mobileMore || ['calendar', 'stats', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
+        <button className={mobileMore || ['calendar', 'myTasks', 'notes', 'stats', 'reports', 'activities', 'projects', 'users', 'config'].includes(nav) ? 'active' : ''}
           onClick={() => setMobileMore(!mobileMore)}><span>⋯</span>更多</button>
         {mobileMore && <div className="mobile-more">
           <button onClick={() => { navigate('calendar'); setMobileMore(false); }}>日历</button>
