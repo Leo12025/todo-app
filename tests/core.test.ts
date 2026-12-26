@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
 import { queryMyCalendar } from '../server/routes/home.ts';
+import { validateEventInput, queryCalendarEvents } from '../server/routes/calendarEvents.ts';
+import { resolveEventLink, eventLinksFor, validateEventLinks, linkedEvents, replaceEventLinks, pruneDanglingEventLinks, LINK_KINDS } from '../server/eventLinks.ts';
 import { queryMyTasks } from '../server/routes/index.ts';
 import { foldActivities } from '../server/eventFold.ts';
 import { periodWindow, buildReport, saveReport, listReports } from '../server/reports.ts';
@@ -21,6 +23,7 @@ import { recommendTags, seedTagSystem } from '../server/tags.ts';
 import { normalizeProjectPrefix, validateProjectPrefix, suggestProjectPrefixes, PROJECT_PREFIX_RE } from '../server/projectPrefix.ts';
 import { db } from '../server/db.ts';
 import { confirmStatusChange, needsStatusConfirm, nextStatusAction, statusConfirmText, statusLabel, DEFAULT_STATUS_OPTIONS } from '../web/src/components/StatusSwitcher.tsx';
+import { layoutDayEvents, minuteLabel, dateLabel } from '../web/src/components/CalendarTimeline.tsx';
 import { clampLimit, paged, safeJson, parsePaging, limitSql, HARD_LIMIT, MAX_LIMIT } from '../server/pagination.ts';
 import { normalizeFeatures, DEFAULT_SYSTEM_FEATURES } from '../server/config.ts';
 import { rebuildProjectMembers, visibleProjectIds } from '../server/visibility.ts';
@@ -341,6 +344,147 @@ test('我的日历聚合：跨项目可见性与个人空间隔离、日期范�
   db.prepare('DELETE FROM projects WHERE id IN (?,?)').run('p-cal-a', 'p-cal-b');
   db.prepare('DELETE FROM users WHERE id IN (?,?)').run('u-cal-a', 'u-cal-b');
   db.prepare('DELETE FROM personal_tasks WHERE id IN (?,?)').run('pt-cal-a', 'pt-cal-b');
+});
+
+test('时间轴：分钟格式、日期文案与重叠日程分列', () => {
+  assert.equal(minuteLabel(750), '12:30');
+  assert.equal(minuteLabel(1440), '24:00');
+  assert.equal(dateLabel('2026-12-16'), '12月16日 星期三');
+  const ev = (id: string, startMinute: number, endMinute: number) =>
+    ({ id, title: id, startMinute, endMinute } as unknown as import('@shared/types').CalendarEvent);
+  const solo = layoutDayEvents([ev('a', 540, 600), ev('b', 660, 720)]);
+  assert.deepEqual(solo.map((x) => [x.event.id, x.col, x.cols]), [['a', 0, 1], ['b', 0, 1]]);
+  const overlap = layoutDayEvents([ev('a', 540, 600), ev('b', 570, 630), ev('c', 600, 660)]);
+  assert.deepEqual(overlap.map((x) => [x.event.id, x.col, x.cols]), [['a', 0, 2], ['b', 1, 2], ['c', 0, 2]]);
+  const three = layoutDayEvents([ev('a', 540, 660), ev('b', 540, 600), ev('c', 570, 630)]);
+  assert.equal(Math.max(...three.map((x) => x.cols)), 3);
+  assert.equal(new Set(three.map((x) => x.col)).size, 3);
+  assert.deepEqual(layoutDayEvents([]), []);
+});
+
+test('日程事件：字段校验、参与人可见性与回复状态', () => {
+  const ts = new Date().toISOString();
+  for (const id of ['u-ce-a', 'u-ce-b', 'u-ce-c']) {
+    db.prepare('DELETE FROM calendar_event_attendees WHERE user_id=?').run(id);
+    db.prepare('DELETE FROM users WHERE id=?').run(id);
+  }
+  db.prepare('DELETE FROM calendar_events WHERE id IN (?,?)').run('ce-1', 'ce-2');
+  for (const id of ['u-ce-a', 'u-ce-b', 'u-ce-c']) {
+    db.prepare('INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(id, `日程用户${id.slice(-1)}`, id, 'member', null, '[]', ts);
+  }
+  const base = { title: '简单拉齐', date: '2026-12-16', startMinute: 750, endMinute: 780, attendeeIds: ['u-ce-b'] };
+  assert.equal(validateEventInput(base), null);
+  assert.ok(validateEventInput({ ...base, title: '  ' }));
+  assert.ok(validateEventInput({ ...base, date: '2026-02-30' }));
+  assert.ok(validateEventInput({ ...base, startMinute: 800 }));
+  assert.ok(validateEventInput({ ...base, endMinute: 1441 }));
+  assert.ok(validateEventInput({ ...base, color: 'rainbow' }));
+  assert.ok(validateEventInput({ ...base, attendeeIds: ['u-not-exist'] }));
+  assert.equal(validateEventInput({ title: '临时' }, { partial: true }), null);
+  assert.ok(validateEventInput({ startMinute: 'abc' }, { partial: true }));
+
+  const insert = `INSERT INTO calendar_events
+    (id,title,description,date,start_minute,end_minute,location,color,organizer_id,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`;
+  db.prepare(insert).run('ce-1', '简单拉齐', '', '2026-12-16', 750, 780, '会议室 3', 'purple', 'u-ce-a', ts, ts);
+  db.prepare(insert).run('ce-2', '私密沟通', '', '2026-12-17', 600, 660, '', 'blue', 'u-ce-c', ts, ts);
+  db.prepare('INSERT INTO calendar_event_attendees (event_id,user_id,response,responded_at) VALUES (?,?,?,?)')
+    .run('ce-1', 'u-ce-a', 'accepted', ts);
+  db.prepare('INSERT INTO calendar_event_attendees (event_id,user_id,response,responded_at) VALUES (?,?,?,?)')
+    .run('ce-1', 'u-ce-b', 'pending', null);
+  db.prepare('INSERT INTO calendar_event_attendees (event_id,user_id,response,responded_at) VALUES (?,?,?,?)')
+    .run('ce-2', 'u-ce-c', 'accepted', ts);
+
+  const mine = queryCalendarEvents('u-ce-b', '2026-12-01', '2026-12-31');
+  assert.deepEqual(mine.map((e) => e.id), ['ce-1']);
+  assert.equal(mine[0].myResponse, 'pending');
+  assert.equal(mine[0].canManage, false);
+  assert.equal(mine[0].organizerName, '日程用户a');
+  assert.deepEqual(mine[0].attendees.map((a) => a.response), ['accepted', 'pending']);
+  const organizer = queryCalendarEvents('u-ce-a', '2026-12-16', '2026-12-16');
+  assert.equal(organizer[0].myResponse, 'accepted');
+  assert.equal(organizer[0].canManage, true);
+  assert.deepEqual(queryCalendarEvents('u-ce-b', '2026-12-17', '2026-12-31'), []);
+  assert.deepEqual(queryCalendarEvents('u-ce-a', '2027-01-01', '2027-01-31'), []);
+
+  db.prepare('DELETE FROM calendar_events WHERE id IN (?,?)').run('ce-1', 'ce-2');
+  for (const id of ['u-ce-a', 'u-ce-b', 'u-ce-c']) db.prepare('DELETE FROM users WHERE id=?').run(id);
+});
+
+test('日程关联：按查看者权限解析、越权拦截、反查与失效清理', () => {
+  const ts = new Date().toISOString();
+  const E = 'ce-link-1', T = 't-link-a', N = 'n-link-a', C = 'conv-link-a';
+  // 先清理上次中断留下的依赖行，避免外键约束让用例不可重复执行
+  db.prepare('DELETE FROM calendar_event_links WHERE event_id=?').run(E);
+  db.prepare('DELETE FROM calendar_event_attendees WHERE event_id=?').run(E);
+  db.prepare('DELETE FROM calendar_events WHERE id=?').run(E);
+  db.prepare('DELETE FROM notes WHERE id=?').run(N);
+  db.prepare('DELETE FROM tasks WHERE id=?').run(T);
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-link-a');
+  db.prepare('DELETE FROM conversations WHERE id=?').run(C);
+  for (const id of ['u-link-a', 'u-link-b', 'u-link-c']) db.prepare('DELETE FROM users WHERE id=?').run(id);
+  for (const id of ['u-link-a', 'u-link-b', 'u-link-c']) {
+    db.prepare('INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(id, `关联用户${id.slice(-1)}`, id, 'member', null, '[]', ts);
+  }
+  db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run('p-link-a', '关联项目', 'LK', 1, 'u-link-a', '["u-link-a","u-link-b"]', 'public', 'ACTIVE', ts);
+  db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(T, 'LK-1', 'p-link-a', '关联任务', 'TODO', 'u-link-b', '2026-12-26', 0, 'u-link-a', ts, ts);
+  db.prepare('INSERT INTO notes (id,author_id,project_id,title,content,pinned,created_at,updated_at) VALUES (?,?,?,?,?,0,?,?)')
+    .run(N, 'u-link-a', null, '组织者的私密笔记', '仅自己可见', ts, ts);
+  db.prepare('INSERT INTO conversations (id,type,name,member_ids,created_by,created_at,last_message_at) VALUES (?,?,?,?,?,?,?)')
+    .run(C, 'GROUP', '讨论群', JSON.stringify(['u-link-a', 'u-link-b']), 'u-link-a', ts, ts);
+  db.prepare(`INSERT INTO calendar_events (id,title,description,date,start_minute,end_minute,location,color,organizer_id,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(E, '带关联的日程', '', '2026-12-26', 600, 660, '', 'blue', 'u-link-a', ts, ts);
+  for (const id of ['u-link-a', 'u-link-b']) {
+    db.prepare('INSERT INTO calendar_event_attendees (event_id,user_id,response,responded_at) VALUES (?,?,?,?)')
+      .run(E, id, 'accepted', ts);
+  }
+  replaceEventLinks('u-link-a', E, [
+    { kind: 'task', refId: T }, { kind: 'note', refId: N }, { kind: 'conversation', refId: C },
+  ]);
+
+  assert.deepEqual([...LINK_KINDS], ['task', 'note', 'conversation']);
+  assert.equal(resolveEventLink('u-link-a', 'note', N).status, 'ok');
+  assert.equal(resolveEventLink('u-link-b', 'note', N).status, 'hidden'); // 个人笔记严格按作者隔离
+  assert.equal(resolveEventLink('u-link-a', 'task', 't-not-exist').status, 'missing');
+  assert.equal(resolveEventLink('u-link-c', 'conversation', C).status, 'hidden'); // 非会话成员
+  const statuses = eventLinksFor('u-link-b', E).map((l) => `${l.kind}:${l.status}`).sort();
+  assert.deepEqual(statuses, ['conversation:ok', 'note:hidden', 'task:ok']);
+  assert.equal(eventLinksFor('u-link-b', E).find((l) => l.kind === 'note')?.title, '无权查看');
+  assert.equal(eventLinksFor('u-link-b', E).find((l) => l.kind === 'note')?.url, '');
+
+  assert.ok(validateEventLinks('u-link-a', [{ kind: 'bogus', refId: T }]).error);
+  assert.ok(validateEventLinks('u-link-a', [{ kind: 'task', refId: 't-not-exist' }]).error);
+  assert.ok(validateEventLinks('u-link-a', [{ kind: 'note', refId: N }]).error === null);
+  assert.ok(validateEventLinks('u-link-b', [{ kind: 'note', refId: N }]).error); // 借关联探测他人笔记
+  assert.ok(validateEventLinks('u-link-a', Array.from({ length: 21 }, () => ({ kind: 'note', refId: N }))).error);
+
+  assert.deepEqual(linkedEvents('u-link-a', 'task', T).map((e) => e.id), [E]);
+  assert.deepEqual(linkedEvents('u-link-b', 'note', N), []); // 目标无权，反查为空
+  assert.deepEqual(linkedEvents('u-link-c', 'task', T), []); // 未受邀，反查为空
+  assert.deepEqual(queryCalendarEvents('u-link-b', '2026-12-26', '2026-12-26')[0].links.length, 3);
+
+  // 企微确认卡片附带关联日程提示与直达按钮
+  const cfg = getConfig();
+  const taskRow = db.prepare('SELECT * FROM tasks WHERE id=?').get(T) as Record<string, unknown>;
+  const card = buildTaskConfirmCard(cfg, taskRow, 'ww-link-user');
+  assert.match(String(card.sub_title_text), /关联日程/);
+  assert.equal((card.button_list as unknown[]).length, 3);
+
+  // 目标删除后由清理任务摘掉失效链接
+  db.prepare('DELETE FROM conversations WHERE id=?').run(C);
+  assert.equal(pruneDanglingEventLinks(), 1);
+  assert.equal(eventLinksFor('u-link-a', E).find((l) => l.kind === 'conversation')?.status, undefined);
+  assert.equal(eventLinksFor('u-link-a', E).length, 2);
+
+  db.prepare('DELETE FROM calendar_events WHERE id=?').run(E);
+  db.prepare('DELETE FROM notes WHERE id=?').run(N);
+  db.prepare('DELETE FROM tasks WHERE id=?').run(T);
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-link-a');
+  for (const id of ['u-link-a', 'u-link-b', 'u-link-c']) db.prepare('DELETE FROM users WHERE id=?').run(id);
 });
 
 test('事件折叠：同任务同日连续状态变更合并为一条事件', () => {

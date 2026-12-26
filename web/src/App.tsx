@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSensitivity, TaskSet, TaskStatus, TaskVisibilityInfo, UnreadSummary, User } from '@shared/types';
+import type { AppConfig, Attachment, CalendarEvent, CalendarEventLink, CalendarEventList, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSensitivity, TaskSet, TaskStatus, TaskVisibilityInfo, UnreadSummary, User } from '@shared/types';
 import { api, ApiError, isAbortError } from './api';
 import { useLiveEvents, type LiveKind } from './hooks/useLiveEvents';
 import { ActivitiesPage, MessageCenterPage, ConfigPage, type MessageCenterTab } from './pages/Pages';
@@ -14,11 +14,12 @@ import { BrandLogo, applyBrandChrome } from './components/BrandLogo';
 import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
-import { shiftCalendarMonth } from '@shared/datePhrase';
+import { addCalendarDays, shiftCalendarMonth } from '@shared/datePhrase';
 import { makeSubtaskId, normalizeSubtasks, subtaskStats } from '@shared/subtasks';
 import type { Subtask } from '@shared/types';
 import { Kanban, CalendarView, type CalendarTask,
   BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel, useBusinessToday } from './components/Views';
+import { CalendarTimeline, RelatedEvents, type EventDraft } from './components/CalendarTimeline';
 import { TagPicker } from './components/TagPicker';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
@@ -208,13 +209,16 @@ export default function App() {
   const photoInputRef = useRef<HTMLInputElement>(null);
   const [viewMode, setViewMode] = useState<ViewMode>(() => readUrlState(new URLSearchParams(location.search)).viewMode ?? 'list');
   const [kanbanBy, setKanbanBy] = useState<'status' | 'taskSet'>('status');
-  const [calendarMode, setCalendarMode] = useState<'month' | 'week'>('month');
+  const [calendarMode, setCalendarMode] = useState<'month' | 'week' | 'timeline'>('month');
   const businessTodayStr = useBusinessToday();
   const [calendarCursor, setCalendarCursor] = useState('');
   const [showMyCalendar, setShowMyCalendar] = useState(() => {
     try { return localStorage.getItem('xudian_calendar_show_my') === '1'; } catch { return false; }
   });
   const [myCalendarTasks, setMyCalendarTasks] = useState<HomeTask[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  // 反向入口（任务详情「+ 建日程」）传入时间轴的预填草稿
+  const [calendarDraft, setCalendarDraft] = useState<EventDraft | null>(null);
   // 只有真正影响日历的操作才递增，避免每次 tasks 变化都重发三个月范围的请求
   const [calendarVersion, setCalendarVersion] = useState(0);
   const bumpCalendar = useCallback(() => setCalendarVersion((v) => v + 1), []);
@@ -571,7 +575,9 @@ export default function App() {
     if (qs.get('view') !== 'calendar') return false;
     const date = qs.get('date') ?? '';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
-    setViewMode('calendar'); setCalendarMode('week'); setCalendarCursor(date);
+    setViewMode('calendar');
+    setCalendarMode(qs.get('schedule') === 'timeline' ? 'timeline' : 'week');
+    setCalendarCursor(date);
     return true;
   };
   const openCalendarFromHome = (date?: string) => {
@@ -630,6 +636,8 @@ export default function App() {
       }
       const deepCalendar = applyCalendarDeepLink(qs);
       const taskParam = qs.get('task');
+      const noteParam = qs.get('note');
+      if (noteParam) setNoteFocusId(noteParam);
       if (deepCalendar) { setNav('calendar'); setTaskRouteId(''); go('/calendar', true); }
       // ?task=xxx 深链保留在 URL 中，关闭详情时由 URL 同步移除
       if (taskParam) await openTaskById(taskParam);
@@ -776,6 +784,17 @@ export default function App() {
     return () => { ctrl.abort(); };
     // 只由日历相关状态与显式的变更计数器驱动，不再跟着 tasks 每次变化重发
   }, [nav, showMyCalendar, calendarMonthKey, calendarVersion]);
+  // 日程事件与任务排期分开取数：日程以游标为中心取前后 40 天，导航到远处时重新请求
+  useEffect(() => {
+    if (nav !== 'calendar' || !calendarCursor) return;
+    const ctrl = new AbortController();
+    const from = addCalendarDays(calendarCursor, -40);
+    const to = addCalendarDays(calendarCursor, 40);
+    api.get<CalendarEventList>(`/calendar/events?from=${from}&to=${to}`, ctrl.signal)
+      .then((r) => setCalendarEvents(r.items))
+      .catch(swallow('日程加载失败'));
+    return () => { ctrl.abort(); };
+  }, [nav, calendarCursor, calendarVersion]);
   const calendarTasks: CalendarTask[] = useMemo(() => {
     const map = new Map<string, CalendarTask>();
     for (const t of filtered) map.set(t.id, { ...t, source: 'project' });
@@ -1141,6 +1160,27 @@ export default function App() {
     go(`/messages?conversation=${encodeURIComponent(conversationId)}`);
   };
 
+  /** 日程卡片关联 chip：按类型跳任务详情 / 笔记 / 会话，无权或失效的链接不可点 */
+  const openCalendarLink = (link: CalendarEventLink) => {
+    if (link.status !== 'ok') return;
+    if (link.kind === 'task') void openTaskById(link.refId);
+    else if (link.kind === 'conversation') openConversation(link.refId);
+    else { setNoteFocusId(link.refId); navigate('notes'); }
+  };
+
+  /** 从任务按截止日一键建日程：预填标题、日期、负责人与本人为参与人，并自动关联该任务 */
+  const createEventFromTask = (t: Task) => {
+    const date = t.dueDate || businessTodayStr || calendarCursor;
+    setCalendarDraft({
+      date, startMinute: 540, title: t.title,
+      attendeeIds: [...new Set([t.assigneeId, me?.id].filter((x): x is string => !!x))],
+      links: [{ kind: 'task', refId: t.id }],
+    });
+    setCalendarCursor(date);
+    setCalendarMode('timeline');
+    navigate('calendar');
+  };
+
   const saveConfig = async (next: AppConfig) => {
     const saved = await api.patch<AppConfig>('/config', next);
     setConfig(saved);
@@ -1275,22 +1315,29 @@ export default function App() {
           <div className="page-card-head">
             <div className="calendar-page-title">
               <h2>我的日历</h2>
-              <span className="home-head-hint">跨可见项目 + 个人空间 · 我的任务</span>
+              <span className="home-head-hint">任务排期 · 日程邀请 · 接受 / 暂定 / 拒绝</span>
             </div>
             <div className="toolbar">
               <div className="segmented">
                 <button className={calendarMode === 'month' ? 'on' : ''} onClick={() => setCalendarMode('month')}>月</button>
                 <button className={calendarMode === 'week' ? 'on' : ''} onClick={() => setCalendarMode('week')}>周</button>
+                <button className={calendarMode === 'timeline' ? 'on' : ''} onClick={() => setCalendarMode('timeline')}>日程</button>
               </div>
-              <button className="primary" onClick={() => { setNewTaskDueDate(businessTodayStr || calendarCursor || undefined); setShowNewTask(true); }}>+ 新任务</button>
+              {calendarMode !== 'timeline' && <button className="primary" onClick={() => { setNewTaskDueDate(businessTodayStr || calendarCursor || undefined); setShowNewTask(true); }}>+ 新任务</button>}
             </div>
           </div>
-          {calendarCursor ? <CalendarView tasks={myCalendarTasks} today={businessTodayStr || calendarCursor}
-            mode={calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
-            showUnscheduled={false}
-            onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
-            onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />
-            : <div className="empty">加载中…</div>}
+          {!calendarCursor ? <div className="empty">加载中…</div>
+            : calendarMode === 'timeline'
+              ? <CalendarTimeline events={calendarEvents} today={businessTodayStr || calendarCursor}
+                cursor={calendarCursor} users={users} meId={me.id}
+                initialDraft={calendarDraft} onDraftHandled={() => setCalendarDraft(null)}
+                onCursorChange={setCalendarCursor} onChanged={bumpCalendar}
+                onNotice={setNotice} onError={setError} onOpenLink={openCalendarLink} />
+              : <CalendarView tasks={myCalendarTasks} today={businessTodayStr || calendarCursor}
+                mode={calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
+                showUnscheduled={false}
+                onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
+                onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />}
         </div>
       </div>}
       {nav === 'tasks' && !taskRouteId && <ProjectHubPage
@@ -1439,7 +1486,7 @@ export default function App() {
               fixedScope="project" fixedProjectId={projectId} embedded />
           ) : viewMode === 'calendar' ? (
             calendarCursor ? <CalendarView tasks={calendarTasks} today={businessTodayStr || calendarCursor}
-              mode={calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
+              mode={calendarMode === 'timeline' ? 'week' : calendarMode} cursor={calendarCursor} focusDate={calendarCursor} config={config} onCursorChange={setCalendarCursor}
               onCreateOnDate={(date) => { setNewTaskDueDate(date); setShowNewTask(true); }}
               onOpenTask={(t) => void openCalendarTask(t)} onMoveDate={(t, date) => void moveCalendarTask(t, date)} />
               : <div className="detail-empty">加载中…</div>
@@ -1622,6 +1669,13 @@ export default function App() {
                       <button key={n.id} className="link-btn" onClick={() => { setNoteFocusId(n.id); navigate('notes'); }}>{n.title}</button>
                     )) : <span className="muted">无</span>}
                     <button className="link-btn" disabled={cardBusy} onClick={() => void createNoteForTask()}>+ 新建并关联</button>
+                  </div>
+                </div>
+                <div className="prop-row">
+                  <span className="prop-label">相关日程</span>
+                  <div className="dep-inline">
+                    <RelatedEvents kind="task" refId={selected.id} />
+                    <button className="link-btn" onClick={() => createEventFromTask(selected)}>+ 建日程</button>
                   </div>
                 </div>
                 <div className="prop-row">

@@ -160,7 +160,8 @@ export type ActivityType =
   | 'TASK_CREATED' | 'STATUS_CHANGED' | 'ASSIGNEE_CHANGED'
   | 'DUE_DATE_CHANGED' | 'PRIORITY_CHANGED' | 'COMMENT_ADDED'
   | 'ATTACHMENT_ADDED' | 'SUBTASK_CHANGED' | 'TASK_DELETED'
-  | 'CONFIG_CHANGED' | 'DEPENDENCY_CHANGED' | 'PROJECT_CLOSED' | 'PROJECT_REOPENED';
+  | 'CONFIG_CHANGED' | 'DEPENDENCY_CHANGED' | 'PROJECT_CLOSED' | 'PROJECT_REOPENED'
+  | 'CALENDAR_LINK_CHANGED';
 
 export interface Activity {
   id: string;
@@ -495,6 +496,75 @@ export interface HomeTask {
   projectName: string;
   source?: 'project' | 'personal';
   assigneeId?: string | null;
+}
+
+// 日程事件：时间轴日历与点击弹出的邀请卡片
+export type EventResponse = 'pending' | 'accepted' | 'tentative' | 'declined';
+export type CalendarEventColor = 'blue' | 'purple' | 'amber' | 'green' | 'pink' | 'teal';
+/** 日程可关联的实体类型；新增类型须同步服务端 eventLinks.ts 的解析器 */
+export type CalendarLinkKind = 'task' | 'note' | 'conversation';
+export type CalendarLinkStatus = 'ok' | 'hidden' | 'missing';
+export interface CalendarEventLink {
+  kind: CalendarLinkKind;
+  refId: string;
+  /** 按当前查看者权限解析：ok 可跳转、hidden 无权查看、missing 目标已失效 */
+  status: CalendarLinkStatus;
+  title: string;
+  subtitle: string;
+  url: string;
+  createdBy: string;
+  createdAt: string;
+}
+export interface CalendarLinkInput { kind: CalendarLinkKind; refId: string }
+/** 反向查询「相关日程」用的精简引用 */
+export interface CalendarEventRef {
+  id: string;
+  title: string;
+  date: string;
+  startMinute: number;
+  endMinute: number;
+  color: CalendarEventColor;
+  myResponse: EventResponse;
+}
+export interface CalendarEventAttendee {
+  userId: string;
+  name: string;
+  response: EventResponse;
+  respondedAt?: string | null;
+}
+/** startMinute / endMinute 为业务时区当天 00:00 起的分钟数，范围 0 ~ 1440 */
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  description: string;
+  date: string;
+  startMinute: number;
+  endMinute: number;
+  location: string;
+  color: CalendarEventColor;
+  organizerId: string;
+  organizerName: string;
+  attendees: CalendarEventAttendee[];
+  myResponse: EventResponse;
+  canManage: boolean;
+  links: CalendarEventLink[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface CalendarEventInput {
+  title: string;
+  description?: string;
+  date: string;
+  startMinute: number;
+  endMinute: number;
+  location?: string;
+  color?: CalendarEventColor;
+  attendeeIds: string[];
+  links?: CalendarLinkInput[];
+}
+export interface CalendarEventList {
+  today: string;
+  items: CalendarEvent[];
 }
 export interface HomeNotice {
   id: string;

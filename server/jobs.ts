@@ -14,6 +14,7 @@ import { runRecurrences } from './recurrence.js';
 import { purgeExpiredTrash } from './routes/system.js';
 import { replicateBackup } from './distributed.js';
 import { writeInboxReminder, shouldNotify } from './messageCenter.js';
+import { pruneDanglingEventLinks } from './eventLinks.js';
 import type { BackupInfo } from '@shared/types';
 
 export const BACKUP_DIR = path.join(DATA_DIR, 'backup');
@@ -68,6 +69,17 @@ schedule('remind', '*/10 * * * *', async () => {
     id: string; title: string; due_date: string; assignee_id: string; status: string; user_id: string | null; wecom_user_id: string | null;
   }[];
   const existsStmt = db.prepare('SELECT id FROM inbox WHERE user_id=? AND type=? AND task_id=? AND created_at>=?');
+  // 任务关联的未来日程：收件箱提醒附日程信息，企微汇总提醒附日历深链（卡片由 wecomCard 单独处理）
+  const calendarByTask = new Map<string, { date: string; label: string }>();
+  const calendarRows = db.prepare(`SELECT l.ref_id AS task_id, e.title, e.date, e.start_minute
+    FROM calendar_event_links l JOIN calendar_events e ON e.id=l.event_id
+    WHERE l.kind='task' AND e.date>=? ORDER BY e.date, e.start_minute`).all(today) as
+    { task_id: string; title: string; date: string; start_minute: number }[];
+  for (const r of calendarRows) {
+    if (calendarByTask.has(r.task_id)) continue;
+    const clock = `${String(Math.floor(r.start_minute / 60)).padStart(2, '0')}:${String(r.start_minute % 60).padStart(2, '0')}`;
+    calendarByTask.set(r.task_id, { date: r.date, label: `${r.date} ${clock} ${r.title}` });
+  }
   const todayDueItems: typeof tasks = [];
   db.transaction(() => {
     for (const task of tasks) {
@@ -80,8 +92,9 @@ schedule('remind', '*/10 * * * *', async () => {
       if (!type || !config.notification.events[type]) continue;
       if (existsStmt.get(task.assignee_id, type, task.id, since)) continue;
       // 统一收件箱入口：按个人偏好（渠道/免打扰类型/时段）跳过不该收的提醒
+      const hint = calendarByTask.get(task.id);
       writeInboxReminder(task.assignee_id, type, task.id,
-        { title: task.title, dueDate: task.due_date, diff });
+        { title: task.title, dueDate: task.due_date, diff, ...(hint ? { calendarDate: hint.date, calendarLabel: hint.label } : {}) });
     }
   })();
   if (!todayDueReady || !todayDueItems.length || !config.notification.events.DUE_SOON) return;
@@ -97,8 +110,11 @@ schedule('remind', '*/10 * * * *', async () => {
       if (titles.length) {
         const preview = titles.slice(0, 5).join('、');
         const more = titles.length > 5 ? ` 等 ${titles.length} 项` : '';
-        await pushWecom(`【今日到期提醒】今天到期 ${titles.length} 项：${preview}${more}`, {
-          title: '今日到期提醒', url: `${PUBLIC_BASE_URL}/?filter=dueSoon`,
+        const hintTask = todayDueItems.find((t) => wecomNotify(t.user_id) && calendarByTask.has(t.id));
+        const hint = hintTask ? calendarByTask.get(hintTask.id) : undefined;
+        const extra = hint ? `\n关联日程：${hint.label}` : '';
+        await pushWecom(`【今日到期提醒】今天到期 ${titles.length} 项：${preview}${more}${extra}`, {
+          title: '今日到期提醒', url: hint ? `${PUBLIC_BASE_URL}/calendar?view=calendar&date=${hint.date}` : `${PUBLIC_BASE_URL}/?filter=dueSoon`,
         }, 'DUE_SOON');
         db.prepare(`INSERT INTO wecom_sync_logs (id,target,target_id,direction,status,error,retry_count,created_at)
           VALUES (?,?,?,?,?,?,0,?)`).run(uid(), 'REMINDER', key, 'OUTBOUND', 'SUCCESS', null, now());
@@ -327,6 +343,9 @@ schedule('prune', '0 3 * * *', () => {
   db.prepare('DELETE FROM access_logs WHERE created_at < ?').run(new Date(Date.now() - 30 * 86400000).toISOString());
   const purged = purgeExpiredTrash();
   if (purged) log('TRASH', businessToday(), 'SUCCESS');
+  // 异构关联没有 FK 级联：清掉目标已软删/归档/删除的失效链接
+  const dangling = pruneDanglingEventLinks();
+  if (dangling) console.log(`[jobs] pruned ${dangling} dangling calendar event links`);
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.warn('[jobs] wal_checkpoint:', e); }
 });
 

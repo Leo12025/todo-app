@@ -22,6 +22,7 @@ import { reportRoutes } from './routes/reports.js';
 import { noteRoutes } from './routes/notes.js';
 import { systemRoutes } from './routes/system.js';
 import { recurrenceRoutes } from './recurrence.js';
+import { calendarEvents } from './routes/calendarEvents.js';
 import { requireAuth } from './auth.js';
 import { DATA_DIR, UPLOAD_DIR, db, releaseInstanceLock } from './db.js';
 import { projectRow, canViewProject, NO_PERMISSION, rebuildProjectMembers, visibleTaskWhere } from './visibility.js';
@@ -84,6 +85,7 @@ app.use('/api', reportRoutes);
 app.use('/api', noteRoutes);
 app.use('/api', systemRoutes);
 app.use('/api', recurrenceRoutes);
+app.use('/api', calendarEvents);
 
 // 附件属于内部数据：必须登录，且所属项目对当前用户可见
 app.use('/uploads', requireAuth, (req, res, next) => {

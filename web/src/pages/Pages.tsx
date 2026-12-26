@@ -4,6 +4,7 @@ import { api } from '../api';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { SystemPanels } from '../components/SystemPanels';
+import { RelatedEvents } from '../components/CalendarTimeline';
 
 type InboxItem = {
   id: string; userId: string; type: string; taskId?: string; conversationId?: string;
@@ -107,7 +108,7 @@ export function InboxPage({ users, onOpenTask, onOpenConversation, onChanged, em
           <div key={i.id} className={`list-item${i.isRead ? '' : ' unread'}`}
             {...divButton(() => open(i), `查看消息 ${titleOf(i)}`)}>
             <span className={`badge badge-${i.type.toLowerCase()}`}>{label[i.type] ?? i.type}</span>
-            <div className="list-item-main"><strong>{titleOf(i)}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}</small></div>
+            <div className="list-item-main"><strong>{titleOf(i)}</strong><small>{i.payload.code ?? ''}{i.payload.to ? ` · 状态 ${i.payload.to}` : ''}{i.payload.calendarLabel ? ` · 关联日程 ${i.payload.calendarLabel}` : ''}</small></div>
             <time>{time(i.createdAt)}</time>
           </div>
         ))}
@@ -246,6 +247,7 @@ export function MessagesPage({ users, meId, initialConversationId, onChanged, em
       <div className="msg-main">
         {!current ? <div className="empty">选择一个会话</div> : <>
           <div className="msg-head"><button className="msg-back" onClick={() => setMobileChat(false)}>‹ 会话列表</button><strong>{current.type === 'GROUP' ? current.name : name(current.memberIds.find((m) => m !== meId) ?? '')}</strong><small>{current.memberIds.length} 位成员</small></div>
+          <RelatedEvents kind="conversation" refId={current.id} compact />
           <div className="msg-list">{messages.map((m) => <div key={m.id} className={`bubble${m.senderId === meId ? ' mine' : ''}`}><div className="avatar sm">{name(m.senderId).slice(0, 1)}</div><div><small>{name(m.senderId)} · {time(m.createdAt)}</small><p>{m.content}</p></div></div>)}</div>
           <div className="msg-composer"><input placeholder="发消息... （输入 @ 提及成员）" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} /><button onClick={send}>发送</button></div>
         </>}

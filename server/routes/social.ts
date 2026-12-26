@@ -6,7 +6,7 @@ import path from 'node:path';
 import { db, UPLOAD_DIR } from '../db.js';
 import { actor as currentActor } from '../auth.js';
 import { guardTaskWrite } from '../visibility.js';
-import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, DM_INBOX_WINDOW_MS, lastMessageOf, shouldNotify } from '../messageCenter.js';
+import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, DM_INBOX_WINDOW_MS, lastMessageOf, shouldNotify, createConversation } from '../messageCenter.js';
 import { safeJson } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 
@@ -161,17 +161,8 @@ social.post('/conversations', (req, res) => {
   if (!memberIds?.length) return res.status(400).json(fail('成员不能为空'));
   const me = currentActor(req);
   const members = [...new Set([...memberIds, me])];
-  if (type === 'DIRECT') {
-    if (members.length !== 2) return res.status(400).json(fail('一对一会话需要且仅需要两名成员'));
-    const key = [...members].sort().join(':');
-    const exists = db.prepare('SELECT * FROM conversations WHERE id=?').get(`dm:${key}`) as Record<string, unknown> | undefined;
-    if (exists) return res.json(ok(mapConversation(exists, me)));
-  }
-  const id = type === 'DIRECT' ? `dm:${[...members].sort().join(':')}` : `g-${uid()}`;
-  const ts = now();
-  db.prepare('INSERT INTO conversations (id,type,name,member_ids,created_by,created_at,last_message_at) VALUES (?,?,?,?,?,?,?)')
-    .run(id, type, name ?? null, JSON.stringify(members), me, ts, ts);
-  const row = db.prepare('SELECT * FROM conversations WHERE id=?').get(id) as Record<string, unknown>;
+  if (type === 'DIRECT' && members.length !== 2) return res.status(400).json(fail('一对一会话需要且仅需要两名成员'));
+  const row = createConversation(me, { type, name, memberIds });
   res.json(ok(mapConversation(row, me)));
 });
 

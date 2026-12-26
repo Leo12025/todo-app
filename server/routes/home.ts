@@ -33,6 +33,7 @@ function describe(type: string, payload: Record<string, unknown>) {
     case 'DEPENDENCY_CHANGED': return '调整了前置任务';
     case 'BATCH_CHANGED': return '批量修改了任务';
     case 'CONFIG_CHANGED': return '更新了系统配置';
+    case 'CALENDAR_LINK_CHANGED': return `调整了日程「${String(payload.title ?? '')}」的关联`;
     default: return type;
   }
 }

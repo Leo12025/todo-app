@@ -4,6 +4,7 @@ import { api } from '../api';
 import { NoteMarkdown } from '../components/NoteMarkdown';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
+import { RelatedEvents } from '../components/CalendarTimeline';
 
 const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
 const download = (filename: string, content: string, mime: string) => {
@@ -261,6 +262,7 @@ export function NotesPage({ projects, tasks, onOpenTask, initialNoteId = '', onF
                     {tasks.filter((t) => !taskIds.includes(t.id)).map((t) => <option key={t.id} value={t.id}>{t.code} {t.title}</option>)}
                   </select>}
                 </div>
+                <RelatedEvents kind="note" refId={selected.id} />
                 <div className="notes-foot">作者 {selected.authorName ?? ''} · 创建 {time(selected.createdAt)} · 更新 {time(selected.updatedAt)}</div>
               </>}
             </div>

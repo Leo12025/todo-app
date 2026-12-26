@@ -15,6 +15,7 @@ export const DM_INBOX_WINDOW_MS = 30 * 60 * 1000;
 
 export const messageCenter = Router();
 const ok = <T>(data: T): ApiResponse<T> => ({ code: 0, data, message: 'ok' });
+const now = () => new Date().toISOString();
 
 // ---------- 个人通知偏好 ----------
 export const HH_MM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -96,6 +97,24 @@ function memberIdsOf(raw: string): string[] {
 export function isConversationMember(conversationId: string, userId: string): boolean {
   const conv = db.prepare('SELECT member_ids FROM conversations WHERE id=?').get(conversationId) as { member_ids: string } | undefined;
   return !!conv && memberIdsOf(conv.member_ids).includes(userId);
+}
+
+/**
+ * 会话统一创建入口：一对一用排序成员拼确定性 id（自动去重），群聊用随机 id。
+ * 供 /conversations 与日程「一键建群聊」共用，避免两处 SQL 口径漂移。
+ */
+export function createConversation(userId: string, input: { type: 'DIRECT' | 'GROUP'; name?: string; memberIds: string[] }): Record<string, unknown> {
+  const me = userId;
+  const members = [...new Set([...input.memberIds.filter((x): x is string => typeof x === 'string' && !!x), me])];
+  const ts = now();
+  const id = input.type === 'DIRECT' ? `dm:${[...members].sort().join(':')}` : `g-${globalThis.crypto.randomUUID()}`;
+  const exists = input.type === 'DIRECT'
+    ? db.prepare('SELECT * FROM conversations WHERE id=?').get(id) as Record<string, unknown> | undefined
+    : undefined;
+  if (exists) return exists;
+  db.prepare('INSERT INTO conversations (id,type,name,member_ids,created_by,created_at,last_message_at) VALUES (?,?,?,?,?,?,?)')
+    .run(id, input.type, input.name ?? null, JSON.stringify(members), me, ts, ts);
+  return db.prepare('SELECT * FROM conversations WHERE id=?').get(id) as Record<string, unknown>;
 }
 
 export function lastMessageOf(conversationId: string) {

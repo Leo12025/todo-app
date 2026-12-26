@@ -52,6 +52,15 @@ function logOutbound(targetId: string, status: string, error?: string) {
   } catch (e) { console.error('[wecom-card] log failed:', e); }
 }
 
+/** 任务若关联了未来日程，确认卡片附一条日程提示与直达按钮 */
+function linkedCalendarOf(taskId: string) {
+  return db.prepare(`SELECT e.title, e.date, e.start_minute FROM calendar_event_links l
+    JOIN calendar_events e ON e.id=l.event_id
+    WHERE l.kind='task' AND l.ref_id=? AND e.date>=?
+    ORDER BY e.date, e.start_minute LIMIT 1`).get(taskId, businessToday()) as
+    { title: string; date: string; start_minute: number } | undefined;
+}
+
 export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unknown>, wecomUserId: string): Record<string, unknown> {
   const taskId = String(task.id);
   const detailUrl = `${PUBLIC_BASE_URL}/?task=${encodeURIComponent(taskId)}`;
@@ -59,7 +68,11 @@ export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unk
   const overdue = !!dueDate && dueDate < businessToday();
   const projectName = (db.prepare('SELECT name FROM projects WHERE id=?').get(task.project_id as string) as { name: string } | undefined)?.name;
   const due = dueDate ? `截止 ${dueDate}${overdue ? '（已逾期）' : ''}` : '未设截止日期';
-  const sub = [projectName ? `项目：${projectName}` : '', due, '点「标记完成」即可在序点中把该任务置为已完成']
+  const linked = linkedCalendarOf(taskId);
+  const clock = linked ? `${String(Math.floor(linked.start_minute / 60)).padStart(2, '0')}:${String(linked.start_minute % 60).padStart(2, '0')}` : '';
+  const sub = [projectName ? `项目：${projectName}` : '', due,
+    linked ? `关联日程：${linked.date} ${clock} ${linked.title}` : '',
+    '点「标记完成」即可在序点中把该任务置为已完成']
     .filter(Boolean).join(' · ');
   return {
     card_type: 'button_interaction',
@@ -72,6 +85,7 @@ export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unk
     button_list: [
       { text: '标记完成', style: 1, key: makeCardEventKey(config, wecomUserId, taskId) },
       { text: '查看详情', style: 2, type: 1, url: detailUrl },
+      ...(linked ? [{ text: '查看日程', style: 2, type: 1, url: `${PUBLIC_BASE_URL}/calendar?view=calendar&date=${linked.date}` }] : []),
     ],
     task_id: crypto.randomBytes(8).toString('hex'),
     card_action: { type: 1, url: detailUrl },
