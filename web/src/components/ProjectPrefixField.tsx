@@ -29,10 +29,10 @@ export function ProjectPrefixField({ name, value, onChange, disabled, excludeId,
         <input value={value} disabled={disabled} maxLength={12}
           placeholder="如：SY（2–12 位，字母开头）"
           onChange={(e) => onChange(e.target.value.toUpperCase())} />
-        {formatInvalid && <small className="inline-error">{PROJECT_PREFIX_ERROR}</small>}
-        {taken && <small className="inline-error">编号前缀 {prefix} 已被其他项目使用，请更换</small>}
-        {disabled && <small>编号前缀创建后不可修改（保证历史任务编号与新前缀一致）</small>}
       </label>
+      {formatInvalid && <small className="inline-error">{PROJECT_PREFIX_ERROR}</small>}
+      {taken && <small className="inline-error">编号前缀 {prefix} 已被其他项目使用，请更换</small>}
+      {disabled && <small>编号前缀创建后不可修改（保证历史任务编号与新前缀一致）</small>}
       {!disabled && suggestions.length > 0 && (
         <div className="prefix-suggestions">
           <small>根据项目名称建议（重名已自动排除，点击选用）：</small>

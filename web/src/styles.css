@@ -434,6 +434,8 @@ button { cursor: pointer; }
 .prefix-suggestions small { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .prefix-suggestions .tag-options { display: flex; flex-wrap: wrap; gap: 6px; }
 .prefix-field .inline-error { font-size: 12px; color: #DC2626; }
+/* 提示/错误文案置于字段行下方，避免作为行内 flex 项挤压只读输入框导致前缀被裁切 */
+.prefix-field > small { display: block; margin: 6px 0 8px; padding-left: 122px; color: var(--muted); font-size: 12px; }
 .tool-group { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
 .tool-group strong { font-size: 13px; }
 .tool-group button, .tool-group input, .tool-group textarea { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; background: #fff; }
@@ -870,6 +872,7 @@ button.danger:hover { background: #FEE2E2; }
   .config-page .field.row { flex-direction: row; }
   .admin-form .field { flex-direction: column; align-items: stretch; gap: 6px; }
   .admin-form .field > span:first-child { width: auto; flex-basis: auto; }
+  .prefix-field > small { padding-left: 0; }
   .admin-row { flex-direction: column; align-items: flex-start; }
   .admin-actions { width: 100%; }
   .admin-actions button { flex: 1; }
