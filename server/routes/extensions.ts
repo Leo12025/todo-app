@@ -10,6 +10,7 @@ import { validateTaskFields, type TaskPatch } from '../validation.js';
 import { writeInboxReminder } from '../messageCenter.js';
 import { listResult, safeJson, selectRows } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
+import { MAX_ANNOTATION_BYTES } from '@shared/attachments';
 
 const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
@@ -36,7 +37,8 @@ extensions.get('/attachments/:id/versions', (req, res) => {
   const rows = db.prepare('SELECT * FROM attachment_versions WHERE attachment_id=? ORDER BY version').all(req.params.id) as Record<string, unknown>[];
   res.json(ok(rows.map((r) => ({
     id: r.id, attachmentId: r.attachment_id, version: r.version, url: r.url,
-    annotated: !!r.annotated, note: r.note, createdBy: r.created_by, createdAt: r.created_at,
+    annotated: !!r.annotated, note: r.note, size: r.size ?? 0, mimeType: r.mime_type ?? 'image/png',
+    createdBy: r.created_by, createdAt: r.created_at,
   }))));
 });
 
@@ -56,30 +58,40 @@ function cleanupUnreferencedUpload(url?: string) {
 extensions.post('/attachments/:id/annotate', (req, res) => {
   const taskId = taskIdOfAttachment(req.params.id);
   if (!taskId || !guardLiveTask(req, res, taskId, true)) return;
-  const att = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as { id: string; file_name: string; url: string } | undefined;
+  const att = db.prepare('SELECT * FROM attachments WHERE id=?').get(req.params.id) as
+    { id: string; file_name: string; url: string; size: number; mime_type: string; uploaded_by: string; created_at: string } | undefined;
   if (!att) return res.status(404).json(fail('附件不存在', 404));
   const { dataUrl, note } = req.body as { dataUrl: string; note?: string };
   if (!dataUrl?.startsWith('data:image/png;base64,')) return res.status(400).json(fail('标注图片格式错误'));
   const base64 = dataUrl.split(',')[1] ?? '';
-  if (base64.length > 8 * 1024 * 1024 / 3 * 4 + 100) return res.status(400).json(fail('标注图片过大（上限 8MB）'));
+  if (base64.length > MAX_ANNOTATION_BYTES / 3 * 4 + 100) return res.status(400).json(fail('标注图片过大（上限 8MB）'));
   const buffer = Buffer.from(base64, 'base64');
-  if (buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_MAGIC)) {
-    return res.status(400).json(fail('标注内容不是有效的 PNG 图片'));
+  if (buffer.length > MAX_ANNOTATION_BYTES || buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_MAGIC)) {
+    return res.status(400).json(fail('标注内容不是有效的 PNG 图片或超过 8MB 上限'));
   }
   const fileName = `annotated-${uid()}.png`;
   const filePath = path.join(UPLOAD_DIR, fileName);
   try {
     fs.writeFileSync(filePath, buffer);
-    const max = (db.prepare('SELECT MAX(version) AS v FROM attachment_versions WHERE attachment_id=?').get(req.params.id) as { v: number | null }).v ?? 0;
     const id = uid(); const ts = now();
-    db.transaction(() => {
-      db.prepare(`INSERT INTO attachment_versions (id,attachment_id,version,url,annotated,note,created_by,created_at)
-        VALUES (?,?,?,?,?,?,?,?)`).run(id, req.params.id, max + 1, `/uploads/${fileName}`, 1, note ?? '标注版本', currentActor(req), ts);
-      // 主附件的 url 指向最新版本，便于列表直接展示
-      db.prepare('UPDATE attachments SET url=? WHERE id=?').run(`/uploads/${fileName}`, req.params.id);
+    const version = db.transaction(() => {
+      // 首次标注前把原图补录为 v1，避免保存新版本时原图被回收、无法恢复
+      const count = (db.prepare('SELECT COUNT(*) AS c FROM attachment_versions WHERE attachment_id=?').get(req.params.id) as { c: number }).c;
+      if (count === 0) {
+        db.prepare(`INSERT INTO attachment_versions (id,attachment_id,version,url,annotated,note,size,mime_type,created_by,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uid(), req.params.id, 1, att.url, 0, '原始文件', att.size, att.mime_type, att.uploaded_by, att.created_at);
+      }
+      const max = (db.prepare('SELECT MAX(version) AS v FROM attachment_versions WHERE attachment_id=?').get(req.params.id) as { v: number | null }).v ?? 0;
+      const next = max + 1;
+      db.prepare(`INSERT INTO attachment_versions (id,attachment_id,version,url,annotated,note,size,mime_type,created_by,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, req.params.id, next, `/uploads/${fileName}`, 1, note ?? '标注版本', buffer.length, 'image/png', currentActor(req), ts);
+      // 主附件指向最新版本，并同步 size/mime_type，避免列表展示与当前文件不符
+      db.prepare('UPDATE attachments SET url=?, size=?, mime_type=? WHERE id=?').run(`/uploads/${fileName}`, buffer.length, 'image/png', req.params.id);
+      cleanupUnreferencedUpload(att.url);
+      return next;
     })();
-    cleanupUnreferencedUpload(att.url);
-    res.json(ok({ id, attachmentId: req.params.id, version: max + 1, url: `/uploads/${fileName}`, annotated: true, note: note ?? '标注版本', createdBy: currentActor(req), createdAt: ts }));
+    res.json(ok({ id, attachmentId: req.params.id, version, url: `/uploads/${fileName}`, annotated: true,
+      note: note ?? '标注版本', size: buffer.length, mimeType: 'image/png', createdBy: currentActor(req), createdAt: ts }));
   } catch (e) {
     try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* ignore */ }
     throw e;
@@ -90,13 +102,16 @@ extensions.post('/attachments/:id/annotate', (req, res) => {
 extensions.post('/attachments/:id/versions/:version/restore', (req, res) => {
   const taskId = taskIdOfAttachment(req.params.id);
   if (!taskId || !guardLiveTask(req, res, taskId, true)) return;
-  const row = db.prepare('SELECT url FROM attachment_versions WHERE attachment_id=? AND version=?')
-    .get(req.params.id, Number(req.params.version)) as { url: string } | undefined;
+  const row = db.prepare('SELECT url, size, mime_type FROM attachment_versions WHERE attachment_id=? AND version=?')
+    .get(req.params.id, Number(req.params.version)) as { url: string; size: number; mime_type: string } | undefined;
   if (!row) return res.status(404).json(fail('版本不存在', 404));
   const prev = db.prepare('SELECT url FROM attachments WHERE id=?').get(req.params.id) as { url: string } | undefined;
-  db.prepare('UPDATE attachments SET url=? WHERE id=?').run(row.url, req.params.id);
-  cleanupUnreferencedUpload(prev?.url);
-  res.json(ok({ url: row.url }));
+  db.transaction(() => {
+    db.prepare('UPDATE attachments SET url=?, size=?, mime_type=? WHERE id=?')
+      .run(row.url, row.size, row.mime_type, req.params.id);
+    cleanupUnreferencedUpload(prev?.url);
+  })();
+  res.json(ok({ url: row.url, size: row.size, mimeType: row.mime_type }));
 });
 
 // ---------- 任务模板 ----------
@@ -213,9 +228,14 @@ extensions.get('/search', (req, res) => {
   const comments = db.prepare(`SELECT c.task_id, c.content, c.created_at, t.code, t.title
     FROM comments c JOIN tasks t ON t.id=c.task_id WHERE t.archived=0 AND t.deleted_at IS NULL AND c.content LIKE ?${vis.sql}${vt.sql} LIMIT 30`)
     .all(like, ...vis.params, ...vt.params) as Record<string, unknown>[];
+  const attachments = db.prepare(`SELECT a.file_name, t.id AS task_id, t.code, t.title
+    FROM attachments a JOIN tasks t ON t.id=a.task_id
+    WHERE t.archived=0 AND t.deleted_at IS NULL AND a.file_name LIKE ?${vis.sql}${vt.sql} LIMIT 30`)
+    .all(like, ...vis.params, ...vt.params) as Record<string, unknown>[];
   res.json(ok({
     tasks: tasks.map((t) => ({ id: t.id, code: t.code, title: t.title, projectId: t.project_id, status: t.status })),
     comments: comments.map((c) => ({ taskId: c.task_id, code: c.code, title: c.title, content: c.content, createdAt: c.created_at })),
+    attachments: attachments.map((a) => ({ taskId: a.task_id, code: a.code, title: a.title, fileName: a.file_name })),
   }));
 });
 

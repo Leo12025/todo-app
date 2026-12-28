@@ -15,6 +15,7 @@ import { purgeExpiredTrash } from './routes/system.js';
 import { replicateBackup } from './distributed.js';
 import { writeInboxReminder, shouldNotify } from './messageCenter.js';
 import { pruneDanglingEventLinks } from './eventLinks.js';
+import { cleanupOrphanUploads } from './attachments.js';
 import type { BackupInfo } from '@shared/types';
 
 export const BACKUP_DIR = path.join(DATA_DIR, 'backup');
@@ -346,6 +347,9 @@ schedule('prune', '0 3 * * *', () => {
   // 异构关联没有 FK 级联：清掉目标已软删/归档/删除的失效链接
   const dangling = pruneDanglingEventLinks();
   if (dangling) console.log(`[jobs] pruned ${dangling} dangling calendar event links`);
+  // 回收写文件后异常中断残留的孤立附件，避免磁盘缓慢膨胀
+  const orphans = cleanupOrphanUploads();
+  if (orphans) console.log(`[jobs] cleaned ${orphans} orphan upload files`);
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.warn('[jobs] wal_checkpoint:', e); }
 });
 

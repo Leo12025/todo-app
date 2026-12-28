@@ -438,11 +438,17 @@ export function ArchivePanel({ projectId, canRestore = true, onClose, onRestored
 }
 
 // ---------- 全局搜索 ----------
+type SearchResult = {
+  tasks: Task[];
+  comments: { taskId: string; code: string; title: string; content: string; createdAt: string }[];
+  attachments: { taskId: string; code: string; title: string; fileName: string }[];
+};
+
 export function GlobalSearch({ projects, onClose, onOpenTask }: {
   projects: Project[]; onClose: () => void; onOpenTask: (id: string) => void;
 }) {
   const [q, setQ] = useState('');
-  const [result, setResult] = useState<{ tasks: Task[]; comments: { taskId: string; code: string; title: string; content: string; createdAt: string }[] } | null>(null);
+  const [result, setResult] = useState<SearchResult | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useFocusTrap(dialogRef, true, onClose);
@@ -460,11 +466,12 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
     <div className="modal-backdrop search-backdrop" onClick={onClose}>
       <div ref={dialogRef} className="modal search-modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
         <h3 id={titleId} className="visually-hidden">全局搜索</h3>
-        <input autoFocus placeholder="搜索任务、编号、留言内容…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input autoFocus placeholder="搜索任务、编号、留言、附件文件名…" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="search-results">
           {result?.tasks.map((t) => <div key={t.id} className="search-row" {...divButton(() => { onOpenTask(t.id); onClose(); }, `打开任务 ${t.code} ${t.title}`)}><span className="badge">{t.code}</span><strong>{t.title}</strong><small>{projects.find((p) => p.id === t.projectId)?.name}</small></div>)}
           {result?.comments.map((c, i) => <div key={i} className="search-row" {...divButton(() => { onOpenTask(c.taskId); onClose(); }, `打开任务 ${c.title}`)}><span className="badge">留言</span><div><strong>{c.title}</strong><small>{c.content}</small></div></div>)}
-          {result && result.tasks.length === 0 && result.comments.length === 0 && <div className="empty">没有匹配结果</div>}
+          {result?.attachments.map((a, i) => <div key={`att-${i}`} className="search-row" {...divButton(() => { onOpenTask(a.taskId); onClose(); }, `打开任务 ${a.title} 的附件 ${a.fileName}`)}><span className="badge">附件</span><div><strong>{a.fileName}</strong><small>{a.code} · {a.title}</small></div></div>)}
+          {result && result.tasks.length === 0 && result.comments.length === 0 && result.attachments.length === 0 && <div className="empty">没有匹配结果</div>}
           {!q && <div className="empty">输入关键词开始搜索 · Esc 关闭</div>}
         </div>
       </div>

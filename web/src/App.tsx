@@ -14,6 +14,8 @@ import { BrandLogo, applyBrandChrome } from './components/BrandLogo';
 import { HomePage } from './pages/Home';
 import { ProjectHubPage } from './pages/ProjectHub';
 import Annotator from './components/Annotator';
+import AttachmentPreview, { AttachmentThumb } from './components/AttachmentPreview';
+import { ATTACHMENT_ACCEPT, MAX_ATTACHMENT_BYTES, formatFileSize, isInlineImageUrl } from '@shared/attachments';
 import { addCalendarDays, shiftCalendarMonth } from '@shared/datePhrase';
 import { makeSubtaskId, normalizeSubtasks, subtaskStats } from '@shared/subtasks';
 import type { Subtask } from '@shared/types';
@@ -52,8 +54,10 @@ type ListEntry = { kind: 'group'; key: string; title: string; open: boolean; onT
   | { kind: 'task'; key: string; task: TaskWithVersion };
 type ViewMode = 'list' | 'kanban' | 'calendar' | 'notes';
 const SENSITIVITY_LABEL: Record<TaskSensitivity, string> = { normal: '普通', sensitive: '敏感', confidential: '机密' };
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
-const ALLOWED_UPLOAD_EXTS = /\.(png|jpe?g|gif|webp|pdf|txt)$/i;
+const MAX_UPLOAD_BYTES = MAX_ATTACHMENT_BYTES;
+const ALLOWED_UPLOAD_EXTS = new RegExp(`(${ATTACHMENT_ACCEPT.split(',')
+  .map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('|')})$`, 'i');
 const CAMERA_EXT_BY_MIME: Record<string, string> = {
   'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp',
 };
@@ -246,6 +250,8 @@ export default function App() {
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [batchConfirm, setBatchConfirm] = useState<{ count: number; backward: number; target: string; run: () => void } | null>(null);
   const [annotating, setAnnotating] = useState<Attachment | null>(null);
+  const [previewing, setPreviewing] = useState<Attachment | null>(null);
+  const [attachmentDragOver, setAttachmentDragOver] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showTaskSets, setShowTaskSets] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
@@ -1051,6 +1057,7 @@ export default function App() {
       [visibilityOpen, () => setVisibilityOpen(false)],
       [!!batchConfirm, () => setBatchConfirm(null)],
       [!!annotating, () => setAnnotating(null)],
+      [!!previewing, () => setPreviewing(null)],
       [!!recordProject, () => setRecordProject(null)],
       [showProjectSettings, () => setShowProjectSettings(false)],
       [showNewTask, () => { setNewTaskDueDate(undefined); setShowNewTask(false); }],
@@ -1163,27 +1170,56 @@ export default function App() {
     return h;
   }, []);
 
-  const uploadFile = async (file: File) => {
+  const refreshAttachments = useCallback((taskId: string) => {
+    api.get<Attachment[]>(`/tasks/${taskId}/attachments`).then((v) => {
+      if (selectedIdRef.current === taskId) setAttachments(v);
+    }).catch(swallow('附件刷新失败'));
+    api.get<typeof activities>(`/tasks/${taskId}/activities`).then((v) => {
+      if (selectedIdRef.current === taskId) setActivities(v);
+    }).catch(swallow('任务动态刷新失败'));
+  }, []);
+
+  const uploadFiles = async (files: FileList | File[]) => {
     if (!selected) return;
-    if (file.size > MAX_UPLOAD_BYTES) { setError('文件超过 20MB 上限，请压缩后重试'); return; }
-    // 部分移动端相机返回的 Blob 没有扩展名；仅在完全缺少扩展名时按 MIME 补齐，仍由服务端做魔数校验
-    let payload = file;
-    if (!/\.[^./\\]+$/.test(file.name)) {
-      const ext = CAMERA_EXT_BY_MIME[file.type];
-      if (ext) payload = new File([file], `${file.name || 'photo'}${ext}`, { type: file.type, lastModified: file.lastModified });
+    const taskId = selected.id;
+    const errors: string[] = [];
+    let uploaded = 0;
+    for (const file of Array.from(files)) {
+      if (file.size > MAX_UPLOAD_BYTES) {
+        errors.push(`${file.name}：超过 20MB 上限`);
+        continue;
+      }
+      // 部分移动端相机返回的 Blob 没有扩展名；仅在完全缺少扩展名时按 MIME 补齐，仍由服务端做魔数校验
+      let payload = file;
+      if (!/\.[^./\\]+$/.test(file.name)) {
+        const ext = CAMERA_EXT_BY_MIME[file.type];
+        if (ext) payload = new File([file], `${file.name || 'photo'}${ext}`, { type: file.type, lastModified: file.lastModified });
+      }
+      if (!ALLOWED_UPLOAD_EXTS.test(payload.name)) {
+        errors.push(`${payload.name}：文件类型不支持`);
+        continue;
+      }
+      const form = new FormData();
+      form.append('file', payload);
+      try {
+        await api.upload(`/tasks/${taskId}/attachments`, form);
+        uploaded++;
+      } catch (e) {
+        errors.push(`${payload.name}：${e instanceof Error ? e.message : '上传失败'}`);
+      }
     }
-    if (!ALLOWED_UPLOAD_EXTS.test(payload.name)) {
-      setError('仅支持 PNG/JPEG/GIF/WebP/PDF/TXT 文件（单文件不超过 20MB）');
-      return;
-    }
-    const form = new FormData();
-    form.append('file', payload);
+    if (uploaded) refreshAttachments(taskId);
+    if (errors.length) setError(errors.join('；'));
+  };
+
+  const deleteAttachment = async (a: Attachment) => {
+    if (!selected || !window.confirm(`确定删除附件「${a.fileName}」？该操作不可恢复。`)) return;
+    const taskId = selected.id;
     try {
-      await api.upload(`/tasks/${selected.id}/attachments`, form);
-      const list = await api.get<Attachment[]>(`/tasks/${selected.id}/attachments`);
-      setAttachments(list);
-      api.get<typeof activities>(`/tasks/${selected.id}/activities`).then((v) => { if (selectedIdRef.current === selected.id) setActivities(v); }).catch(swallow('任务动态刷新失败'));
-    } catch (e) { setError(e instanceof Error ? e.message : '上传失败'); }
+      await api.delete(`/attachments/${a.id}`);
+      setPreviewing((cur) => cur?.id === a.id ? null : cur);
+      refreshAttachments(taskId);
+    } catch (e) { setError(e instanceof Error ? e.message : '删除附件失败'); }
   };
 
   const openVisibilityDialog = async () => {
@@ -1805,18 +1841,32 @@ export default function App() {
 
                 <div className="prop-row">
                   <span className="prop-label">附件</span>
-                  <div className="attachment-list">
+                  <div className={`attachment-list${attachmentDragOver ? ' drag-over' : ''}`}
+                    onDragOver={canWriteProjectTasks ? (e) => { e.preventDefault(); setAttachmentDragOver(true); } : undefined}
+                    onDragLeave={canWriteProjectTasks ? () => setAttachmentDragOver(false) : undefined}
+                    onDrop={canWriteProjectTasks ? (e) => {
+                      e.preventDefault(); setAttachmentDragOver(false);
+                      if (e.dataTransfer.files.length) void uploadFiles(e.dataTransfer.files);
+                    } : undefined}>
                     {attachments.map((a) => (
-                      <div key={a.id} className="attachment-chip" title={`${a.fileName}（点击标注）`} onClick={() => a.mimeType.startsWith('image/') && setAnnotating(a)}>
-                        {a.mimeType.startsWith('image/') ? <img src={a.url} alt={a.fileName} /> : <span className="file-icon">📄</span>}
-                        <span className="chip-name">{a.fileName}</span>
+                      <div key={a.id} className="attachment-item">
+                        <button type="button" className="attachment-chip" title={`${a.fileName} · ${formatFileSize(a.size)}（点击预览）`}
+                          onClick={() => setPreviewing(a)}>
+                          <AttachmentThumb attachment={a} />
+                          <span className="chip-name">{a.fileName}</span>
+                        </button>
+                        {canWriteProjectTasks && <button type="button" className="chip-remove" title={`删除 ${a.fileName}`}
+                          aria-label={`删除 ${a.fileName}`} onClick={() => void deleteAttachment(a)}>×</button>}
                       </div>
                     ))}
-                    <input ref={fileInputRef} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = ''; }} />
-                    <button className="add-attachment" onClick={() => fileInputRef.current?.click()}>+ 上传</button>
-                    <input ref={photoInputRef} type="file" accept="image/*" capture="environment" hidden
-                      onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadFile(f); e.target.value = ''; }} />
-                    <button className="photo-upload-btn" onClick={() => photoInputRef.current?.click()}>📷 拍照上传</button>
+                    {canWriteProjectTasks && <>
+                      <input ref={fileInputRef} type="file" multiple accept={ATTACHMENT_ACCEPT} hidden
+                        onChange={(e) => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = ''; }} />
+                      <button className="add-attachment" onClick={() => fileInputRef.current?.click()}>+ 上传 / 拖入</button>
+                      <input ref={photoInputRef} type="file" accept="image/*" capture="environment" hidden
+                        onChange={(e) => { if (e.target.files?.length) void uploadFiles(e.target.files); e.target.value = ''; }} />
+                      <button className="photo-upload-btn" onClick={() => photoInputRef.current?.click()}>📷 拍照上传</button>
+                    </>}
                   </div>
                 </div>
 
@@ -1879,7 +1929,12 @@ export default function App() {
           </>}
         </div>}
       </nav>
-      {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)} onSaved={() => selected && api.get<Attachment[]>(`/tasks/${selected.id}/attachments`).then((v) => { if (selectedIdRef.current === selected.id) setAttachments(v); })} />}
+      {previewing && <AttachmentPreview attachment={previewing} canWrite={canWriteProjectTasks}
+        onClose={() => setPreviewing(null)}
+        onAnnotate={() => { const a = previewing; setPreviewing(null); if (isInlineImageUrl(a.url)) setAnnotating(a); }}
+        onDelete={() => void deleteAttachment(previewing)} />}
+      {annotating && <Annotator attachment={annotating} onClose={() => setAnnotating(null)}
+        onSaved={() => { if (selected) refreshAttachments(selected.id); }} />}
       {showTemplates && <TemplatesPanel projectId={projectId} onCreated={() => { void loadTasks(projectId).catch(swallow('模板创建后刷新失败')); bumpCalendar(); }} onClose={() => setShowTemplates(false)} />}
       {showTaskSets && <TaskSetsPanel projectId={projectId} sets={taskSets} onChange={() => loadTasks(projectId).catch(swallow('任务分组刷新失败'))} onClose={() => setShowTaskSets(false)} />}
       {showArchive && <ArchivePanel projectId={projectId} canRestore={canWriteProjectTasks} onClose={() => setShowArchive(false)} onRestored={() => { void loadTasks(projectId).catch(swallow('归档恢复后刷新失败')); bumpCalendar(); }} />}

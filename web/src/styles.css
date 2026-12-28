@@ -305,6 +305,38 @@ button { cursor: pointer; }
 .attachment-chip .chip-name { display: block; font-size: 11px; padding: 4px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .add-attachment { border: 1px dashed var(--border); background: var(--surface); color: var(--muted); border-radius: 8px; padding: 12px 14px; height: 92px; }
 .add-attachment:hover { border-color: var(--primary); color: var(--primary); }
+.attachment-list.drag-over { outline: 2px dashed var(--primary); outline-offset: 6px; border-radius: 8px; background: var(--primary-soft); }
+.attachment-item { position: relative; display: inline-flex; }
+.attachment-chip { padding: 0; font: inherit; text-align: left; color: inherit; background: var(--surface); }
+.attachment-item .chip-remove {
+  position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  font-size: 14px; line-height: 1; padding: 0; cursor: pointer; display: grid; place-items: center;
+}
+.attachment-item .chip-remove:hover { color: var(--danger); border-color: var(--danger); }
+.modal-foot a.primary {
+  display: inline-flex; align-items: center; border: 1px solid var(--primary); background: var(--primary);
+  color: #fff; border-radius: 8px; padding: 8px 18px; text-decoration: none;
+}
+.modal-foot a.primary:hover { opacity: .9; }
+.attachment-preview { width: min(880px, 94vw); max-height: 90vh; display: flex; flex-direction: column; }
+.attachment-preview .preview-meta {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  padding: 8px 20px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border);
+}
+.attachment-preview .preview-body {
+  flex: 1; min-height: 180px; overflow: auto; padding: 18px 20px;
+  display: flex; align-items: center; justify-content: center; background: var(--surface-3);
+}
+.attachment-preview .preview-body > img { max-width: 100%; max-height: 62vh; object-fit: contain; border-radius: 6px; }
+.attachment-preview .preview-text {
+  margin: 0; width: 100%; max-height: 62vh; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; padding: 14px; color: var(--text);
+}
+.attachment-preview .preview-file { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.attachment-preview .preview-file-icon { font-size: 56px; }
+.attachment-preview .preview-file small { color: var(--muted); }
 
 /* ===== 通用页面 ===== */
 /* 滚动容器铺满可用宽度，用水平 padding 实现内容居中，保证滚动条始终贴屏幕右边缘 */

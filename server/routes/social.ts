@@ -9,6 +9,8 @@ import { guardTaskWrite } from '../visibility.js';
 import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, DM_INBOX_WINDOW_MS, lastMessageOf, shouldNotify, createConversation } from '../messageCenter.js';
 import { safeJson } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
+import { ALLOWED_ATTACHMENT_EXTS, MAX_ATTACHMENT_BYTES } from '@shared/attachments';
+import { decodeUploadFilename, detectAttachmentKind } from '../attachmentKind.js';
 
 export const social = Router();
 
@@ -24,23 +26,6 @@ function parseIds(raw: unknown): string[] {
 }
 
 // ---------- 附件上传 ----------
-// 仅按文件头魔数识别类型，绝不信任客户端 MIME 或扩展名；拒绝 HTML/SVG 等可同源执行的内容
-const FILE_KINDS: { ext: string; mime: string; match: (b: Buffer) => boolean }[] = [
-  { ext: '.png', mime: 'image/png', match: (b) => b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
-  { ext: '.jpg', mime: 'image/jpeg', match: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  { ext: '.gif', mime: 'image/gif', match: (b) => b.length >= 6 && ['GIF87a', 'GIF89a'].includes(b.subarray(0, 6).toString('ascii')) },
-  { ext: '.webp', mime: 'image/webp', match: (b) => b.length >= 12 && b.subarray(0, 4).toString('ascii') === 'RIFF' && b.subarray(8, 12).toString('ascii') === 'WEBP' },
-  { ext: '.pdf', mime: 'application/pdf', match: (b) => b.length >= 5 && b.subarray(0, 5).toString('ascii') === '%PDF-' },
-  { ext: '.txt', mime: 'text/plain', match: (b) => !b.includes(0) && (() => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } })() },
-];
-const ALLOWED_EXTS = new Set(FILE_KINDS.map((k) => k.ext));
-
-function detectFileKind(buf: Buffer) {
-  if (!buf.length) return null;
-  // 文本兜底放最后，避免把 HTML/SVG 等可执行文本当作 txt 之外的类型放行
-  return FILE_KINDS.find((k) => k.match(buf)) ?? null;
-}
-
 // 鉴权必须在文件落盘之前完成，避免未授权用户借上传接口打满磁盘
 const guardAttachmentTask = (req: Request, res: Response, next: NextFunction) => {
   const found = guardTaskWrite(req, res, req.params.id);
@@ -51,23 +36,21 @@ const guardAttachmentTask = (req: Request, res: Response, next: NextFunction) =>
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024, files: 1 },
+  limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    cb(null, ALLOWED_EXTS.has(ext));
+    cb(null, ALLOWED_ATTACHMENT_EXTS.has(ext));
   },
 });
 
 social.post('/tasks/:id/attachments', guardAttachmentTask, upload.single('file'), (req, res) => {
   const file = req.file;
   if (!file) return res.status(400).json(fail('未收到文件或类型不支持'));
-  const ext = path.extname(file.originalname).toLowerCase();
-  const kind = detectFileKind(file.buffer);
-  if (!kind || kind.ext === '.txt' && ext !== '.txt' && ext !== '.md' && ext !== '.csv' && ext !== '.json') {
-    return res.status(400).json(fail('文件内容与扩展名不符或类型不支持（仅支持 PNG/JPEG/GIF/WebP/PDF/TXT）'));
-  }
-  if (kind.ext !== '.txt' && kind.ext !== ext.replace('.jpeg', '.jpg')) {
-    return res.status(400).json(fail('文件内容与扩展名不符'));
+  const originalName = decodeUploadFilename(file.originalname);
+  const ext = path.extname(originalName).toLowerCase();
+  const kind = detectAttachmentKind(file.buffer, ext);
+  if (!kind || kind.ext !== (ext === '.jpeg' ? '.jpg' : ext)) {
+    return res.status(400).json(fail('文件内容与扩展名不符或类型不支持（支持图片 / PDF / 常见办公文档 / 文本）'));
   }
   const id = uid();
   const fileName = `${id}${kind.ext}`;
@@ -80,16 +63,16 @@ social.post('/tasks/:id/attachments', guardAttachmentTask, upload.single('file')
     db.transaction(() => {
       db.prepare(`INSERT INTO attachments (id,task_id,file_name,url,mime_type,size,uploaded_by,created_at)
         VALUES (?,?,?,?,?,?,?,?)`).run(
-        id, req.params.id, file.originalname, url, kind.mime, file.size, me, ts,
+        id, req.params.id, originalName, url, kind.mime, file.size, me, ts,
       );
       db.prepare('INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)')
-        .run(uid(), req.params.id, res.locals.attachmentProjectId as string, me, 'ATTACHMENT_ADDED', JSON.stringify({ fileName: file.originalname }), ts);
+        .run(uid(), req.params.id, res.locals.attachmentProjectId as string, me, 'ATTACHMENT_ADDED', JSON.stringify({ fileName: originalName }), ts);
     })();
   } catch (e) {
     try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* ignore */ }
     throw e;
   }
-  res.json(ok({ id, taskId: req.params.id, fileName: file.originalname, url,
+  res.json(ok({ id, taskId: req.params.id, fileName: originalName, url,
     mimeType: kind.mime, size: file.size, uploadedBy: me, createdAt: ts }));
 });
 

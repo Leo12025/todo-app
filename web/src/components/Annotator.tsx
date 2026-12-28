@@ -4,7 +4,7 @@ import type { Attachment } from '@shared/types';
 import { api } from '../api';
 
 type Tool = 'pen' | 'rect' | 'arrow' | 'eraser';
-type Version = { id: string; version: number; url: string; annotated: boolean; note?: string; createdAt: string };
+type Version = { id: string; version: number; url: string; annotated: boolean; note?: string; size?: number; mimeType?: string; createdAt: string };
 
 export default function Annotator({ attachment, onClose, onSaved }: {
   attachment: Attachment; onClose: () => void; onSaved: () => void;

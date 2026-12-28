@@ -93,6 +93,7 @@ export function limited(key: string, max: number, windowMs = 60_000): boolean {
 const STRICT_LIMITS: { test: RegExp; max: number }[] = [
   { test: /^\/api\/telemetry$/, max: 30 },
   { test: /^\/api\/upload/, max: 30 },
+  { test: /^\/api\/tasks\/[^/]+\/attachments$/, max: 60 },
   { test: /^\/api\/(reports\/generate|system\/backups|system\/import|system\/export)/, max: 10 },
   { test: /^\/api\/(ai|wecom\/)/, max: 30 },
 ];

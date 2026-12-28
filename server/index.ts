@@ -30,6 +30,8 @@ import { seedTagSystem, migrateLegacyTags, needsLegacyMigration } from './tags.j
 import { securityHeaders, originGuard, writeRateLimit, requestContext, flushAccessLogs } from './hardening.js';
 import { eventsRouter, liveStats } from './events.js';
 import { closeDistributed } from './distributed.js';
+import { contentDispositionOf } from './attachments.js';
+import { isInlineImageUrl } from '@shared/attachments';
 import './jobs.js';
 
 // 系统标签幂等初始化；首次升级或中断补偿时把旧 tasks.tags 字符串迁移到 task_tags
@@ -68,6 +70,8 @@ app.use('/api/auth', authRoutes);
 // 企微 API 接收回调由企微服务器无 Cookie 访问，必须放在 /api 鉴权之前
 app.use('/api/wecom', wecomRoutes);
 app.use('/api', requireAuth);
+// 标注接口接收 PNG base64（上限 8MB，编码后约 11MB），仅对已登录请求单独放宽 body 上限
+app.use('/api/attachments/:id/annotate', express.json({ limit: '12mb' }));
 app.use('/api', writeRateLimit);
 app.use('/api', eventsRouter);
 app.use('/api', api);
@@ -94,20 +98,20 @@ app.use('/uploads', requireAuth, (req, res, next) => {
   const url = `/uploads/${file}`;
   if (file === 'sample-design.svg') return next(); // 内置示例图由下方专用路由提供
   const vt = visibleTaskWhere(req.authUser!, 't');
-  const ref = db.prepare(`SELECT t.project_id FROM attachments a JOIN tasks t ON t.id=a.task_id
+  const ref = db.prepare(`SELECT t.project_id, a.file_name FROM attachments a JOIN tasks t ON t.id=a.task_id
       WHERE a.url=? AND t.deleted_at IS NULL${vt.sql}
-    UNION SELECT t.project_id FROM attachment_versions v
+    UNION SELECT t.project_id, a.file_name FROM attachment_versions v
       JOIN attachments a ON a.id=v.attachment_id JOIN tasks t ON t.id=a.task_id
       WHERE v.url=? AND t.deleted_at IS NULL${vt.sql} LIMIT 1`)
-    .get(url, ...vt.params, url, ...vt.params) as { project_id: string } | undefined;
+    .get(url, ...vt.params, url, ...vt.params) as { project_id: string; file_name: string } | undefined;
   if (!ref) return res.status(404).json({ code: 404, data: null, message: '附件不存在' });
   const p = projectRow(ref.project_id);
   if (!p || !canViewProject(req.authUser!, p)) {
     return res.status(403).json({ code: 403, data: null, message: NO_PERMISSION });
   }
   // 仅允许浏览器内联展示已识别的图片，其余附件一律下载，避免同源 HTML/SVG 执行
-  const inline = /\.(png|jpe?g|gif|webp)$/i.test(file);
-  res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${file.replace(/["\\\r\n]/g, '')}"`);
+  const inline = isInlineImageUrl(url);
+  res.setHeader('Content-Disposition', contentDispositionOf(ref.file_name || file, inline));
   next();
 }, express.static(UPLOAD_DIR));
 

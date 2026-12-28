@@ -1454,3 +1454,199 @@ test('字段级权限：敏感任务隔离、显式授权与游标翻页', async
     db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner.id, member.id);
   }
 });
+
+test('附件类型识别、办公文档白名单与下载响应头', async () => {
+  const { detectAttachmentKind, decodeUploadFilename } = await awaitImportAttachmentKind();
+  const { ALLOWED_ATTACHMENT_EXTS, ATTACHMENT_ACCEPT, MAX_ATTACHMENT_BYTES, formatFileSize } = await awaitImportShared();
+  const { contentDispositionOf } = await awaitImportAttachments();
+  const zip = (marker: string) => Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from(`[Content_Types].xml ${marker}`)]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+  const ole2 = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0]);
+
+  for (const ext of ['.png', '.jpg', '.gif', '.webp', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.xlsb',
+    '.ppt', '.pptx', '.odt', '.ods', '.odp', '.rtf', '.txt', '.md', '.csv', '.json']) {
+    assert.equal(ALLOWED_ATTACHMENT_EXTS.has(ext), true, ext);
+    assert.ok(ATTACHMENT_ACCEPT.includes(ext), ext);
+  }
+  assert.equal(MAX_ATTACHMENT_BYTES, 20 * 1024 * 1024);
+  assert.equal(formatFileSize(1536), '1.5 KB');
+
+  assert.equal(detectAttachmentKind(png, '.png')?.ext, '.png');
+  assert.equal(detectAttachmentKind(png, '.jpeg')?.ext, '.png'); // 魔数优先，上传时会判定为扩展名不符
+  assert.equal(detectAttachmentKind(Buffer.from('%PDF-1.7 hello'), '.pdf')?.ext, '.pdf');
+  assert.equal(detectAttachmentKind(Buffer.from('{\\rtf1\\ansi hello'), '.rtf')?.ext, '.rtf');
+  assert.equal(detectAttachmentKind(zip('word/document.xml'), '.docx')?.mime,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.equal(detectAttachmentKind(zip('xl/workbook.xml'), '.xlsx')?.ext, '.xlsx');
+  assert.equal(detectAttachmentKind(zip('ppt/presentation.xml'), '.pptx')?.ext, '.pptx');
+  assert.equal(detectAttachmentKind(zip('mimetype application/vnd.oasis.opendocument.text'), '.odt')?.ext, '.odt');
+  assert.equal(detectAttachmentKind(ole2, '.doc')?.ext, '.doc');
+  assert.equal(detectAttachmentKind(ole2, '.xls')?.ext, '.xls');
+  assert.equal(detectAttachmentKind(ole2, '.ppt')?.ext, '.ppt');
+  assert.equal(detectAttachmentKind(Buffer.from('季度预算,100\n'), '.csv')?.ext, '.csv');
+
+  // 伪装与可执行内容拦截
+  assert.equal(detectAttachmentKind(png, '.docx')?.ext, '.png'); // 魔数识别为 PNG，上传层按扩展名不符拒绝
+  assert.equal(detectAttachmentKind(zip('word/document.xml'), '.xlsx'), null);
+  assert.equal(detectAttachmentKind(Buffer.from('<!doctype html><html><script>alert(1)</script></html>'), '.txt'), null);
+  assert.equal(detectAttachmentKind(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), '.md'), null);
+  assert.equal(detectAttachmentKind(Buffer.from([0, 1, 2, 3]), '.json'), null);
+  assert.equal(detectAttachmentKind(ole2, '.docx'), null);
+
+  assert.equal(decodeUploadFilename(Buffer.from('季度预算报告.docx', 'utf8').toString('latin1')), '季度预算报告.docx');
+  assert.equal(decodeUploadFilename('design.png'), 'design.png');
+  assert.equal(decodeUploadFilename('季度预算报告.docx'), '季度预算报告.docx');
+
+  assert.equal(contentDispositionOf('首页视觉稿.docx', false),
+    `attachment; filename="_____.docx"; filename*=UTF-8''${encodeURIComponent('首页视觉稿.docx')}`);
+  assert.ok(contentDispositionOf('design.png', true).startsWith('inline; filename="design.png"'));
+});
+
+function awaitImportAttachmentKind() { return import('../server/attachmentKind.ts'); }
+function awaitImportShared() { return import('@shared/attachments'); }
+function awaitImportAttachments() { return import('../server/attachments.ts'); }
+
+test('附件上传/标注/版本/删除/全局搜索与孤立文件回收', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { social } = await import('../server/routes/social.ts');
+  const { extensions } = await import('../server/routes/extensions.ts');
+  const { UPLOAD_DIR } = await import('../server/db.ts');
+  const { cleanupOrphanUploads } = await awaitImportAttachments();
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const owner = { id: 'u-att-owner', name: '附件负责人', role: 'admin' as const };
+  const outsider = { id: 'u-att-outsider', name: '附件外人', role: 'member' as const };
+  const pid = 'p-att-test';
+  const tid = 't-att-test';
+  const ts = new Date().toISOString();
+  const insertUser = 'INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)';
+  db.prepare('DELETE FROM attachments WHERE task_id=?').run(tid);
+  db.prepare('DELETE FROM activities WHERE project_id=?').run(pid);
+  db.prepare('DELETE FROM tasks WHERE id=?').run(tid);
+  db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
+  db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+  db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner.id, outsider.id);
+  db.prepare(insertUser).run(owner.id, owner.name, 'att_owner', owner.role, null, '[]', ts);
+  db.prepare(insertUser).run(outsider.id, outsider.name, 'att_out', outsider.role, null, '[]', ts);
+  db.prepare('INSERT INTO projects (id,name,code_prefix,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?)')
+    .run(pid, '附件测试项目', 'ATT', owner.id, JSON.stringify([owner.id]), ts);
+  // project_members 由 018 触发器随 projects 自动物化
+  db.prepare('INSERT INTO tasks (id,code,project_id,title,status,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)')
+    .run(tid, 'ATT-1', pid, '附件测试任务', 'TODO', owner.id, ts, ts);
+
+  const app = express();
+  app.use('/api/attachments/:id/annotate', express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '2mb' }));
+  app.use((req, _res, next) => {
+    const actor = req.header('x-test-actor') === outsider.id ? outsider : owner;
+    req.authUser = actor;
+    next();
+  });
+  app.use('/api', api);
+  app.use('/api', social);
+  app.use('/api', extensions);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = async (method: string, url: string, body?: unknown, actor = owner.id) => {
+    const res = await fetch(`${base}${url}`, {
+      method, headers: { 'content-type': 'application/json', 'x-test-actor': actor },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() as { code: number; data: unknown } };
+  };
+  const upload = async (name: string, data: Buffer, actor = owner.id) => {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(data)]), name);
+    const res = await fetch(`${base}/tasks/${tid}/attachments`, { method: 'POST', headers: { 'x-test-actor': actor }, body: form });
+    return { status: res.status, json: await res.json() as { code: number; data: { id: string; url: string; mimeType: string; size: number; fileName: string } } };
+  };
+
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const docx = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('[Content_Types].xml word/document.xml 季度预算')]);
+  const xls = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]);
+  const createdFiles: string[] = [];
+  try {
+    // 办公文档、文本、历史 .md 分支均可上传；伪装与非成员被拒
+    const doc = await upload('季度预算报告.docx', docx);
+    assert.equal(doc.status, 200);
+    assert.equal(doc.json.data.mimeType, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    assert.equal(doc.json.data.fileName, '季度预算报告.docx');
+    createdFiles.push(path.basename(doc.json.data.url));
+    assert.equal((await upload('预算表.xlsx', docx)).status, 400); // 扩展名与内部目录不符
+    assert.equal((await upload('旧版台账.xls', xls)).status, 200);
+    createdFiles.push(path.basename((await upload('需求.md', Buffer.from('# 需求说明\n'))).json.data.url));
+    assert.equal((await upload('假文档.docx', png)).status, 400);
+    assert.equal((await upload('假照片.jpeg', png)).status, 400);
+    assert.equal((await upload('伪装.txt', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'))).status, 400);
+    assert.ok([403, 404].includes((await upload('越权.docx', docx, outsider.id)).status));
+
+    // 全局搜索覆盖附件文件名，且遵守项目可见性
+    const found = await call('GET', `/search?q=${encodeURIComponent('季度预算')}`, undefined, owner.id);
+    assert.equal(found.status, 200);
+    assert.ok(((found.json.data as { attachments: { fileName: string }[] }).attachments)
+      .some((a) => a.fileName === '季度预算报告.docx'));
+    const hidden = await call('GET', `/search?q=${encodeURIComponent('季度预算')}`, undefined, outsider.id);
+    assert.deepEqual((hidden.json.data as { attachments: unknown[] }).attachments, []);
+
+    // 大图标注（>2MB base64，验证标注路由独立 body 上限）+ 原图版本保留 + 元数据同步
+    const img = await upload('首页视觉稿.png', png);
+    assert.equal(img.status, 200);
+    const attId = img.json.data.id;
+    createdFiles.push(path.basename(img.json.data.url));
+    const bigPng = Buffer.concat([png, Buffer.alloc(3 * 1024 * 1024)]);
+    const annotated = await call('POST', `/attachments/${attId}/annotate`, { dataUrl: `data:image/png;base64,${bigPng.toString('base64')}` });
+    assert.equal(annotated.status, 200, JSON.stringify(annotated.json));
+    const versions = await call('GET', `/attachments/${attId}/versions`);
+    const vs = versions.json.data as { version: number; size: number; mimeType: string }[];
+    assert.deepEqual(vs.map((v) => v.version), [1, 2]);
+    assert.equal(vs[0].size, png.length);
+    assert.equal(vs[0].mimeType, 'image/png');
+    assert.equal(vs[1].size, bigPng.length);
+    const list = await call('GET', `/tasks/${tid}/attachments`);
+    assert.equal((list.json.data as { size: number; mimeType: string }[]).find((a) => a.size === bigPng.length)?.mimeType, 'image/png');
+
+    const restored = await call('POST', `/attachments/${attId}/versions/1/restore`, {});
+    assert.equal(restored.status, 200);
+    assert.equal((restored.json.data as { size: number }).size, png.length);
+    const attachmentsAfter = db.prepare('SELECT url, size FROM attachments WHERE id=?').get(attId) as { url: string; size: number };
+    assert.equal(attachmentsAfter.size, png.length);
+    assert.equal(fs.existsSync(path.join(UPLOAD_DIR, path.basename(attachmentsAfter.url))), true);
+    createdFiles.push(path.basename(attachmentsAfter.url));
+
+    // 删除清理附件与所有版本记录及文件
+    const del = await call('DELETE', `/attachments/${attId}`);
+    assert.equal(del.status, 200);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM attachment_versions WHERE attachment_id=?').get(attId) as { n: number }).n, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM attachments WHERE id=?').get(attId) as { n: number }).n, 0);
+
+    // 孤立文件回收：只清理超过宽限期且无引用的普通文件
+    const stale = `orphan-${Date.now()}.txt`;
+    const staleFile = path.join(UPLOAD_DIR, stale);
+    fs.writeFileSync(staleFile, 'stale');
+    const old = new Date(Date.now() - 2 * 3600 * 1000);
+    fs.utimesSync(staleFile, old, old);
+    const kept = path.join(UPLOAD_DIR, createdFiles[0]);
+    assert.ok(fs.existsSync(kept));
+    assert.ok(cleanupOrphanUploads() >= 1);
+    assert.equal(fs.existsSync(staleFile), false);
+    assert.equal(fs.existsSync(kept), true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const name of createdFiles) {
+      try { fs.unlinkSync(path.join(UPLOAD_DIR, name)); } catch { /* ignore */ }
+    }
+    db.prepare('DELETE FROM attachment_versions WHERE attachment_id IN (SELECT id FROM attachments WHERE task_id=?)').run(tid);
+    db.prepare('DELETE FROM attachments WHERE task_id=?').run(tid);
+    db.prepare('DELETE FROM activities WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM tasks WHERE id=?').run(tid);
+    db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner.id, outsider.id);
+  }
+});
