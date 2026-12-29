@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
 import { queryMyCalendar } from '../server/routes/home.ts';
@@ -1648,5 +1649,61 @@ test('附件上传/标注/版本/删除/全局搜索与孤立文件回收', asyn
     db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
     db.prepare('DELETE FROM projects WHERE id=?').run(pid);
     db.prepare('DELETE FROM users WHERE id IN (?,?)').run(owner.id, outsider.id);
+  }
+});
+
+test('AI 模型配置保存与连通性测试', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { aiRoutes } = await import('../server/routes/ai.ts');
+  const admin = { id: 'u-ai-test', name: 'AI 管理员', role: 'admin' as const };
+  const originalConfig = getConfig();
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = admin; next(); });
+  app.use('/api', api);
+  app.use('/api', aiRoutes);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const mock = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '{"reply":"ok"}' } }] }));
+  });
+  await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', () => resolve()));
+  const mockAddr = mock.address();
+  if (!mockAddr || typeof mockAddr === 'string') throw new Error('无法确定模拟模型端口');
+  const envName = 'AI_TEST_API_KEY';
+  process.env[envName] = 'test-key';
+  try {
+    const disabled = await fetch(`${base}/ai/test`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(disabled.status, 400);
+    const saved = await fetch(`${base}/config`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ai: { ...originalConfig.ai, enabled: true, provider: 'openai-compatible',
+        endpoint: `http://127.0.0.1:${mockAddr.port}/v1/chat/completions`, model: 'test-model',
+        apiKeyEnv: envName, timeoutMs: 5000, maxTokens: 1200, temperature: 0.2 } }),
+    });
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json() as { data: { ai: { model: string } } }).data.ai.model, 'test-model');
+    assert.equal(getConfig().ai?.model, 'test-model');
+    const tested = await fetch(`${base}/ai/test`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(tested.status, 200);
+    const body = await tested.json() as { data: { ok: boolean; model: string; latencyMs: number; reply: string } };
+    assert.equal(body.data.ok, true);
+    assert.equal(body.data.model, 'test-model');
+    assert.ok(body.data.latencyMs >= 0);
+    assert.equal(body.data.reply, 'ok');
+    const job = db.prepare("SELECT status FROM ai_jobs WHERE kind='test' ORDER BY created_at DESC LIMIT 1").get() as { status: string } | undefined;
+    assert.equal(job?.status, 'SUCCEEDED');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => mock.close(() => resolve()));
+    delete process.env[envName];
+    saveConfig(originalConfig);
+    db.prepare('DELETE FROM ai_jobs WHERE created_by=?').run(admin.id);
   }
 });

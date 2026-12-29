@@ -201,7 +201,7 @@ export interface AiConfig {
   temperature: number;
 }
 
-export type AiJobKind = 'split_tasks' | 'summarize_project' | 'summarize_task' | 'suggest_tags';
+export type AiJobKind = 'split_tasks' | 'summarize_project' | 'summarize_task' | 'suggest_tags' | 'test';
 export type AiJobStatus = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'DISABLED';
 
 export interface AiJob {

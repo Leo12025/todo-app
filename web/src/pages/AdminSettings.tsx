@@ -381,15 +381,31 @@ function HomeSection({ draft, set }: SectionProps) {
   );
 }
 
-function AiSection({ draft, set }: SectionProps) {
+function AiSection({ draft, set, announce, dirty }: SectionProps) {
   const [aiKeyReady, setAiKeyReady] = useState(false);
-  useEffect(() => {
-    api.get<{ apiKeyConfigured: boolean }>('/ai/config')
-      .then((r) => setAiKeyReady(r.apiKeyConfigured))
-      .catch(() => setAiKeyReady(false));
-  }, []);
+  const [testBusy, setTestBusy] = useState(false);
+  const [testResult, setTestResult] = useState('');
+  const refreshAiConfig = () => api.get<{ apiKeyConfigured: boolean }>('/ai/config')
+    .then((r) => setAiKeyReady(r.apiKeyConfigured))
+    .catch(() => setAiKeyReady(false));
+  useEffect(() => { void refreshAiConfig(); }, []);
+  const testConnection = async () => {
+    if (dirty) { announce('请先保存当前分区的更改，再测试连接', 'error'); return; }
+    setTestBusy(true); setTestResult('正在调用模型…');
+    try {
+      const r = await api.post<{ ok: boolean; model: string; latencyMs: number; reply: string }>('/ai/test', {});
+      const text = `连接成功 · 模型 ${r.model || '—'} · 耗时 ${r.latencyMs}ms${r.reply ? ` · 回复：${r.reply}` : ''}`;
+      setTestResult(text);
+      announce('AI 连接测试成功');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '测试失败';
+      setTestResult(msg);
+      announce(`AI 连接测试失败：${msg}`, 'error');
+    } finally { setTestBusy(false); void refreshAiConfig(); }
+  };
   const ai = draft.ai;
   return (
+    <>
     <SettingGroup title="AI 能力（预留接口）" hint="默认关闭；所有 AI 输出仅作草稿建议，不会自动写入业务数据。">
       <SettingRow label="启用 AI">
         <label className="setting-check"><input type="checkbox" checked={ai?.enabled ?? false}
@@ -426,6 +442,17 @@ function AiSection({ draft, set }: SectionProps) {
         </SettingRow>
       </div>
     </SettingGroup>
+    <SettingGroup title="连通性测试" hint="使用已保存的配置发送一条极简请求，验证接口、模型与密钥是否可用；未保存的更改需先保存。">
+      <SettingRow label="测试连接">
+        <div className="settings-actions">
+          <button type="button" disabled={testBusy} onClick={() => void testConnection()}>
+            {testBusy ? '测试中…' : '测试连接'}
+          </button>
+          {testResult && <small className="settings-result">{testResult}</small>}
+        </div>
+      </SettingRow>
+    </SettingGroup>
+    </>
   );
 }
 

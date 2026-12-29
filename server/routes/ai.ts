@@ -63,6 +63,39 @@ function aiRateLimitError(userId: string): string | null {
   return null;
 }
 
+/** 管理员连通性测试：用极简 prompt 验证 endpoint / 模型 / 密钥，并写入 ai_jobs 审计 */
+aiRoutes.post('/ai/test', requireAdmin, asyncRoute(async (req, res) => {
+  const limited = aiRateLimitError(currentActor(req));
+  if (limited) return res.status(429).json(fail(limited, 429));
+  const provider = getAiProvider();
+  const ai = getConfig().ai!;
+  const input = { provider: provider.name, model: ai.model, endpoint: ai.endpoint };
+  if (!provider.isReady()) {
+    recordJob('test', 'DISABLED', null, input, null, 'AI 未启用或未配置密钥', req);
+    return res.status(400).json(fail('AI 未启用或未配置密钥，请先在「系统设置 → AI 能力」中开启并配置环境变量'));
+  }
+  const started = Date.now();
+  try {
+    const raw = await provider.complete({
+      system: '你是连通性测试助手。只需简短确认模型可用。',
+      user: '请回复 ok 以确认模型可用。',
+      maxTokens: 64,
+    });
+    let reply = raw.trim();
+    try {
+      const parsed = parseJsonObject<{ reply?: string }>(raw);
+      if (parsed.reply) reply = String(parsed.reply);
+    } catch { /* 非 JSON 回复也视为连通成功 */ }
+    const output = { ok: true, model: ai.model, latencyMs: Date.now() - started, reply: clip(reply, 120) };
+    recordJob('test', 'SUCCEEDED', null, input, output, null, req);
+    res.json(ok(output));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : 'AI 调用失败';
+    recordJob('test', 'FAILED', null, input, null, msg, req);
+    res.status(502).json(fail(msg, 502));
+  }
+}));
+
 // ---------- 任务自动拆分（仅返回建议，不写入任务表） ----------
 aiRoutes.post('/ai/tasks/split', asyncRoute(async (req, res) => {
   const { title, description, projectId } = req.body as { title?: string; description?: string; projectId?: string };
