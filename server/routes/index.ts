@@ -794,6 +794,72 @@ api.post('/tasks', (req, res) => {
   res.json(ok(mapTask(row)));
 });
 
+/** 多行批量新建：共享项目/负责人/截止日期等字段，逐行生成编号并写入审计，单次最多 100 条 */
+api.post('/tasks/batch-create', (req, res) => {
+  const input = req.body as {
+    projectId: string; titles?: string[]; assigneeId?: string; dueDate?: string;
+    taskSetId?: string; description?: string; priority?: Priority; tagIds?: string[];
+    subtasks?: unknown; sensitivity?: TaskSensitivity;
+  };
+  if (!input.projectId || !Array.isArray(input.titles) || !input.titles.length) {
+    return res.status(400).json(fail('项目与任务标题必填'));
+  }
+  if (input.titles.length > 100) return res.status(400).json(fail('单次最多批量创建 100 条任务'));
+  const titles = input.titles.map((t) => typeof t === 'string' ? t.trim() : '').filter(Boolean);
+  if (!titles.length) return res.status(400).json(fail('任务标题不能为空'));
+  const project = guardProjectTaskWrite(req, res, input.projectId);
+  if (!project) return;
+  const sensitivity = (input.sensitivity ?? 'normal') as TaskSensitivity;
+  if (!SENSITIVITIES.has(sensitivity)) return res.status(400).json(fail('任务敏感级别无效'));
+  if (sensitivity === 'confidential' && req.authUser!.role !== 'admin' && project.owner_id !== req.authUser!.id) {
+    return res.status(403).json(fail('仅管理员或项目负责人可创建机密任务', 403));
+  }
+  const taskSet = parseTaskSetId(input.taskSetId, input.projectId);
+  if (!taskSet.ok) return res.status(400).json(fail('任务分组不存在或不属于该项目'));
+  const config = getConfig();
+  const shared = { ...input, projectId: input.projectId };
+  for (let i = 0; i < input.titles.length; i++) {
+    const title = typeof input.titles[i] === 'string' ? input.titles[i].trim() : '';
+    if (!title) return res.status(400).json(fail(`第 ${i + 1} 行标题不能为空`));
+    const err = validateTaskFields({ ...shared, title } as TaskPatch, config);
+    if (err) return res.status(400).json(fail(`第 ${i + 1} 行无效：${err}`));
+  }
+  const assigneeId = input.assigneeId === undefined ? currentActor(req) : (input.assigneeId || null);
+  const subtasks = normalizeSubtasks(input.subtasks);
+  const actor = currentActor(req);
+  const codes = db.transaction(() => {
+    const seqStmt = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq');
+    const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=? AND deleted_at IS NULL')
+      .get(input.projectId) as { m: number | null }).m ?? 0;
+    const insert = db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,description,status,assignee_id,due_date,
+      sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at,sensitivity)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const out: string[] = [];
+    for (let i = 0; i < titles.length; i++) {
+      const title = titles[i];
+      const { next_seq } = seqStmt.get(input.projectId) as { next_seq: number };
+      const code = `${project.code_prefix}-${next_seq}`;
+      const id = `t-${uid()}`;
+      const ts = now();
+      const auto = applyAutoRules({ ...shared, title }, config);
+      insert.run(id, code, input.projectId, taskSet.value, title, input.description ?? null,
+        'TODO', assigneeId, input.dueDate ?? null, maxOrder + i + 1,
+        input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
+        '[]', JSON.stringify(subtasks), '[]', actor, ts, ts, sensitivity);
+      if (Array.isArray(input.tagIds)) {
+        try { setTaskTags(id, input.tagIds.map(String), actor); }
+        catch (e) { console.error('[tasks] 批量新建写入标签失败', e); }
+      }
+      activity(id, input.projectId, actor, 'TASK_CREATED', { code, title, batch: true });
+      if (assigneeId && assigneeId !== actor) inbox(assigneeId, 'ASSIGNED', id, { title, code });
+      out.push(code);
+    }
+    activity('', input.projectId, actor, 'TASK_BATCH_CREATED', { count: out.length });
+    return out;
+  })();
+  res.json(ok({ count: codes.length, codes }));
+});
+
 /** 按配置中的子任务自动建议规则生成草稿，仅返回建议、不写库 */
 api.post('/tasks/suggest-subtasks', (req, res) => {
   const { title, description, projectId, existing } = req.body as {

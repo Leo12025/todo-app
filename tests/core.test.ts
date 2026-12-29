@@ -1771,3 +1771,61 @@ test('AI 兼容响应解析与空正文诊断', async () => {
     await new Promise<void>((resolve) => mock.close(() => resolve()));
   }
 });
+
+test('多行批量新建任务：编号、审计与权限校验', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const admin = db.prepare(`SELECT id, name, role FROM users WHERE role='admin' LIMIT 1`).get() as { id: string; name: string; role: 'admin' };
+  assert.ok(admin);
+  const outsiderId = 'u-batch-outsider';
+  const ts = new Date().toISOString();
+  db.prepare('INSERT OR REPLACE INTO users (id,name,role,created_at) VALUES (?,?,?,?)').run(outsiderId, '批量局外人', 'member', ts);
+  const projectId = 'p-batch-test';
+  db.prepare(`INSERT OR REPLACE INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,created_at,visibility)
+    VALUES (?,?,?,?,?,?,?, 'public')`).run(projectId, '批量测试项目', 'BATCH', 1, admin.id, JSON.stringify([admin.id]), ts);
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    const actorId = req.header('x-test-actor');
+    req.authUser = actorId
+      ? db.prepare('SELECT id, name, role FROM users WHERE id=?').get(actorId) as { id: string; name: string; role: 'admin' | 'member' }
+      : admin;
+    next();
+  });
+  app.use('/api', api);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const post = (url: string, body: unknown, actor?: string) => fetch(`${base}${url}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(actor ? { 'x-test-actor': actor } : {}) },
+    body: JSON.stringify(body),
+  });
+  try {
+    const res = await post('/tasks/batch-create', {
+      projectId, titles: [' 整理需求 ', '评审首页', '验收移动端'], assigneeId: admin.id, dueDate: '2026-12-31',
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json() as { data: { count: number; codes: string[] } };
+    assert.equal(body.data.count, 3);
+    assert.deepEqual(body.data.codes, ['BATCH-2', 'BATCH-3', 'BATCH-4']);
+    const rows = db.prepare('SELECT title, due_date FROM tasks WHERE project_id=? ORDER BY sort_order').all(projectId) as { title: string; due_date: string | null }[];
+    assert.deepEqual(rows.map((r) => r.title), ['整理需求', '评审首页', '验收移动端']);
+    assert.equal(rows[0].due_date, '2026-12-31');
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM activities WHERE project_id=? AND type='TASK_CREATED'").get(projectId) as { n: number }).n, 3);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM activities WHERE project_id=? AND type='TASK_BATCH_CREATED'").get(projectId) as { n: number }).n, 1);
+
+    assert.equal((await post('/tasks/batch-create', { projectId, titles: ['越权'] }, outsiderId)).status, 403);
+    assert.equal((await post('/tasks/batch-create', { projectId, titles: Array.from({ length: 101 }, (_, i) => `t${i}`) })).status, 400);
+    assert.equal((await post('/tasks/batch-create', { projectId, titles: ['', '   '] })).status, 400);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.prepare('DELETE FROM activities WHERE project_id=?').run(projectId);
+    db.prepare('DELETE FROM inbox WHERE task_id IN (SELECT id FROM tasks WHERE project_id=?)').run(projectId);
+    db.prepare('DELETE FROM tasks WHERE project_id=?').run(projectId);
+    db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
+    db.prepare('DELETE FROM users WHERE id=?').run(outsiderId);
+  }
+});

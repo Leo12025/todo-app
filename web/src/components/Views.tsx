@@ -481,17 +481,19 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
 export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
-  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onClose,
+  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onCreateBatch, onClose,
   subtasksEnabled = false, subtasksAutoSuggest = false }: {
   users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
   onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
   defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string; defaultAssigneeId?: string;
   onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
   onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => Promise<boolean | void>;
+  onCreateBatch?: (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
   onClose: () => void;
   subtasksEnabled?: boolean; subtasksAutoSuggest?: boolean;
 }) {
   const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
+  const [batch, setBatch] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? '');
@@ -565,14 +567,19 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
     setSubtaskDraft('');
   };
 
+  const lines = title.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const tooMany = lines.length > 100;
   const submit = async () => {
-    if (!title.trim() || busy) return;
+    if (!title.trim() || busy || (batch && (lines.length === 0 || tooMany))) return;
     setBusy(true); setError('');
     try {
-      const ok = target === 'personal'
-        ? await onCreatePersonal?.({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null })
-        : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
-          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks });
+      const ok = batch
+        ? await onCreateBatch?.({ projectId, titles: lines, assigneeId: assigneeId || undefined,
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds })
+        : target === 'personal'
+          ? await onCreatePersonal?.({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null })
+          : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
+            dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks });
       if (ok !== false) onClose();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
     finally { setBusy(false); }
@@ -583,17 +590,33 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
         <div className="modal-head"><h3 id={titleId}>新建任务</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         <div className="modal-body">
           <div className="segmented modal-target">
-            <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => setTarget('personal')}>个人空间</button>
+            <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => { setTarget('personal'); setBatch(false); }}>个人空间</button>
             <button type="button" className={target === 'project' ? 'on' : ''} onClick={() => setTarget('project')}>项目任务</button>
           </div>
-          <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：明天下午评审首页视觉稿"
-            onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
-          <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
+          {batch ? (
+            <div className="field"><span>任务名称（每行一条）</span>
+              <textarea rows={6} autoFocus value={title}
+                placeholder={'每行一个任务名称，例如：\n整理需求清单\n评审首页视觉稿\n验收移动端适配'}
+                onChange={(e) => setTitle(e.target.value)} />
+              <small className="hint">{lines.length} / 100 条{tooMany ? '（超出上限，请拆分）' : ''}</small>
+            </div>
+          ) : (
+            <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：明天下午评审首页视觉稿"
+              onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
+          )}
+          {target === 'project' && <div className="batch-toggle">
+            <button type="button" className={`link-btn${batch ? ' on' : ''}`}
+              onClick={() => { setBatch((v) => !v); setError(''); }}>
+              {batch ? '← 切回单条创建' : '批量多行创建 →'}
+            </button>
+          </div>}
+          {!batch && <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
             onUndo={() => { if (undoDate) { setTitle(undoDate.title); setDueDate(undoDate.dueDate); setUndoDate(null); } }}
             onApply={(nextTitle, date) => {
               setUndoDate({ title, dueDate });
               setTitle(nextTitle); setDueDate(date); setDateTouched(true);
-            }} />
+            }} />}
+          {batch && <div className="rec-notice">共享所属项目、分组、负责人、截止日期与标签；每条任务独立编号并写入审计，单次最多 100 条。</div>}
           {target === 'personal' ? (
             <>
               <label className="field"><span>备注（选填）</span><textarea value={description} placeholder="补充想法或背景"
@@ -624,7 +647,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
                       {t.name} ×</button> : null;
                   })}
                 </div>}
-                {recommendations.length > 0 && <div className="recommended-tags">
+                {!batch && recommendations.length > 0 && <div className="recommended-tags">
                   <small>根据标题自动推荐，点击添加：</small>
                   <div className="tag-options">
                     {recommendations.map((t) => <button key={t.id} type="button" className="tag-option"
@@ -638,7 +661,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
                 {showTagPicker && <TagPicker groups={tagGroups} tags={tags} selectedIds={tagIds}
                   onChange={setTagIds} onQuickCreate={onQuickCreateTag} />}
               </div>
-              {subtasksEnabled && <div className="tool-group">
+              {!batch && subtasksEnabled && <div className="tool-group">
                 <strong>子任务（选填）</strong>
                 {subtasks.length > 0 && <ul className="subtask-list">
                   {subtasks.map((s) => <li key={s.id} className={s.done ? 'done' : ''}>
@@ -667,7 +690,9 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
           )}
           {error && <div className="inline-error">{error}</div>}
         </div>
-        <div className="modal-foot"><button onClick={onClose}>取消</button><button className="primary" disabled={!title.trim() || busy || (target === 'project' && !projectId)} onClick={submit}>{busy ? '创建中…' : '创建任务'}</button></div>
+        <div className="modal-foot"><button onClick={onClose}>取消</button><button className="primary"
+          disabled={!title.trim() || busy || (target === 'project' && !projectId) || (batch && (lines.length === 0 || tooMany))}
+          onClick={submit}>{busy ? '创建中…' : batch ? `批量创建 ${lines.length} 条` : '创建任务'}</button></div>
       </div>
     </div>
   );

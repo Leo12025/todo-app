@@ -1303,6 +1303,19 @@ export default function App() {
     }
   };
 
+  const createProjectTasksBatch = async (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => {
+    try {
+      const r = await api.post<{ count: number; codes: string[] }>('/tasks/batch-create', input);
+      if (input.projectId === projectIdRef.current) await loadTasks(input.projectId);
+      bumpCalendar();
+      setNotice(`已批量创建 ${r.count} 条任务（${r.codes[0]}…${r.codes[r.codes.length - 1]}）`);
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '批量创建失败');
+      return false;
+    }
+  };
+
   const createPersonalTask = async (input: { title: string; description?: string; dueDate?: string | null }) => {
     try {
       await api.post('/personal/tasks', input);
@@ -1955,7 +1968,7 @@ export default function App() {
         defaultProjectId={canWriteProjectTasks ? projectId : undefined} defaultTarget={nav === 'home' ? 'personal' : 'project'}
         initialDueDate={newTaskDueDate} defaultAssigneeId={me.id}
         subtasksEnabled={subtasksEnabled} subtasksAutoSuggest={!!config?.task.subtasks.autoSuggest}
-        onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask}
+        onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask} onCreateBatch={createProjectTasksBatch}
         onClose={() => { setNewTaskDueDate(undefined); setShowNewTask(false); }} />}
       {aiSuggestions && <div className="modal-backdrop" onClick={() => setAiSuggestions(null)}>
         <div className="modal" onClick={(e) => e.stopPropagation()}>
