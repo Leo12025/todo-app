@@ -1716,7 +1716,7 @@ test('AI 接口地址白名单与密钥环境变量名校验', () => {
     for (const u of [
       'http://localhost:11434/v1/chat/completions', 'http://127.0.0.1:8000/v1', 'http://[::1]:8000/v1',
       'http://192.168.1.20:11434/v1', 'http://10.0.0.8:8000/v1', 'http://172.16.5.9:8000/v1',
-      'http://ollama.local:11434/v1',
+      'http://100.78.243.64:3430/v1/chat/completions', 'http://ollama.local:11434/v1',
     ]) assert.equal(isAllowedAiEndpoint(u), true, u);
     for (const u of ['http://api.example.com/v1', 'http://169.254.169.254/latest/meta-data', 'http://0.0.0.0:8000', 'ftp://x']) {
       assert.equal(isAllowedAiEndpoint(u), false, u);
@@ -1734,5 +1734,40 @@ test('AI 接口地址白名单与密钥环境变量名校验', () => {
   } finally {
     if (prev === undefined) delete process.env.AI_ALLOWED_HTTP_HOSTS;
     else process.env.AI_ALLOWED_HTTP_HOSTS = prev;
+  }
+});
+
+test('AI 兼容响应解析与空正文诊断', async () => {
+  const { OpenAiCompatibleProvider } = await import('../server/ai/provider.ts');
+  let replyMode: 'array' | 'text' | 'truncated' = 'array';
+  const mock = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const payload = replyMode === 'array'
+        ? { choices: [{ message: { content: [{ type: 'text', text: '{"reply":"ok"}' }] }, finish_reason: 'stop' }] }
+        : replyMode === 'text'
+          ? { choices: [{ text: '{"reply":"ok"}' }] }
+          : { choices: [{ message: { content: '', reasoning_content: 'thinking...' }, finish_reason: 'length' }] };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    });
+  });
+  await new Promise<void>((resolve) => mock.listen(0, '127.0.0.1', () => resolve()));
+  const addr = mock.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定模拟模型端口');
+  const provider = new OpenAiCompatibleProvider({
+    enabled: true, provider: 'openai-compatible', endpoint: `http://127.0.0.1:${addr.port}/v1/chat/completions`,
+    model: 'test', apiKeyEnv: 'AI_PARSE_TEST_KEY', timeoutMs: 5000, maxTokens: 1200, temperature: 0.2,
+  });
+  process.env.AI_PARSE_TEST_KEY = 'dummy';
+  try {
+    assert.equal(await provider.complete({ system: 's', user: 'u' }), '{"reply":"ok"}');
+    replyMode = 'text';
+    assert.equal(await provider.complete({ system: 's', user: 'u' }), '{"reply":"ok"}');
+    replyMode = 'truncated';
+    await assert.rejects(() => provider.complete({ system: 's', user: 'u' }), /输出被最大 token 截断/);
+  } finally {
+    delete process.env.AI_PARSE_TEST_KEY;
+    await new Promise<void>((resolve) => mock.close(() => resolve()));
   }
 });

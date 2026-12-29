@@ -79,7 +79,8 @@ aiRoutes.post('/ai/test', requireAdmin, asyncRoute(async (req, res) => {
     const raw = await provider.complete({
       system: '你是连通性测试助手。只需简短确认模型可用。',
       user: '请回复 ok 以确认模型可用。',
-      maxTokens: 64,
+      maxTokens: Math.min(ai.maxTokens || 512, 1024),
+      jsonMode: false,
     });
     let reply = raw.trim();
     try {

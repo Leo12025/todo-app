@@ -5,6 +5,7 @@ export interface AiCompletionOptions {
   system: string;
   user: string;
   maxTokens?: number;
+  jsonMode?: boolean;
 }
 
 export interface AiProvider {
@@ -54,7 +55,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
           model: this.config.model,
           temperature: this.config.temperature,
           max_tokens: opts.maxTokens ?? this.config.maxTokens,
-          response_format: { type: 'json_object' },
+          ...(opts.jsonMode === false ? {} : { response_format: { type: 'json_object' } }),
           messages: [
             { role: 'system', content: opts.system },
             { role: 'user', content: opts.user },
@@ -66,9 +67,21 @@ export class OpenAiCompatibleProvider implements AiProvider {
         const detail = (await res.text().catch(() => '')).slice(0, 200);
         throw new Error(`AI 服务返回 ${res.status}${detail ? `：${detail}` : ''}`);
       }
-      const json = await res.json() as { choices?: { message?: { content?: string } }[] };
-      const content = json.choices?.[0]?.message?.content;
-      if (!content) throw new Error('AI 服务未返回有效内容');
+      const json = await res.json() as {
+        choices?: { message?: { content?: unknown; reasoning_content?: string }; text?: string; finish_reason?: string }[];
+      };
+      const choice = json.choices?.[0];
+      const raw = choice?.message?.content;
+      const content = typeof raw === 'string' ? raw
+        : Array.isArray(raw) ? raw.map((p: unknown) =>
+          typeof p === 'object' && p !== null && 'text' in p ? String((p as { text?: unknown }).text ?? '') : '').join('')
+          : choice?.text ?? '';
+      if (!content.trim()) {
+        const reason = choice?.finish_reason === 'length' ? '（输出被最大 token 截断，可调大「最大 token」）'
+          : choice?.message?.reasoning_content ? '（模型仅返回推理内容，未返回正文，可换用非推理模型或调大最大 token）'
+            : '';
+        throw new Error(`AI 服务未返回有效内容${reason}`);
+      }
       return content;
     } catch (e) {
       if (e instanceof Error && e.name === 'AbortError') throw new Error('AI 请求超时');

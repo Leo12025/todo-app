@@ -310,7 +310,9 @@ function isPrivateIpv4(host: string): boolean {
   const parts = host.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
   const [a, b] = parts;
-  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  // 100.64/10 为运营商级共享地址，Tailscale / ZeroTier 等内网组网常用
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127);
 }
 
 /** 允许 HTTPS 与本机/内网 HTTP；公网 HTTP 拒绝以防明文外泄与 SSRF，自定义域名可走 AI_ALLOWED_HTTP_HOSTS */
