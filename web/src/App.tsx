@@ -1502,7 +1502,7 @@ export default function App() {
         onBack={() => navigate('home')}
         onChange={() => { reloadBase().catch(swallow('请求失败')); track('collection_changed'); }}
       />}
-      {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} />}
+      {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} onCreateTask={createPersonalTask} />}
       {nav === 'notes' && <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
         initialNoteId={noteFocusId} onFocusHandled={() => setNoteFocusId('')} />}
       {(nav === 'inbox' || nav === 'messages') && <MessageCenterPage

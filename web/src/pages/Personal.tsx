@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
-import { DatePhraseChips, useBusinessToday } from '../components/Views';
+import { PersonalTaskForm, useBusinessToday, type PersonalTaskInput } from '../components/Views';
 import { TaskListRow } from '../components/TaskListRow';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { PageMetric, PageShell } from '../components/PageShell';
@@ -11,17 +11,13 @@ type PersonalTask = {
   dueDate: string | null; createdAt: string; updatedAt: string; completedAt: string | null;
 };
 
-export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
+export function PersonalPage({ statuses, focusId = '', onFocusHandled, onCreateTask }: {
   statuses?: StatusConfig[]; focusId?: string; onFocusHandled?: () => void;
+  onCreateTask: (input: PersonalTaskInput) => Promise<boolean | void>;
 }) {
   const [tasks, setTasks] = useState<PersonalTask[]>([]);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const today = useBusinessToday();
-  const [dueDate, setDueDate] = useState('');
-  const [dateTouched, setDateTouched] = useState(false);
-  const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [editing, setEditing] = useState<PersonalTask | null>(null);
+  const today = useBusinessToday();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -42,19 +38,6 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
       .finally(() => { if (alive) onFocusHandled?.(); });
     return () => { alive = false; };
   }, [focusId, onFocusHandled]);
-  useEffect(() => { if (!dateTouched && today) setDueDate(today); }, [today, dateTouched]);
-
-  const create = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim()) { setError('任务标题必填'); return; }
-    setBusy(true); setError('');
-    try {
-      await api.post('/personal/tasks', { title: title.trim(), description: description.trim(), dueDate: dueDate || null });
-      setTitle(''); setDescription(''); setDueDate(today); setDateTouched(false); setUndoDate(null);
-      await load();
-    } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
-    finally { setBusy(false); }
-  };
 
   const update = async (id: string, patch: Partial<Pick<PersonalTask, 'title' | 'description' | 'status' | 'dueDate'>>) => {
     setError('');
@@ -95,18 +78,7 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled }: {
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
           {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
-          <form className="personal-form" onSubmit={create}>
-            <input className="field-input" value={title} onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} placeholder="记下一件自己的事…" />
-            <input className="field-input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="备注（选填）" />
-            <input className="field-input" type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} title="截止日期" />
-            <button className="primary small" disabled={busy}>添加</button>
-          </form>
-          <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
-            onUndo={() => { if (undoDate) { setTitle(undoDate.title); setDueDate(undoDate.dueDate); setUndoDate(null); } }}
-            onApply={(nextTitle, date) => {
-              setUndoDate({ title, dueDate });
-              setTitle(nextTitle); setDueDate(date); setDateTouched(true);
-            }} />
+          <PersonalTaskForm onCreate={onCreateTask} onCreated={load} />
           {loading && tasks.length === 0 && <LoadingSkeleton lines={3} label="个人任务加载中" />}
           {tasks.length === 0 ? <div className="empty">{loading ? '' : '暂无个人任务，从上面添加一条吧。'}</div> : (
           <div className="task-list">

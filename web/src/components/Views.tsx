@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Project, Subtask, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { makeSubtaskId } from '@shared/subtasks';
@@ -479,6 +479,81 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
   );
 }
 
+export type PersonalTaskInput = { title: string; description?: string; dueDate?: string | null };
+
+/** 个人空间新建任务表单：供「新建任务弹窗」与个人空间内联添加共用 */
+export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, variant = 'inline', onCancel, beforeFields }: {
+  onCreate: (input: PersonalTaskInput) => Promise<boolean | void>;
+  onCreated?: () => void | Promise<void>;
+  initialDueDate?: string;
+  variant?: 'inline' | 'dialog';
+  onCancel?: () => void;
+  beforeFields?: ReactNode;
+}) {
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const today = useBusinessToday();
+  const [dueDate, setDueDate] = useState(initialDueDate ?? '');
+  const [dateTouched, setDateTouched] = useState(!!initialDueDate);
+  const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!dateTouched && today) setDueDate(today);
+  }, [today, dateTouched]);
+
+  const submit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!title.trim() || busy) return;
+    setBusy(true); setError('');
+    try {
+      const ok = await onCreate({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null });
+      if (ok === false) return;
+      setTitle(''); setDescription(''); setDueDate(today); setDateTouched(false); setUndoDate(null);
+      await onCreated?.();
+    } catch (err) { setError(err instanceof Error ? err.message : '创建失败'); }
+    finally { setBusy(false); }
+  };
+
+  const chips = <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
+    onUndo={() => { if (undoDate) { setTitle(undoDate.title); setDueDate(undoDate.dueDate); setUndoDate(null); } }}
+    onApply={(nextTitle, date) => {
+      setUndoDate({ title, dueDate }); setTitle(nextTitle); setDueDate(date); setDateTouched(true);
+    }} />;
+
+  if (variant === 'dialog') return <>
+    <div className="modal-body">
+      {beforeFields}
+      <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：明天下午评审首页视觉稿"
+        onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }} /></label>
+      {chips}
+      <label className="field"><span>备注（选填）</span><textarea value={description} placeholder="补充想法或背景"
+        onChange={(e) => setDescription(e.target.value)} /></label>
+      <label className="field"><span>截止日期</span><input type="date" value={dueDate}
+        onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
+      <div className="rec-notice">个人空间任务仅自己可见，不占用项目编号，也不进入项目统计与合集。</div>
+      {error && <div className="inline-error">{error}</div>}
+    </div>
+    <div className="modal-foot">
+      <button type="button" onClick={onCancel}>取消</button>
+      <button type="button" className="primary" disabled={!title.trim() || busy} onClick={() => void submit()}>
+        {busy ? '创建中…' : '创建任务'}</button>
+    </div>
+  </>;
+
+  return <>
+    {error && <div className="inline-error">{error}</div>}
+    <form className="personal-form" onSubmit={(e) => void submit(e)}>
+      <input className="field-input" value={title} onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} placeholder="记下一件自己的事…" />
+      <input className="field-input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="备注（选填）" />
+      <input className="field-input" type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} title="截止日期" />
+      <button className="primary small" disabled={!title.trim() || busy}>添加</button>
+    </form>
+    {chips}
+  </>;
+}
+
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
 export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
   defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onCreateBatch, onClose,
@@ -486,7 +561,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
   onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
   defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string; defaultAssigneeId?: string;
-  onCreatePersonal?: (input: { title: string; description?: string; dueDate?: string | null }) => Promise<boolean | void>;
+  onCreatePersonal?: (input: PersonalTaskInput) => Promise<boolean | void>;
   onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => Promise<boolean | void>;
   onCreateBatch?: (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
   onClose: () => void;
@@ -495,7 +570,6 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
   const [batch, setBatch] = useState(false);
   const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
   const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? '');
   const today = useBusinessToday();
   const [dueDate, setDueDate] = useState(initialDueDate ?? '');
@@ -553,12 +627,12 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
     let alive = true;
     const timer = setTimeout(() => {
       api.post<{ subtasks: Subtask[] }>('/tasks/suggest-subtasks', {
-        title: title.trim(), description: description.trim() || undefined, projectId, existing: subtasks,
+        title: title.trim(), projectId, existing: subtasks,
       }).then((res) => { if (alive) setRuleDrafts(res.subtasks); })
         .catch(() => { if (alive) setRuleDrafts([]); });
     }, 250);
     return () => { alive = false; clearTimeout(timer); };
-  }, [title, description, projectId, target, subtasksEnabled, subtasksAutoSuggest, subtasks]);
+  }, [title, projectId, target, subtasksEnabled, subtasksAutoSuggest, subtasks]);
 
   const addSubtaskDraft = () => {
     const value = subtaskDraft.trim();
@@ -570,29 +644,32 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const lines = title.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const tooMany = lines.length > 100;
   const submit = async () => {
-    if (!title.trim() || busy || (batch && (lines.length === 0 || tooMany))) return;
+    if (!title.trim() || busy || !projectId || (batch && (lines.length === 0 || tooMany))) return;
     setBusy(true); setError('');
     try {
       const ok = batch
         ? await onCreateBatch?.({ projectId, titles: lines, assigneeId: assigneeId || undefined,
           dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds })
-        : target === 'personal'
-          ? await onCreatePersonal?.({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null })
-          : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
-            dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks });
+        : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks });
       if (ok !== false) onClose();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
     finally { setBusy(false); }
   };
+  const segmented = <div className="segmented modal-target">
+    <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => { setTarget('personal'); setBatch(false); }}>个人空间</button>
+    <button type="button" className={target === 'project' ? 'on' : ''} onClick={() => setTarget('project')}>项目任务</button>
+  </div>;
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3 id={titleId}>新建任务</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
+        {target === 'personal' ? (
+          <PersonalTaskForm variant="dialog" beforeFields={segmented} initialDueDate={initialDueDate}
+            onCreate={onCreatePersonal ?? (async () => false)} onCreated={onClose} onCancel={onClose} />
+        ) : <>
         <div className="modal-body">
-          <div className="segmented modal-target">
-            <button type="button" className={target === 'personal' ? 'on' : ''} onClick={() => { setTarget('personal'); setBatch(false); }}>个人空间</button>
-            <button type="button" className={target === 'project' ? 'on' : ''} onClick={() => setTarget('project')}>项目任务</button>
-          </div>
+          {segmented}
           {batch ? (
             <div className="field"><span>任务名称（每行一条）</span>
               <textarea rows={6} autoFocus value={title}
@@ -604,12 +681,12 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
             <label className="field"><span>任务名称</span><input autoFocus value={title} placeholder="例如：明天下午评审首页视觉稿"
               onChange={(e) => { setTitle(e.target.value); setUndoDate(null); }} onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} /></label>
           )}
-          {target === 'project' && <div className="batch-toggle">
+          <div className="batch-toggle">
             <button type="button" className={`link-btn${batch ? ' on' : ''}`}
               onClick={() => { setBatch((v) => !v); setError(''); }}>
               {batch ? '← 切回单条创建' : '批量多行创建 →'}
             </button>
-          </div>}
+          </div>
           {!batch && <DatePhraseChips title={title} today={today} canUndo={!!undoDate}
             onUndo={() => { if (undoDate) { setTitle(undoDate.title); setDueDate(undoDate.dueDate); setUndoDate(null); } }}
             onApply={(nextTitle, date) => {
@@ -617,82 +694,72 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
               setTitle(nextTitle); setDueDate(date); setDateTouched(true);
             }} />}
           {batch && <div className="rec-notice">共享所属项目、分组、负责人、截止日期与标签；每条任务独立编号并写入审计，单次最多 100 条。</div>}
-          {target === 'personal' ? (
-            <>
-              <label className="field"><span>备注（选填）</span><textarea value={description} placeholder="补充想法或背景"
-                onChange={(e) => setDescription(e.target.value)} /></label>
-              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
-              <div className="rec-notice">个人空间任务仅自己可见，不占用项目编号，也不进入项目统计与合集。</div>
-            </>
-          ) : (
-            <>
-              <label className="field"><span>所属项目</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-                {projects.length === 0 && <option value="">暂无可建任务的项目</option>}
-                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select></label>
-              <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>
-                <option value="">未分组</option>{projectSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select></label>
-              <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
-                <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select></label>
-              <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
-              <div className="tool-group">
-                <strong>标签</strong>
-                {tagIds.length > 0 && <div className="tag-options" style={{ margin: '6px 0' }}>
-                  {tagIds.map((id) => {
-                    const t = tags.find((x) => x.id === id);
-                    return t ? <button key={id} type="button" className="tag-option on" onClick={() => setTagIds((xs) => xs.filter((x) => x !== id))}>
-                      <i className="tag-dot" style={{ background: t.color ?? tagGroups.find((g) => g.id === t.groupId)?.color ?? '#2563EB' }} />
-                      {t.name} ×</button> : null;
-                  })}
-                </div>}
-                {!batch && recommendations.length > 0 && <div className="recommended-tags">
-                  <small>根据标题自动推荐，点击添加：</small>
-                  <div className="tag-options">
-                    {recommendations.map((t) => <button key={t.id} type="button" className="tag-option"
-                      title={`${t.groupName} / ${t.name}`} onClick={() => {
-                        setTagIds((xs) => [...xs, t.id]);
-                        setRecommendations((rs) => rs.filter((r) => r.id !== t.id));
-                      }}>+ {t.name}</button>)}
-                  </div>
-                </div>}
-                <button type="button" onClick={() => setShowTagPicker((v) => !v)}>{showTagPicker ? '收起标签选择' : '选择标签'}</button>
-                {showTagPicker && <TagPicker groups={tagGroups} tags={tags} selectedIds={tagIds}
-                  onChange={setTagIds} onQuickCreate={onQuickCreateTag} />}
+          <label className="field"><span>所属项目</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+            {projects.length === 0 && <option value="">暂无可建任务的项目</option>}
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></label>
+          <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>
+            <option value="">未分组</option>{projectSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select></label>
+          <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
+            <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select></label>
+          <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
+          <div className="tool-group">
+            <strong>标签</strong>
+            {tagIds.length > 0 && <div className="tag-options" style={{ margin: '6px 0' }}>
+              {tagIds.map((id) => {
+                const t = tags.find((x) => x.id === id);
+                return t ? <button key={id} type="button" className="tag-option on" onClick={() => setTagIds((xs) => xs.filter((x) => x !== id))}>
+                  <i className="tag-dot" style={{ background: t.color ?? tagGroups.find((g) => g.id === t.groupId)?.color ?? '#2563EB' }} />
+                  {t.name} ×</button> : null;
+              })}
+            </div>}
+            {!batch && recommendations.length > 0 && <div className="recommended-tags">
+              <small>根据标题自动推荐，点击添加：</small>
+              <div className="tag-options">
+                {recommendations.map((t) => <button key={t.id} type="button" className="tag-option"
+                  title={`${t.groupName} / ${t.name}`} onClick={() => {
+                    setTagIds((xs) => [...xs, t.id]);
+                    setRecommendations((rs) => rs.filter((r) => r.id !== t.id));
+                  }}>+ {t.name}</button>)}
               </div>
-              {!batch && subtasksEnabled && <div className="tool-group">
-                <strong>子任务（选填）</strong>
-                {subtasks.length > 0 && <ul className="subtask-list">
-                  {subtasks.map((s) => <li key={s.id} className={s.done ? 'done' : ''}>
-                    <label><input type="checkbox" checked={s.done}
-                      onChange={() => setSubtasks((xs) => xs.map((x) => x.id === s.id ? { ...x, done: !x.done } : x))} />
-                      <span>{s.title}</span></label>
-                    <button type="button" className="subtask-del" onClick={() => setSubtasks((xs) => xs.filter((x) => x.id !== s.id))}>×</button>
-                  </li>)}
-                </ul>}
-                <div className="subtask-add">
-                  <input value={subtaskDraft} placeholder="添加子任务…" onChange={(e) => setSubtaskDraft(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSubtaskDraft(); } }} />
-                  <button type="button" disabled={!subtaskDraft.trim()} onClick={addSubtaskDraft}>添加</button>
-                </div>
-                {ruleDrafts.length > 0 && <div className="recommended-tags">
-                  <small>按规则生成的子任务草稿：</small>
-                  <div className="tag-options">
-                    {ruleDrafts.map((s) => <button key={s.id} type="button" className="tag-option" onClick={() => {
-                      setSubtasks((xs) => [...xs, s]);
-                      setRuleDrafts((rs) => rs.filter((r) => r.id !== s.id));
-                    }}>+ {s.title}</button>)}
-                  </div>
-                </div>}
-              </div>}
-            </>
-          )}
+            </div>}
+            <button type="button" onClick={() => setShowTagPicker((v) => !v)}>{showTagPicker ? '收起标签选择' : '选择标签'}</button>
+            {showTagPicker && <TagPicker groups={tagGroups} tags={tags} selectedIds={tagIds}
+              onChange={setTagIds} onQuickCreate={onQuickCreateTag} />}
+          </div>
+          {!batch && subtasksEnabled && <div className="tool-group">
+            <strong>子任务（选填）</strong>
+            {subtasks.length > 0 && <ul className="subtask-list">
+              {subtasks.map((s) => <li key={s.id} className={s.done ? 'done' : ''}>
+                <label><input type="checkbox" checked={s.done}
+                  onChange={() => setSubtasks((xs) => xs.map((x) => x.id === s.id ? { ...x, done: !x.done } : x))} />
+                  <span>{s.title}</span></label>
+                <button type="button" className="subtask-del" onClick={() => setSubtasks((xs) => xs.filter((x) => x.id !== s.id))}>×</button>
+              </li>)}
+            </ul>}
+            <div className="subtask-add">
+              <input value={subtaskDraft} placeholder="添加子任务…" onChange={(e) => setSubtaskDraft(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSubtaskDraft(); } }} />
+              <button type="button" disabled={!subtaskDraft.trim()} onClick={addSubtaskDraft}>添加</button>
+            </div>
+            {ruleDrafts.length > 0 && <div className="recommended-tags">
+              <small>按规则生成的子任务草稿：</small>
+              <div className="tag-options">
+                {ruleDrafts.map((s) => <button key={s.id} type="button" className="tag-option" onClick={() => {
+                  setSubtasks((xs) => [...xs, s]);
+                  setRuleDrafts((rs) => rs.filter((r) => r.id !== s.id));
+                }}>+ {s.title}</button>)}
+              </div>
+            </div>}
+          </div>}
           {error && <div className="inline-error">{error}</div>}
         </div>
         <div className="modal-foot"><button onClick={onClose}>取消</button><button className="primary"
-          disabled={!title.trim() || busy || (target === 'project' && !projectId) || (batch && (lines.length === 0 || tooMany))}
+          disabled={!title.trim() || busy || !projectId || (batch && (lines.length === 0 || tooMany))}
           onClick={submit}>{busy ? '创建中…' : batch ? `批量创建 ${lines.length} 条` : '创建任务'}</button></div>
+        </>}
       </div>
     </div>
   );
