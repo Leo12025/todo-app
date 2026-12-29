@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, Attachment, CalendarEvent, CalendarEventLink, CalendarEventList, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSensitivity, TaskSet, TaskStatus, TaskVisibilityInfo, UnreadSummary, User } from '@shared/types';
 import { api, ApiError, isAbortError } from './api';
 import { useLiveEvents, type LiveKind } from './hooks/useLiveEvents';
-import { ActivitiesPage, MessageCenterPage, ConfigPage, type MessageCenterTab } from './pages/Pages';
+import { ActivitiesPage, MessageCenterPage, type MessageCenterTab } from './pages/Pages';
+import { ConfigPage } from './pages/AdminSettings';
 import { StatsPage, DependencyPicker } from './pages/Analytics';
 import { ReportsPage } from './pages/Reports';
 import { NotesPage } from './pages/Notes';
@@ -1285,10 +1286,8 @@ export default function App() {
     navigate('calendar');
   };
 
-  const saveConfig = async (next: AppConfig) => {
-    const saved = await api.patch<AppConfig>('/config', next);
-    setConfig(saved);
-  };
+  // 配置保存由设置页按分区发起 PATCH，这里只同步前端状态
+  const applyConfig = (saved: AppConfig) => setConfig(saved);
 
   const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => {
     const { projectId: pid, ...rest } = input;
@@ -1509,7 +1508,7 @@ export default function App() {
         onChange={() => { reloadBase().catch(swallow('请求失败')); track('project_changed'); }}
         onRecord={(p) => { void openRecordDialog(p); }} />}
       {isAdmin && nav === 'users' && <UsersPage users={users} projects={projects} meId={me.id} onChange={() => { reloadBase().catch(swallow('请求失败')); track('user_changed'); }} />}
-      {isAdmin && nav === 'config' && config && <ConfigPage config={config} onSave={saveConfig} />}
+      {isAdmin && nav === 'config' && config && <ConfigPage config={config} onSave={applyConfig} />}
 
       <div className={`workspace${selected ? ' detail-open' : ''}`} style={{ display: nav === 'tasks' && taskRouteId ? 'flex' : 'none' }}>
         <section className="list-pane">

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useFocusTrap } from './a11y';
 import { api } from '../api';
+import { NotificationPrefsPanel } from './SystemPanels';
 import type { MeUser } from '../pages/Auth';
 
 export function ProfileDialog({ me, onUpdated, onClose }: {
@@ -11,6 +12,7 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useFocusTrap(dialogRef, true, onClose);
+  const [tab, setTab] = useState<'account' | 'notifications'>('account');
   const [name, setName] = useState(me.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -88,9 +90,15 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(440px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(560px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head"><h3 id={titleId}>个人设置</h3><button onClick={onClose}>✕</button></div>
+        <div className="profile-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'account'} className={tab === 'account' ? 'on' : ''} onClick={() => setTab('account')}>账号与绑定</button>
+          <button role="tab" aria-selected={tab === 'notifications'} className={tab === 'notifications' ? 'on' : ''} onClick={() => setTab('notifications')}>通知偏好</button>
+        </div>
         <div className="modal-body">
+          {tab === 'notifications' ? <NotificationPrefsPanel />
+            : <>
           <label className="field"><span>显示姓名</span>
             <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void saveName(); }} /></label>
@@ -130,10 +138,11 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
           </div>
           {error && <div className="inline-error">{error}</div>}
           {info && <div className="saved-tip">{info}</div>}
+            </>}
         </div>
         <div className="modal-foot">
           <button onClick={onClose}>关闭</button>
-          <button className="primary" disabled={busy || !name.trim() || name.trim() === me.name} onClick={saveName}>{busy ? '保存中…' : '保存姓名'}</button>
+          {tab === 'account' && <button className="primary" disabled={busy || !name.trim() || name.trim() === me.name} onClick={saveName}>{busy ? '保存中…' : '保存姓名'}</button>}
         </div>
       </div>
     </div>

@@ -70,7 +70,14 @@ export function TrashPanel({ onChanged }: SystemPanelProps = {}) {
   const q = usePanelData<TrashItem[] | Paged<TrashItem>>('/system/trash');
   const [busy, setBusy] = useState('');
   const [actionError, setActionError] = useState('');
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(20);
   const items = rowsOf<TrashItem>(q.data);
+  const keyword = search.trim().toLowerCase();
+  const filtered = keyword
+    ? items.filter((t) => [t.code, t.title, t.projectName, t.deletedByName].some((v) => text(v).toLowerCase().includes(keyword)))
+    : items;
+  const shown = filtered.slice(0, limit);
   const run = async (key: string, fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(key); setActionError('');
@@ -90,19 +97,29 @@ export function TrashPanel({ onChanged }: SystemPanelProps = {}) {
         <span className="spacer" />
         <button type="button" disabled={!!busy} onClick={q.reload}>刷新</button>
       </>}>
-      {items.length === 0 ? <div className="panel-empty">回收站为空</div> : items.map((t) => (
-        <div className="trash-row" key={String(t.id)}>
-          <div className="trash-row-main">
-            <strong>{text(t.code)} · {text(t.title)}</strong>
-            <small>{text(t.projectName)} · 删除于 {stamp(t.deletedAt)} · 由 {text(t.deletedByName, '未知')} 删除</small>
+      {items.length > 0 && <div className="panel-search">
+        <input type="text" aria-label="搜索回收站" placeholder="按编号、标题、项目或删除人筛选" value={search}
+          onChange={(e) => { setSearch(e.target.value); setLimit(20); }} />
+        <span className="panel-hint">{filtered.length} / {items.length} 条</span>
+      </div>}
+      {shown.length === 0 ? <div className="panel-empty">{items.length === 0 ? '回收站为空' : '无匹配结果'}</div> : <>
+        {shown.map((t) => (
+          <div className="trash-row" key={String(t.id)}>
+            <div className="trash-row-main">
+              <strong>{text(t.code)} · {text(t.title)}</strong>
+              <small>{text(t.projectName)} · 删除于 {stamp(t.deletedAt)} · 由 {text(t.deletedByName, '未知')} 删除</small>
+            </div>
+            <span className="panel-badge">{text(t.status)}</span>
+            <button type="button" disabled={!!busy} onClick={() => void run(`restore-${t.id}`, () => api.post(`/system/trash/${t.id}/restore`, {}))}>恢复</button>
+            <button type="button" disabled={!!busy} onClick={() => {
+              if (window.confirm(`彻底删除「${text(t.title)}」？`)) void run(`purge-${t.id}`, () => api.delete(`/system/trash/${t.id}`));
+            }}>彻底删除</button>
           </div>
-          <span className="panel-badge">{text(t.status)}</span>
-          <button type="button" disabled={!!busy} onClick={() => void run(`restore-${t.id}`, () => api.post(`/system/trash/${t.id}/restore`, {}))}>恢复</button>
-          <button type="button" disabled={!!busy} onClick={() => {
-            if (window.confirm(`彻底删除「${text(t.title)}」？`)) void run(`purge-${t.id}`, () => api.delete(`/system/trash/${t.id}`));
-          }}>彻底删除</button>
-        </div>
-      ))}
+        ))}
+        {filtered.length > shown.length && <button type="button" className="panel-more" onClick={() => setLimit((n) => n + 20)}>
+          显示更多（剩余 {filtered.length - shown.length} 条）
+        </button>}
+      </>}
     </PanelSection>
   );
 }
@@ -375,6 +392,16 @@ type ObservabilityData = {
 };
 
 // ---------- 系统能力 / 可观测性 / 备份 ----------
+const COUNT_LABELS: Record<string, string> = {
+  users: '成员数', projects: '项目数', tasks: '任务数', comments: '留言数',
+  attachments: '附件数', notifications: '通知数', reports: '报告数', backups: '备份数',
+};
+const FEATURE_LABELS: Record<string, string> = {
+  trashRetentionDays: '回收站保留天数', realtime: '实时推送', demoMode: '演示模式',
+  wecomEnabled: '企微通知', aiEnabled: 'AI 能力', maxUploadBytes: '附件大小上限',
+};
+const metricLabel = (key: string) => COUNT_LABELS[key] ?? FEATURE_LABELS[key] ?? key;
+
 export function ObservabilityPanel({ onChanged }: SystemPanelProps = {}) {
   const q = usePanelData<ObservabilityData>('/system/observability');
   const b = usePanelData<BackupInfo[] | Paged<BackupInfo>>('/system/backups');
@@ -404,18 +431,19 @@ export function ObservabilityPanel({ onChanged }: SystemPanelProps = {}) {
         {info && <small className="panel-hint">{info}</small>}
       </>}>
       <div className="panel-grid">
-        {Object.entries(counts).map(([k, v]) => <div className="panel-kv" key={k}><span>{k}</span><strong>{String(v)}</strong></div>)}
-        <div className="panel-kv"><span>migrationVersion</span><strong>{String(q.data?.migrationVersion ?? 0)}</strong></div>
+        {Object.entries(counts).map(([k, v]) => <div className="panel-kv" key={k}><span>{metricLabel(k)}</span><strong>{String(v)}</strong></div>)}
+        <div className="panel-kv"><span>迁移版本</span><strong>{String(q.data?.migrationVersion ?? 0)}</strong></div>
         <div className="panel-kv"><span>业务日期</span><strong>{q.data?.today ?? '—'}</strong></div>
         <div className="panel-kv"><span>慢请求 / 最近访问日志</span>
           <strong>{q.data?.slowRequests?.length ?? 0} / {q.data?.recentAccessLogs?.length ?? 0}</strong></div>
       </div>
-      <h4 style={{ margin: '16px 0 6px', fontSize: 13 }}>功能开关</h4>
+      <h4 className="panel-subhead">功能开关</h4>
       {Object.entries(features).length === 0 ? <div className="panel-empty">暂无功能开关数据</div>
         : Object.entries(features).map(([k, v]) => (
-          <div className="pref-row" key={k}><span>{k}</span><span className="panel-badge">{text(v)}</span></div>
+          <div className="pref-row" key={k}><span>{metricLabel(k)}<small className="panel-key"> ({k})</small></span><span className="panel-badge">{text(v)}</span></div>
         ))}
-      <h4 style={{ margin: '16px 0 6px', fontSize: 13 }}>备份（{backups.length}）</h4>
+      <h4 className="panel-subhead">备份（{backups.length}）</h4>
+      <p className="panel-hint">恢复前会自动生成当前数据安全副本，并在下次重启时生效；恢复按钮属于高风险操作。</p>
       {backups.length === 0 ? <div className="panel-empty">暂无备份</div> : backups.map((x) => (
         <div className="panel-row" key={text(x.name)}>
           <div className="panel-row-main"><strong>{text(x.name)}</strong>
@@ -431,13 +459,12 @@ export function ObservabilityPanel({ onChanged }: SystemPanelProps = {}) {
   );
 }
 
-/** 一次性挂载全部系统面板（设置页推荐用法：<SystemPanels />） */
-export function SystemPanels({ onChanged }: SystemPanelProps = {}) {
+/** 管理员运维面板集合（个人通知偏好不在此处，见个人设置） */
+export function AdminSystemPanels({ onChanged }: SystemPanelProps = {}) {
   return (
     <div className="system-panels">
       <TrashPanel onChanged={onChanged} />
       <DataTransferPanel onChanged={onChanged} />
-      <NotificationPrefsPanel onChanged={onChanged} />
       <RecurrencePanel onChanged={onChanged} />
       <ObservabilityPanel onChanged={onChanged} />
     </div>
