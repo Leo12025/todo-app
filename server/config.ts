@@ -280,11 +280,11 @@ export function validateConfig(c: AppConfig): string | null {
   const ai = c.ai;
   if (ai) {
     if (ai.provider !== 'none' && ai.provider !== 'openai-compatible') return 'AI 提供方不受支持';
-    if (ai.endpoint && !isAllowedAiEndpoint(ai.endpoint)) return 'AI 接口地址须为 HTTPS（本地调试允许 http://localhost）';
+    if (ai.endpoint && !isAllowedAiEndpoint(ai.endpoint)) return 'AI 接口地址须为 HTTPS，或本机/内网 HTTP（自定义域名可在 AI_ALLOWED_HTTP_HOSTS 中放行）';
     if (typeof ai.timeoutMs !== 'number' || ai.timeoutMs < 1000 || ai.timeoutMs > 120000) return 'AI 超时时间应为 1000–120000 毫秒';
     if (typeof ai.maxTokens !== 'number' || ai.maxTokens < 100 || ai.maxTokens > 8000) return 'AI 最大 token 应为 100–8000';
     if (typeof ai.temperature !== 'number' || ai.temperature < 0 || ai.temperature > 2) return 'AI 温度应为 0–2';
-    if (ai.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ai.apiKeyEnv)) return 'AI 密钥环境变量名无效';
+    if (ai.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ai.apiKeyEnv)) return 'AI 密钥环境变量名无效：需以字母或下划线开头，仅含字母、数字、下划线（如 AI_API_KEY，不是密钥明文）';
   }
   return null;
 }
@@ -306,10 +306,25 @@ function isWeComWebhook(raw: string): boolean {
   } catch { return false; }
 }
 
-function isAllowedAiEndpoint(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol === 'https:') return true;
-    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
-  } catch { return false; }
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/** 允许 HTTPS 与本机/内网 HTTP；公网 HTTP 拒绝以防明文外泄与 SSRF，自定义域名可走 AI_ALLOWED_HTTP_HOSTS */
+export function isAllowedAiEndpoint(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol === 'https:') return true;
+  if (u.protocol !== 'http:') return false;
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '::1') return true;
+  if (isPrivateIpv4(host) || /^f[cd][0-9a-f]{2}:/.test(host)) return true;
+  return (process.env.AI_ALLOWED_HTTP_HOSTS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/:\d+$/, ''))
+    .filter(Boolean)
+    .some((allow) => allow === '*' || allow === 'true' || host === allow || (allow.startsWith('.') && host.endsWith(allow)));
 }

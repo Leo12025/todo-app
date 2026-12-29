@@ -404,6 +404,7 @@ function AiSection({ draft, set, announce, dirty }: SectionProps) {
     } finally { setTestBusy(false); void refreshAiConfig(); }
   };
   const ai = draft.ai;
+  const envInvalid = !!ai?.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(ai.apiKeyEnv);
   return (
     <>
     <SettingGroup title="AI 能力（预留接口）" hint="默认关闭；所有 AI 输出仅作草稿建议，不会自动写入业务数据。">
@@ -416,15 +417,20 @@ function AiSection({ draft, set, announce, dirty }: SectionProps) {
           <option value="openai-compatible">OpenAI 兼容协议</option><option value="none">不启用</option>
         </select>
       </SettingRow>
-      <SettingRow label="接口地址" htmlFor="ai-endpoint">
+      <SettingRow label="接口地址" htmlFor="ai-endpoint" hint="须为 HTTPS；本机或内网 HTTP（localhost / *.local / 127.0.0.1 / 私网 IP）也允许，其他内网域名可在 AI_ALLOWED_HTTP_HOSTS 中放行。">
         <input id="ai-endpoint" type="text" value={ai?.endpoint ?? ''} onChange={(e) => set(['ai', 'endpoint'], e.target.value)}
           placeholder="https://api.openai.com/v1/chat/completions" />
       </SettingRow>
       <SettingRow label="模型" htmlFor="ai-model">
         <input id="ai-model" type="text" value={ai?.model ?? ''} onChange={(e) => set(['ai', 'model'], e.target.value)} placeholder="gpt-4o-mini" />
       </SettingRow>
-      <SettingRow label="密钥环境变量名" htmlFor="ai-key-env" hint={`密钥只从服务端环境变量读取，不入库、不回显；当前状态：${aiKeyReady ? '已配置' : '未配置'}`}>
-        <input id="ai-key-env" type="text" value={ai?.apiKeyEnv ?? 'AI_API_KEY'} onChange={(e) => set(['ai', 'apiKeyEnv'], e.target.value)} />
+      <SettingRow label="密钥环境变量名" htmlFor="ai-key-env"
+        hint={envInvalid
+          ? '变量名需以字母或下划线开头，仅含字母、数字、下划线（如 AI_API_KEY）；不要填写密钥明文，密钥须设置在服务端环境变量中。'
+          : `密钥只从服务端环境变量读取，不入库、不回显；当前状态：${aiKeyReady ? '已配置' : '未配置'}`}>
+        <input id="ai-key-env" type="text" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder="AI_API_KEY" aria-invalid={envInvalid}
+          className={envInvalid ? 'input-invalid' : undefined}
+          value={ai?.apiKeyEnv ?? 'AI_API_KEY'} onChange={(e) => set(['ai', 'apiKeyEnv'], e.target.value)} />
         <span className={`setting-state${aiKeyReady ? ' ready' : ''}`}>{aiKeyReady ? '已配置' : '未配置'}</span>
       </SettingRow>
       <div className="setting-grid">

@@ -12,7 +12,7 @@ import { periodWindow, buildReport, saveReport, listReports } from '../server/re
 import { createNote, updateNote, listNotes, getNote, pinNote, deleteNote, listRevisions, restoreRevision, noteToTask, createNoteFromWeCom, notesByTask } from '../server/notes.ts';
 import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, saveConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
-  DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
+  isAllowedAiEndpoint, DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { validateSubtasksFormat, normalizeSubtasks, subtaskStats, sameSubtasks, parseRuleTitles, suggestSubtasksFromRules } from '@shared/subtasks';
 import type { Subtask, Task } from '@shared/types';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
@@ -1705,5 +1705,34 @@ test('AI 模型配置保存与连通性测试', async () => {
     delete process.env[envName];
     saveConfig(originalConfig);
     db.prepare('DELETE FROM ai_jobs WHERE created_by=?').run(admin.id);
+  }
+});
+
+test('AI 接口地址白名单与密钥环境变量名校验', () => {
+  const prev = process.env.AI_ALLOWED_HTTP_HOSTS;
+  try {
+    delete process.env.AI_ALLOWED_HTTP_HOSTS;
+    assert.equal(isAllowedAiEndpoint('https://api.openai.com/v1/chat/completions'), true);
+    for (const u of [
+      'http://localhost:11434/v1/chat/completions', 'http://127.0.0.1:8000/v1', 'http://[::1]:8000/v1',
+      'http://192.168.1.20:11434/v1', 'http://10.0.0.8:8000/v1', 'http://172.16.5.9:8000/v1',
+      'http://ollama.local:11434/v1',
+    ]) assert.equal(isAllowedAiEndpoint(u), true, u);
+    for (const u of ['http://api.example.com/v1', 'http://169.254.169.254/latest/meta-data', 'http://0.0.0.0:8000', 'ftp://x']) {
+      assert.equal(isAllowedAiEndpoint(u), false, u);
+    }
+    process.env.AI_ALLOWED_HTTP_HOSTS = 'ai.internal, .ollama.local';
+    assert.equal(isAllowedAiEndpoint('http://ai.internal:8000/v1'), true);
+    assert.equal(isAllowedAiEndpoint('http://node.ollama.local:11434/v1'), true);
+    assert.equal(isAllowedAiEndpoint('http://api.example.com/v1'), false);
+
+    const cfg = structuredClone(getConfig());
+    cfg.ai = { ...cfg.ai!, apiKeyEnv: 'sk-abc-123' };
+    assert.match(validateConfig(cfg) ?? '', /环境变量名无效/);
+    cfg.ai.apiKeyEnv = 'AI_API_KEY';
+    assert.equal(validateConfig(cfg), null);
+  } finally {
+    if (prev === undefined) delete process.env.AI_ALLOWED_HTTP_HOSTS;
+    else process.env.AI_ALLOWED_HTTP_HOSTS = prev;
   }
 });

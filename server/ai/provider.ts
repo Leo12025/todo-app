@@ -1,4 +1,4 @@
-import { getConfig } from '../config.js';
+import { getConfig, isAllowedAiEndpoint } from '../config.js';
 import type { AiConfig } from '@shared/types';
 
 export interface AiCompletionOptions {
@@ -21,11 +21,8 @@ function readApiKey(envName: string): string {
 }
 
 function assertEndpoint(endpoint: string): void {
-  let url: URL;
-  try { url = new URL(endpoint); } catch { throw new Error('AI 接口地址无效'); }
-  const local = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
-    throw new Error('AI 接口地址必须使用 HTTPS（本地调试允许 http://localhost）');
+  if (!isAllowedAiEndpoint(endpoint)) {
+    throw new Error('AI 接口地址须为 HTTPS，或本机/内网 HTTP（自定义域名可在 AI_ALLOWED_HTTP_HOSTS 中放行）');
   }
 }
 

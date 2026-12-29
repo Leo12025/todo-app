@@ -38,7 +38,8 @@ cp .env.example .env
 | `ALLOWED_HOSTS` | 空（仅 IP / localhost） | 自定义域名或反向代理访问时的 Vite Host 白名单；逗号分隔多个，`.example.com` 可通配子域，`true`/`*` 放行全部（不推荐） |
 | `SEPARATE_DEV` | `0` | `=1` 时后端只提供 API；`npm run dev:server` 已自动设置 |
 | `DEFAULT_PASSWORD` | 开发 `123456` / 生产随机 | 内置管理员初始密码（仅首次建库生效）；生产未设置时自动生成随机密码写入 `data/.initial-password` 并在启动日志提示，避免默认弱口令上线 |
-| `AI_API_KEY` | 空 | AI 能力的可选密钥；在「设置 → AI 能力」里填写环境变量名（默认 `AI_API_KEY`），密钥只从服务端环境变量读取，不入库、不回显 |
+| `AI_API_KEY` | 空 | AI 能力的可选密钥；在「设置 → AI 能力」里填写环境变量名（默认 `AI_API_KEY`，仅字母/数字/下划线，不能以数字开头），密钥只从服务端环境变量读取，不入库、不回显 |
+| `AI_ALLOWED_HTTP_HOSTS` | 空 | AI 接口地址默认只放行 HTTPS 与本机/私网 HTTP（localhost、`*.localhost`、`*.local`、127.0.0.1、::1、10/8、172.16/12、192.168/16）；其他内网 HTTP 域名可在此逗号分隔放行，支持 `.example.com` 通配子域，`*`/`true` 放行全部（不推荐） |
 | `SEED_DEMO` | `0` | `=1` 还原截图演示数据 |
 | `DEMO_MODE` | 开发环境开 / 生产环境关 | `=0` 强制关闭演示扫码；`=1` 在生产显式开启 |
 | `TZ` | `Asia/Shanghai` | 业务时区；提醒、日报与统计统一按此时区计算自然日 |
