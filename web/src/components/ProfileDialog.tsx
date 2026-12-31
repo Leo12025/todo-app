@@ -3,16 +3,19 @@ import { useFocusTrap } from './a11y';
 import { api } from '../api';
 import { NotificationPrefsPanel } from './SystemPanels';
 import type { MeUser } from '../pages/Auth';
+import type { TaskCreateDefaults, TaskDefaultAssignee, TaskDefaultDueDate } from '@shared/types';
 
-export function ProfileDialog({ me, onUpdated, onClose }: {
+export function ProfileDialog({ me, taskDefaults, onDefaultsSaved, onUpdated, onClose }: {
   me: MeUser;
+  taskDefaults?: TaskCreateDefaults;
+  onDefaultsSaved?: (next: TaskCreateDefaults) => void | Promise<void>;
   onUpdated: (u?: MeUser) => void | Promise<void>;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useFocusTrap(dialogRef, true, onClose);
-  const [tab, setTab] = useState<'account' | 'notifications'>('account');
+  const [tab, setTab] = useState<'account' | 'notifications' | 'defaults'>('account');
   const [name, setName] = useState(me.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -24,8 +27,15 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
   const [pwBusy, setPwBusy] = useState(false);
   const [pwError, setPwError] = useState('');
   const [pwInfo, setPwInfo] = useState('');
+  const [defaultsDraft, setDefaultsDraft] = useState<TaskCreateDefaults>(taskDefaults ?? { dueDate: 'today', assignee: 'me' });
+  const [defaultsBusy, setDefaultsBusy] = useState(false);
+  const [defaultsError, setDefaultsError] = useState('');
+  const [defaultsInfo, setDefaultsInfo] = useState('');
 
   useEffect(() => { setName(me.name); }, [me.name]);
+  useEffect(() => {
+    if (taskDefaults) setDefaultsDraft(taskDefaults);
+  }, [taskDefaults]);
   useEffect(() => {
     if (countdown <= 0) return;
     const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
@@ -88,6 +98,18 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
     finally { setPwBusy(false); }
   };
 
+  const saveDefaults = async () => {
+    if (defaultsBusy) return;
+    setDefaultsBusy(true); setDefaultsError(''); setDefaultsInfo('');
+    try {
+      const next = await api.patch<TaskCreateDefaults>('/task-defaults', defaultsDraft);
+      setDefaultsDraft(next);
+      await onDefaultsSaved?.(next);
+      setDefaultsInfo('新建任务默认值已保存');
+    } catch (e) { setDefaultsError(e instanceof Error ? e.message : '保存失败'); }
+    finally { setDefaultsBusy(false); }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} style={{ width: 'min(560px, 96vw)' }} onClick={(e) => e.stopPropagation()}>
@@ -95,10 +117,33 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
         <div className="profile-tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'account'} className={tab === 'account' ? 'on' : ''} onClick={() => setTab('account')}>账号与绑定</button>
           <button role="tab" aria-selected={tab === 'notifications'} className={tab === 'notifications' ? 'on' : ''} onClick={() => setTab('notifications')}>通知偏好</button>
+          <button role="tab" aria-selected={tab === 'defaults'} className={tab === 'defaults' ? 'on' : ''} onClick={() => setTab('defaults')}>新建任务默认</button>
         </div>
         <div className="modal-body">
-          {tab === 'notifications' ? <NotificationPrefsPanel />
-            : <>
+          {tab === 'notifications' ? <NotificationPrefsPanel /> : tab === 'defaults' ? <>
+          <div className="rec-notice">仅影响你新建任务时的预填值；从日历某天点击「+」新建时会以该日期为准，表单内仍可随时修改。</div>
+          <label className="field"><span>默认截止日期</span>
+            <select value={defaultsDraft.dueDate} onChange={(e) => {
+              setDefaultsDraft((d) => ({ ...d, dueDate: e.target.value as TaskDefaultDueDate }));
+              setDefaultsInfo('');
+            }}>
+              <option value="today">今天</option>
+              <option value="tomorrow">明天</option>
+              <option value="none">不设置（未排期）</option>
+            </select></label>
+          <label className="field"><span>项目任务默认负责人</span>
+            <select value={defaultsDraft.assignee} onChange={(e) => {
+              setDefaultsDraft((d) => ({ ...d, assignee: e.target.value as TaskDefaultAssignee }));
+              setDefaultsInfo('');
+            }}>
+              <option value="me">本人</option>
+              <option value="projectOwner">项目负责人</option>
+              <option value="none">未分配</option>
+            </select></label>
+          <div className="rec-notice">个人空间任务始终归属本人，不适用负责人设置；选择「项目负责人」时，切换所属项目会联动预填该项目的负责人。</div>
+          {defaultsError && <div className="inline-error">{defaultsError}</div>}
+          {defaultsInfo && <div className="saved-tip">{defaultsInfo}</div>}
+          </> : <>
           <label className="field"><span>显示姓名</span>
             <input value={name} maxLength={60} onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void saveName(); }} /></label>
@@ -143,6 +188,9 @@ export function ProfileDialog({ me, onUpdated, onClose }: {
         <div className="modal-foot">
           <button onClick={onClose}>关闭</button>
           {tab === 'account' && <button className="primary" disabled={busy || !name.trim() || name.trim() === me.name} onClick={saveName}>{busy ? '保存中…' : '保存姓名'}</button>}
+          {tab === 'defaults' && <button className="primary" disabled={defaultsBusy || !taskDefaults
+            || (defaultsDraft.dueDate === taskDefaults.dueDate && defaultsDraft.assignee === taskDefaults.assignee)}
+            onClick={() => void saveDefaults()}>{defaultsBusy ? '保存中…' : '保存默认值'}</button>}
         </div>
       </div>
     </div>

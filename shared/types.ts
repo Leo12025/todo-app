@@ -430,6 +430,14 @@ export interface NotificationPreferences {
   quietHours: { start: string; end: string } | null;
 }
 
+/** 新建任务默认值（个人偏好） */
+export type TaskDefaultDueDate = 'today' | 'tomorrow' | 'none';
+export type TaskDefaultAssignee = 'me' | 'projectOwner' | 'none';
+export interface TaskCreateDefaults {
+  dueDate: TaskDefaultDueDate;
+  assignee: TaskDefaultAssignee;
+}
+
 /** 回收站条目 */
 export interface TrashItem {
   id: string;

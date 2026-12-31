@@ -1,8 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Project, Subtask, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
+import type { Project, Subtask, Tag, TagGroup, Task, TaskCreateDefaults, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { makeSubtaskId } from '@shared/subtasks';
 import { formatChinaTime } from '@shared/timezone';
+import { DEFAULT_TASK_CREATE_DEFAULTS, resolveDefaultAssignee, resolveDefaultDueDate } from '@shared/taskDefaults';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
 import { StatusConfirmPanel, needsStatusConfirm } from './StatusSwitcher';
@@ -483,10 +484,11 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
 export type PersonalTaskInput = { title: string; description?: string; dueDate?: string | null };
 
 /** 个人空间新建任务表单：供「新建任务弹窗」与个人空间内联添加共用 */
-export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, variant = 'inline', onCancel, beforeFields }: {
+export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, defaultDueDate, variant = 'inline', onCancel, beforeFields }: {
   onCreate: (input: PersonalTaskInput) => Promise<boolean | void>;
   onCreated?: () => void | Promise<void>;
   initialDueDate?: string;
+  defaultDueDate?: string;
   variant?: 'inline' | 'dialog';
   onCancel?: () => void;
   beforeFields?: ReactNode;
@@ -494,15 +496,15 @@ export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, variant 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const today = useBusinessToday();
-  const [dueDate, setDueDate] = useState(initialDueDate ?? '');
+  const [dueDate, setDueDate] = useState(initialDueDate ?? defaultDueDate ?? '');
   const [dateTouched, setDateTouched] = useState(!!initialDueDate);
   const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!dateTouched && today) setDueDate(today);
-  }, [today, dateTouched]);
+    if (!dateTouched) setDueDate(initialDueDate ?? defaultDueDate ?? '');
+  }, [initialDueDate, defaultDueDate, dateTouched]);
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -511,7 +513,7 @@ export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, variant 
     try {
       const ok = await onCreate({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null });
       if (ok === false) return;
-      setTitle(''); setDescription(''); setDueDate(today); setDateTouched(false); setUndoDate(null);
+      setTitle(''); setDescription(''); setDueDate(initialDueDate ?? defaultDueDate ?? ''); setDateTouched(false); setUndoDate(null);
       await onCreated?.();
     } catch (err) { setError(err instanceof Error ? err.message : '创建失败'); }
     finally { setBusy(false); }
@@ -557,11 +559,13 @@ export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, variant 
 
 // 新建任务弹窗：可在「个人空间」与「项目任务」之间选择，无需先跳转项目页
 export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickCreateTag,
-  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, onCreatePersonal, onCreateProject, onCreateBatch, onClose,
+  defaultProjectId, defaultTarget = 'project', initialDueDate, defaultAssigneeId, meId, taskDefaults = DEFAULT_TASK_CREATE_DEFAULTS,
+  onCreatePersonal, onCreateProject, onCreateBatch, onClose,
   subtasksEnabled = false, subtasksAutoSuggest = false }: {
   users: User[]; projects: Project[]; sets: TaskSet[]; tagGroups: TagGroup[]; tags: Tag[];
   onQuickCreateTag?: (groupId: string, name: string) => Promise<Tag | null>;
-  defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string; defaultAssigneeId?: string;
+  defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string;
+  defaultAssigneeId?: string; meId?: string; taskDefaults?: TaskCreateDefaults;
   onCreatePersonal?: (input: PersonalTaskInput) => Promise<boolean | void>;
   onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => Promise<boolean | void>;
   onCreateBatch?: (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
@@ -571,12 +575,16 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [target, setTarget] = useState<'personal' | 'project'>(defaultTarget);
   const [batch, setBatch] = useState(false);
   const [title, setTitle] = useState('');
-  const [assigneeId, setAssigneeId] = useState(defaultAssigneeId ?? '');
   const today = useBusinessToday();
+  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
+  const [assigneeId, setAssigneeId] = useState(() => defaultAssigneeId ?? resolveDefaultAssignee(
+    taskDefaults.assignee,
+    { meId, projectOwnerId: projects.find((p) => p.id === (defaultProjectId || projects[0]?.id))?.ownerId },
+  ));
+  const [assigneeTouched, setAssigneeTouched] = useState(false);
   const [dueDate, setDueDate] = useState(initialDueDate ?? '');
   const [dateTouched, setDateTouched] = useState(!!initialDueDate);
   const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
-  const [projectId, setProjectId] = useState(defaultProjectId || projects[0]?.id || '');
   const [taskSetId, setTaskSetId] = useState('');
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [showTagPicker, setShowTagPicker] = useState(false);
@@ -592,8 +600,14 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   useFocusTrap(dialogRef, true, onClose);
 
   useEffect(() => {
-    if (!dateTouched && today) setDueDate(today);
-  }, [today, dateTouched]);
+    if (!dateTouched) setDueDate(initialDueDate || resolveDefaultDueDate(taskDefaults.dueDate, today));
+  }, [today, dateTouched, initialDueDate, taskDefaults.dueDate]);
+
+  useEffect(() => {
+    if (assigneeTouched || taskDefaults.assignee !== 'projectOwner') return;
+    const ownerId = projects.find((p) => p.id === projectId)?.ownerId;
+    setAssigneeId(resolveDefaultAssignee('projectOwner', { projectOwnerId: ownerId }));
+  }, [projectId, projects, taskDefaults.assignee, assigneeTouched]);
 
   useEffect(() => {
     if (target !== 'project' || !projectId || projectId === defaultProjectId) {
@@ -667,6 +681,7 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
         <div className="modal-head"><h3 id={titleId}>新建任务</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         {target === 'personal' ? (
           <PersonalTaskForm variant="dialog" beforeFields={segmented} initialDueDate={initialDueDate}
+            defaultDueDate={resolveDefaultDueDate(taskDefaults.dueDate, today)}
             onCreate={onCreatePersonal ?? (async () => false)} onCreated={onClose} onCancel={onClose} />
         ) : <>
         <div className="modal-body">
@@ -695,17 +710,18 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
               setTitle(nextTitle); setDueDate(date); setDateTouched(true);
             }} />}
           {batch && <div className="rec-notice">共享所属项目、分组、负责人、截止日期与标签；每条任务独立编号并写入审计，单次最多 100 条。</div>}
-          <label className="field"><span>所属项目</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+          <label className="field"><span>所属项目</span><select value={projectId} onChange={(e) => { setProjectId(e.target.value); setAssigneeTouched(false); }}>
             {projects.length === 0 && <option value="">暂无可建任务的项目</option>}
             {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select></label>
           <label className="field"><span>分组</span><select value={taskSetId} onChange={(e) => setTaskSetId(e.target.value)}>
             <option value="">未分组</option>{projectSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select></label>
-          <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)}>
+          <label className="field"><span>负责人</span><select value={assigneeId} onChange={(e) => { setAssigneeTouched(true); setAssigneeId(e.target.value); }}>
             <option value="">未分配</option>{users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select></label>
-          <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
+          <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} />
+            <small className="hint">预填默认值可在「个人设置 → 新建任务默认」中调整</small></label>
           <div className="tool-group">
             <strong>标签</strong>
             {tagIds.length > 0 && <div className="tag-options" style={{ margin: '6px 0' }}>

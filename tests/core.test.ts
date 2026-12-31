@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
+import { DEFAULT_TASK_CREATE_DEFAULTS, resolveDefaultAssignee, resolveDefaultDueDate } from '@shared/taskDefaults';
+import { normalizeTaskCreateDefaults, resolveTaskCreateDefaults, saveTaskCreateDefaults, validateTaskCreateDefaultsPatch } from '../server/taskDefaults.ts';
 import { chinaDate, chinaClock, chinaDateOfIso, chinaDateTimeLabel, chinaDayStartMs, chinaDayEndMs,
   chinaHour, chinaMinuteOfDay, formatChinaDateLabel, formatChinaTime } from '@shared/timezone';
 import { queryMyCalendar } from '../server/routes/home.ts';
@@ -1845,5 +1847,37 @@ test('多行批量新建任务：编号、审计与权限校验', async () => {
     db.prepare('DELETE FROM tasks WHERE project_id=?').run(projectId);
     db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
     db.prepare('DELETE FROM users WHERE id=?').run(outsiderId);
+  }
+});
+
+test('新建任务默认值：日期/负责人解析与个人偏好持久化', () => {
+  assert.equal(resolveDefaultDueDate('today', '2026-12-31'), '2026-12-31');
+  assert.equal(resolveDefaultDueDate('tomorrow', '2026-12-31'), '2027-01-01');
+  assert.equal(resolveDefaultDueDate('none', '2026-12-31'), '');
+  assert.equal(resolveDefaultDueDate('today', ''), '');
+  assert.equal(resolveDefaultAssignee('me', { meId: 'u-me', projectOwnerId: 'u-owner' }), 'u-me');
+  assert.equal(resolveDefaultAssignee('projectOwner', { meId: 'u-me', projectOwnerId: 'u-owner' }), 'u-owner');
+  assert.equal(resolveDefaultAssignee('projectOwner', { meId: 'u-me' }), '');
+  assert.equal(resolveDefaultAssignee('none', { meId: 'u-me', projectOwnerId: 'u-owner' }), '');
+
+  assert.deepEqual(normalizeTaskCreateDefaults({ dueDate: 'bogus', assignee: 'projectOwner' }), { dueDate: 'today', assignee: 'projectOwner' });
+  assert.equal(validateTaskCreateDefaultsPatch({ dueDate: 'tomorrow' }), null);
+  assert.ok(validateTaskCreateDefaultsPatch({ assignee: 'bogus' }));
+  assert.ok(validateTaskCreateDefaultsPatch(null));
+
+  const uid = 'u-task-defaults-test';
+  const ts = new Date().toISOString();
+  db.prepare('INSERT OR REPLACE INTO users (id,name,role,created_at) VALUES (?,?,?,?)').run(uid, '默认值测试', 'member', ts);
+  try {
+    assert.deepEqual(resolveTaskCreateDefaults(uid), DEFAULT_TASK_CREATE_DEFAULTS);
+    saveTaskCreateDefaults(uid, { dueDate: 'tomorrow' });
+    assert.deepEqual(resolveTaskCreateDefaults(uid), { dueDate: 'tomorrow', assignee: 'me' });
+    saveTaskCreateDefaults(uid, { assignee: 'projectOwner' });
+    assert.deepEqual(resolveTaskCreateDefaults(uid), { dueDate: 'tomorrow', assignee: 'projectOwner' });
+    saveTaskCreateDefaults(uid, { dueDate: 'none', assignee: 'none' });
+    assert.deepEqual(resolveTaskCreateDefaults(uid), { dueDate: 'none', assignee: 'none' });
+  } finally {
+    db.prepare('DELETE FROM user_task_create_defaults WHERE user_id=?').run(uid);
+    db.prepare('DELETE FROM users WHERE id=?').run(uid);
   }
 });

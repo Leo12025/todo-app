@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, Attachment, CalendarEvent, CalendarEventLink, CalendarEventList, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskSensitivity, TaskSet, TaskStatus, TaskVisibilityInfo, UnreadSummary, User } from '@shared/types';
+import type { AppConfig, Attachment, CalendarEvent, CalendarEventLink, CalendarEventList, Comment, HomeTask, Paged, Project, ProjectCollection, ProjectRecord, StatusConfig, Tag, TagGroup, Task, TaskCreateDefaults, TaskSensitivity, TaskSet, TaskStatus, TaskVisibilityInfo, UnreadSummary, User } from '@shared/types';
+import { DEFAULT_TASK_CREATE_DEFAULTS, resolveDefaultDueDate } from '@shared/taskDefaults';
 import { api, ApiError, isAbortError } from './api';
 import { useLiveEvents, type LiveKind } from './hooks/useLiveEvents';
 import { ActivitiesPage, MessageCenterPage, type MessageCenterTab } from './pages/Pages';
@@ -320,6 +321,7 @@ export default function App() {
   });
   const changeMyTaskFilter = (f: MyTaskFilter) => { setMyTaskFilter(f); writePref('xudian_my_tasks_filter', f); };
   const [homeDueSoonDays, setHomeDueSoonDays] = useState(3);
+  const [taskDefaults, setTaskDefaults] = useState<TaskCreateDefaults>(DEFAULT_TASK_CREATE_DEFAULTS);
   const [aiSuggestions, setAiSuggestions] = useState<{ title: string; hint?: string }[] | null>(null);
   const [aiPicked, setAiPicked] = useState<Set<number>>(new Set());
   const [aiBusy, setAiBusy] = useState(false);
@@ -432,7 +434,7 @@ export default function App() {
     const ctrl = new AbortController();
     baseAbortRef.current = ctrl;
     const s = ctrl.signal;
-    // 8 个请求互不牵连：只把成功的结果写入界面
+    // 9 个请求互不牵连：只把成功的结果写入界面
     const results = await Promise.allSettled([
       api.get<Project[]>('/projects', s),
       api.get<ProjectCollection[]>('/collections', s),
@@ -442,6 +444,7 @@ export default function App() {
       api.get<Tag[]>('/tags', s),
       api.get<{ layout: { dueSoonDays: number } }>('/home/layout', s),
       api.get<UnreadSummary>('/message-center/unread', s),
+      api.get<TaskCreateDefaults>('/task-defaults', s),
     ]);
     if (token !== baseReqRef.current) return projectsRef.current;
     const value = <T,>(i: number): T | undefined => results[i].status === 'fulfilled' ? results[i].value as T : undefined;
@@ -449,6 +452,7 @@ export default function App() {
     const p = value<Project[]>(0); const col = value<ProjectCollection[]>(1); const u = value<User[]>(2);
     const c = value<AppConfig>(3); const tg = value<TagGroup[]>(4); const ts = value<Tag[]>(5);
     const homeLayout = value<{ layout: { dueSoonDays: number } }>(6); const unreadSummary = value<UnreadSummary>(7);
+    const defaults = value<TaskCreateDefaults>(8);
     if (p) setProjects(p);
     if (col) setCollections(col);
     if (u) setUsers(u);
@@ -457,6 +461,7 @@ export default function App() {
     if (ts) setTags(ts);
     if (homeLayout) setHomeDueSoonDays(homeLayout?.layout?.dueSoonDays ?? 3);
     if (unreadSummary) setUnread(unreadSummary);
+    if (defaults) setTaskDefaults(defaults);
     if (!p) throw new ApiError('基础数据加载失败，请重试', 0, 0, results[0].status === 'rejected' ? (results[0].reason as ApiError)?.reason ?? 'network' : 'network');
     return p;
   }, []);
@@ -1503,7 +1508,9 @@ export default function App() {
         onBack={() => navigate('home')}
         onChange={() => { reloadBase().catch(swallow('请求失败')); track('collection_changed'); }}
       />}
-      {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId} onFocusHandled={() => setPersonalFocusId('')} onCreateTask={createPersonalTask} />}
+      {nav === 'personal' && <PersonalPage statuses={config?.task.statuses} focusId={personalFocusId}
+        defaultDueDate={resolveDefaultDueDate(taskDefaults.dueDate, businessTodayStr)}
+        onFocusHandled={() => setPersonalFocusId('')} onCreateTask={createPersonalTask} />}
       {nav === 'notes' && <NotesPage projects={projects} tasks={tasks} onOpenTask={(id) => void openTaskById(id)}
         initialNoteId={noteFocusId} onFocusHandled={() => setNoteFocusId('')} />}
       {(nav === 'inbox' || nav === 'messages') && <MessageCenterPage
@@ -1958,7 +1965,8 @@ export default function App() {
         confirmLabel="确认切换"
         onConfirm={() => { const run = batchConfirm.run; setBatchConfirm(null); run(); }}
         onCancel={() => setBatchConfirm(null)} />}
-      {showProfile && <ProfileDialog me={me} onClose={() => setShowProfile(false)}
+      {showProfile && <ProfileDialog me={me} taskDefaults={taskDefaults} onDefaultsSaved={setTaskDefaults}
+        onClose={() => setShowProfile(false)}
         onUpdated={async (u) => {
           if (u) setMe(u);
           else setMe(await api.get<MeUser>('/auth/me'));
@@ -1967,7 +1975,7 @@ export default function App() {
       {showNewTask && <NewTaskDialog users={users} projects={writableProjects} sets={taskSets}
         tagGroups={tagGroups} tags={tags} onQuickCreateTag={isAdmin ? quickCreateTag : undefined}
         defaultProjectId={canWriteProjectTasks ? projectId : undefined} defaultTarget={nav === 'home' ? 'personal' : 'project'}
-        initialDueDate={newTaskDueDate} defaultAssigneeId={me.id}
+        initialDueDate={newTaskDueDate} meId={me.id} taskDefaults={taskDefaults}
         subtasksEnabled={subtasksEnabled} subtasksAutoSuggest={!!config?.task.subtasks.autoSuggest}
         onCreatePersonal={createPersonalTask} onCreateProject={createProjectTask} onCreateBatch={createProjectTasksBatch}
         onClose={() => { setNewTaskDueDate(undefined); setShowNewTask(false); }} />}

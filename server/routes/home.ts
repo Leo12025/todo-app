@@ -7,6 +7,7 @@ import { visibleProjectWhere, visibleTaskProjectWhere, visibleTaskWhere, visible
 import { safeJson } from '../pagination.js';
 import { computeUnread, dmInboxPayload, isConversationMember } from '../messageCenter.js';
 import { validDate } from '../validation.js';
+import { resolveTaskCreateDefaults, saveTaskCreateDefaults, validateTaskCreateDefaultsPatch } from '../taskDefaults.js';
 import { chinaDayStartIso, chinaNextDayStartIso } from '../../shared/timezone.js';
 import type { AuthUser } from '../auth.js';
 import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, Note, TaskStatus } from '@shared/types';
@@ -244,6 +245,19 @@ home.patch('/home/layout', (req, res) => {
 home.post('/home/layout/reset', (req, res) => {
   db.prepare('DELETE FROM user_home_preferences WHERE user_id=?').run(req.authUser!.id);
   res.json(ok(resolveHomeLayout(req.authUser!.id), '已恢复默认布局'));
+});
+
+// 读取当前用户的新建任务默认值
+home.get('/task-defaults', (req, res) => {
+  res.json(ok(resolveTaskCreateDefaults(req.authUser!.id)));
+});
+
+// 保存当前用户的新建任务默认值；user_id 始终取登录态
+home.patch('/task-defaults', (req, res) => {
+  const err = validateTaskCreateDefaultsPatch(req.body);
+  if (err) return res.status(400).json(fail(err, 400));
+  const next = saveTaskCreateDefaults(req.authUser!.id, req.body as Record<string, unknown>);
+  res.json(ok(next, '新建任务默认值已保存'));
 });
 
 /** 「我的日历」聚合：当前用户跨可见项目的任务 + 个人空间任务，按截止日期范围过滤 */

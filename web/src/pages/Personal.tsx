@@ -11,8 +11,8 @@ type PersonalTask = {
   dueDate: string | null; createdAt: string; updatedAt: string; completedAt: string | null;
 };
 
-export function PersonalPage({ statuses, focusId = '', onFocusHandled, onCreateTask }: {
-  statuses?: StatusConfig[]; focusId?: string; onFocusHandled?: () => void;
+export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHandled, onCreateTask }: {
+  statuses?: StatusConfig[]; focusId?: string; defaultDueDate?: string; onFocusHandled?: () => void;
   onCreateTask: (input: PersonalTaskInput) => Promise<boolean | void>;
 }) {
   const [tasks, setTasks] = useState<PersonalTask[]>([]);
@@ -78,7 +78,7 @@ export function PersonalPage({ statuses, focusId = '', onFocusHandled, onCreateT
         <div className="page-card-body">
           {error && <div className="inline-error">{error}</div>}
           {loadError && <RetryPanel message={loadError} onRetry={reload} busy={loading} />}
-          <PersonalTaskForm onCreate={onCreateTask} onCreated={load} />
+          <PersonalTaskForm onCreate={onCreateTask} onCreated={load} defaultDueDate={defaultDueDate} />
           {loading && tasks.length === 0 && <LoadingSkeleton lines={3} label="个人任务加载中" />}
           {tasks.length === 0 ? <div className="empty">{loading ? '' : '暂无个人任务，从上面添加一条吧。'}</div> : (
           <div className="task-list">
