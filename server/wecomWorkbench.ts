@@ -5,6 +5,7 @@ import { visibleTaskProjectWhere, visibleTaskWhere } from './visibility.js';
 import { computeUnread } from './messageCenter.js';
 import type { AuthUser } from './auth.js';
 import { getWorkbenchData, setWorkbenchData, setWorkbenchTemplate, type WorkbenchKeydata, type WeComResult } from './wecomApi.js';
+import { chinaDayStartIso, chinaNextDayStartIso } from '../shared/timezone.js';
 import type { AppConfig, WecomWorkbenchItem, WecomWorkbenchMetric } from '@shared/types';
 
 const uid = () => globalThis.crypto.randomUUID();
@@ -37,15 +38,17 @@ function logSync(targetId: string, status: string, error?: string) {
 export function computeWorkbenchKeydata(user: AuthUser, config: AppConfig = getConfig()): WorkbenchKeydata {
   const today = businessToday();
   const soon = businessToday(new Date(Date.now() + 3 * 86400000));
+  const dayStart = chinaDayStartIso(today);
+  const dayEnd = chinaNextDayStartIso(today);
   const vis = visibleTaskProjectWhere(user, 't');
   const vt = visibleTaskWhere(user, 't');
   const counts = db.prepare(`SELECT
       SUM(CASE WHEN t.status<>'DONE' THEN 1 ELSE 0 END) AS mine,
       SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue,
       SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ? THEN 1 ELSE 0 END) AS dueSoon,
-      SUM(CASE WHEN t.status='DONE' AND substr(t.completed_at,1,10)=? THEN 1 ELSE 0 END) AS doneToday
+      SUM(CASE WHEN t.status='DONE' AND t.completed_at>=? AND t.completed_at<? THEN 1 ELSE 0 END) AS doneToday
     FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}${vt.sql}`)
-    .get(today, today, soon, today, user.id, ...vis.params, ...vt.params) as Record<string, number | null>;
+    .get(today, today, soon, dayStart, dayEnd, user.id, ...vis.params, ...vt.params) as Record<string, number | null>;
   const unread = computeUnread(user.id).total;
   const values: Record<WecomWorkbenchMetric, number> = {
     mine: counts.mine ?? 0, overdue: counts.overdue ?? 0, dueSoon: counts.dueSoon ?? 0,

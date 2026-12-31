@@ -42,7 +42,7 @@ cp .env.example .env
 | `AI_ALLOWED_HTTP_HOSTS` | 空 | AI 接口地址默认只放行 HTTPS 与本机/私网 HTTP（localhost、`*.localhost`、`*.local`、127.0.0.1、::1、10/8、172.16/12、192.168/16）；其他内网 HTTP 域名可在此逗号分隔放行，支持 `.example.com` 通配子域，`*`/`true` 放行全部（不推荐） |
 | `SEED_DEMO` | `0` | `=1` 还原截图演示数据 |
 | `DEMO_MODE` | 开发环境开 / 生产环境关 | `=0` 强制关闭演示扫码；`=1` 在生产显式开启 |
-| `TZ` | `Asia/Shanghai` | 业务时区；提醒、日报与统计统一按此时区计算自然日 |
+| `TZ` | 固定 `Asia/Shanghai`（UTC+8） | 全系统统一采用中国时区（不可覆盖）；启动时会写回进程 `TZ`，提醒、日报、统计、导出与前端展示均按此时区计算自然日与时刻 |
 | `TRUST_PROXY` | `0` | 可信反向代理跳数；设为 `1` 等正整数后才采信 `X-Forwarded-Proto` 判断 Cookie `secure` |
 | `TODO_DATA_DIR` | `data` | 数据目录覆盖（供单元测试隔离数据库，`npm test` 使用 `data/.test-run`） |
 | `REDIS_URL` | 空 | 多实例部署时共享写限流与 SSE 事件广播（零新增依赖的最小 RESP 客户端）；留空回退进程内实现，会话已存 SQLite |

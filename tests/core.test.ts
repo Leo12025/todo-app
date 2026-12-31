@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { businessToday, businessDayStartIso, businessClock, portOf, BUSINESS_TZ } from '../server/env.ts';
 import { parseDatePhrases, applyDatePhrase, shiftCalendarMonth, addCalendarDays } from '@shared/datePhrase';
+import { chinaDate, chinaClock, chinaDateOfIso, chinaDateTimeLabel, chinaDayStartMs, chinaDayEndMs,
+  chinaHour, chinaMinuteOfDay, formatChinaDateLabel, formatChinaTime } from '@shared/timezone';
 import { queryMyCalendar } from '../server/routes/home.ts';
 import { validateEventInput, queryCalendarEvents } from '../server/routes/calendarEvents.ts';
 import { resolveEventLink, eventLinksFor, validateEventLinks, linkedEvents, replaceEventLinks, pruneDanglingEventLinks, LINK_KINDS } from '../server/eventLinks.ts';
@@ -47,6 +49,22 @@ test('业务时区自然日与去重起点一致', () => {
   // 起点换算回业务时区应为当天 00:00
   assert.equal(businessToday(new Date(start)), today);
   assert.equal(BUSINESS_TZ, 'Asia/Shanghai');
+  assert.equal(process.env.TZ, 'Asia/Shanghai');
+});
+
+test('全系统固定 UTC+8：跨日边界、时钟与格式化不随宿主时区偏移', () => {
+  const edge = new Date('2026-12-31T16:00:00.000Z'); // 中国时区 2027-01-01 00:00
+  assert.equal(chinaDate(edge), '2027-01-01');
+  assert.equal(chinaClock(edge), '00:00');
+  assert.equal(chinaHour(edge), 0);
+  assert.equal(chinaMinuteOfDay(edge), 0);
+  assert.equal(chinaDateOfIso('2026-12-31T15:59:59.000Z'), '2026-12-31');
+  assert.equal(chinaDateOfIso('2026-12-31T16:00:00.000Z'), '2027-01-01');
+  assert.equal(chinaDateTimeLabel('2026-12-31T16:00:00.000Z'), '2027-01-01 00:00');
+  assert.equal(chinaDayStartMs('2027-01-01'), Date.parse('2026-12-31T16:00:00.000Z'));
+  assert.equal(chinaDayEndMs('2026-12-31'), Date.parse('2026-12-31T15:59:59.999Z'));
+  assert.match(formatChinaTime('2026-12-31T16:08:00.000Z', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), /^(1\/1|1月1日) 00:08$/);
+  assert.match(formatChinaDateLabel('2027-01-01'), /2027年1月1日.*星期五/);
 });
 
 test('端口严格校验十进制整数', () => {

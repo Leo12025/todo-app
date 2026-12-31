@@ -5,14 +5,14 @@
   "type": "module",
   "engines": { "node": ">=20" },
   "scripts": {
-    "dev": "tsx watch server/index.ts",
-    "dev:server": "cross-env SEPARATE_DEV=1 tsx watch server/index.ts",
-    "dev:web": "vite",
+    "dev": "cross-env TZ=Asia/Shanghai tsx watch server/index.ts",
+    "dev:server": "cross-env TZ=Asia/Shanghai SEPARATE_DEV=1 tsx watch server/index.ts",
+    "dev:web": "cross-env TZ=Asia/Shanghai vite",
     "build": "tsc --noEmit && vite build",
-    "start": "cross-env NODE_ENV=production tsx server/index.ts",
+    "start": "cross-env TZ=Asia/Shanghai NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test && npm run build",
-    "test": "cross-env TODO_DATA_DIR=data/.test-run node --import tsx --test tests/*.test.ts"
+    "test": "cross-env TZ=Asia/Shanghai TODO_DATA_DIR=data/.test-run node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",

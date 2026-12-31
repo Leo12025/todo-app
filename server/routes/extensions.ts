@@ -11,6 +11,7 @@ import { writeInboxReminder } from '../messageCenter.js';
 import { listResult, safeJson, selectRows } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 import { MAX_ANNOTATION_BYTES } from '@shared/attachments';
+import { businessToday } from '../env.js';
 
 const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
@@ -175,7 +176,7 @@ extensions.post('/projects/:id/tasks/from-template', (req, res) => {
       const { next_seq } = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq').get(req.params.id) as { next_seq: number };
       const code = `${project.code_prefix}-${next_seq}`;
       const due = item.dueOffsetDays !== undefined
-        ? new Date(Date.now() + item.dueOffsetDays * 86400000).toISOString().slice(0, 10) : null;
+        ? businessToday(new Date(Date.now() + item.dueOffsetDays * 86400000)) : null;
       const id = `t-${uid()}`; const ts = now();
       maxOrder += 1;
       db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,status,assignee_id,due_date,sort_order,priority,priority_source,created_by,created_at,updated_at)

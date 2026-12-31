@@ -6,6 +6,8 @@ import { foldActivities, describeAction, userName } from '../eventFold.js';
 import { projectNoteSummary } from '../notes.js';
 import { writeInboxReminder } from '../messageCenter.js';
 import { safeJson } from '../pagination.js';
+import { businessToday } from '../env.js';
+import { chinaDateOfIso, chinaDateTimeLabel } from '../../shared/timezone.js';
 import type { AuthUser } from '../auth.js';
 import type { ApiResponse, EventRecordPayload, ProjectRecord } from '@shared/types';
 
@@ -15,8 +17,8 @@ const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
 const ok = <T>(data: T, message = 'ok'): ApiResponse<T> => ({ code: 0, data, message });
 const fail = (message: string, code = 1): ApiResponse<null> => ({ code, data: null, message });
-const day = (iso: string | null | undefined) => iso ? iso.slice(0, 10) : '—';
-const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
+const day = (iso: string | null | undefined) => iso ? chinaDateOfIso(iso) : '—';
+const time = (iso: string) => chinaDateTimeLabel(iso);
 
 interface CloseBody {
   category?: string; location?: string; level?: string; source?: string; reporter?: string;
@@ -48,7 +50,7 @@ export function buildPayload(project: ProjectRow, version: number, meta: CloseBo
   const total = tasks.length;
   const done = tasks.filter((t) => t.status === 'DONE').length;
   const openTasks = tasks.filter((t) => t.status !== 'DONE');
-  const today = day(now());
+  const today = businessToday();
   const dueDate = (t: Record<string, unknown>) => String(t.due_date ?? '—');
   const overdue = openTasks.filter((t) => t.due_date && String(t.due_date) < today);
 

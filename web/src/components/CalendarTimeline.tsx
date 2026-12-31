@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CalendarEvent, CalendarEventColor, CalendarEventLink, CalendarEventRef, CalendarLinkInput, CalendarLinkKind, EventResponse, User } from '@shared/types';
 import { addCalendarDays, weekdayIndex } from '@shared/datePhrase';
+import { chinaMinuteOfDay } from '@shared/timezone';
 import { api } from '../api';
 import { useFocusTrap } from './a11y';
 
@@ -453,8 +454,7 @@ export function CalendarTimeline({ events, today, cursor, users, meId, initialDr
   }, [shown]);
   const active = card ? shown.find((e) => e.id === card.eventId) : undefined;
   const outside = shown.filter((e) => days.includes(e.date) && (e.endMinute <= START_MINUTE || e.startMinute >= END_MINUTE));
-  const clock = new Date();
-  const nowMinute = clock.getHours() * 60 + clock.getMinutes();
+  const nowMinute = chinaMinuteOfDay();
   const title = mode === 'day' ? dateLabel(cursor)
     : `${days[0].slice(5).replace('-', '/')} – ${days[6].slice(5).replace('-', '/')}`;
 

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Project, Subtask, Tag, TagGroup, Task, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { makeSubtaskId } from '@shared/subtasks';
+import { formatChinaTime } from '@shared/timezone';
 import { api } from '../api';
 import { TagPicker } from './TagPicker';
 import { StatusConfirmPanel, needsStatusConfirm } from './StatusSwitcher';
@@ -429,7 +430,7 @@ export function ArchivePanel({ projectId, canRestore = true, onClose, onRestored
         <div className="modal-head"><h3 id={titleId}>归档任务</h3><button type="button" aria-label="关闭" onClick={onClose}>✕</button></div>
         <div className="modal-body">
           {items.length === 0 ? <div className="empty">暂无归档任务</div> : items.map((i) => (
-            <div key={i.id} className="tpl-row"><div><strong>{i.code} · {i.title}</strong><small>{new Date(i.updatedAt).toLocaleDateString('zh-CN')}</small></div>{canRestore && <button onClick={() => restore(i.id)}>恢复</button>}</div>
+            <div key={i.id} className="tpl-row"><div><strong>{i.code} · {i.title}</strong><small>{formatChinaTime(i.updatedAt, { year: 'numeric', month: 'numeric', day: 'numeric' })}</small></div>{canRestore && <button onClick={() => restore(i.id)}>恢复</button>}</div>
           ))}
         </div>
       </div>

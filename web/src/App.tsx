@@ -18,6 +18,7 @@ import Annotator from './components/Annotator';
 import AttachmentPreview, { AttachmentThumb } from './components/AttachmentPreview';
 import { ATTACHMENT_ACCEPT, MAX_ATTACHMENT_BYTES, formatFileSize, isInlineImageUrl } from '@shared/attachments';
 import { addCalendarDays, shiftCalendarMonth } from '@shared/datePhrase';
+import { chinaDate, chinaDayEndMs, formatChinaTime } from '@shared/timezone';
 import { makeSubtaskId, normalizeSubtasks, subtaskStats } from '@shared/subtasks';
 import type { Subtask } from '@shared/types';
 import { Kanban, CalendarView, type CalendarTask,
@@ -136,7 +137,7 @@ function softColor(hex: string) {
 
 function isOverdue(date: string | null, status: TaskStatus) {
   if (!date || status === 'DONE') return false;
-  return new Date(`${date}T23:59:59`).getTime() < Date.now();
+  return chinaDayEndMs(date) < Date.now();
 }
 
 // 企业微信内置浏览器（桌面端 / 移动端 UA 均含 wxwork）
@@ -168,7 +169,7 @@ function shouldTryWeComAutoLogin() {
 // 距今天数内的未完成任务（不含已逾期）
 function isDueWithin(date: string | null, status: TaskStatus, days: number) {
   if (!date || status === 'DONE') return false;
-  const left = new Date(`${date}T23:59:59`).getTime() - Date.now();
+  const left = chinaDayEndMs(date) - Date.now();
   return left >= 0 && left <= days * 86400000;
 }
 
@@ -176,7 +177,7 @@ type QuickFilter = 'all' | 'todo' | 'overdue' | 'dueSoon';
 const NO_STATUS_OPTIONS: StatusConfig[] = [];
 
 function timeOf(iso: string) {
-  return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return formatChinaTime(iso, { hour: '2-digit', minute: '2-digit' });
 }
 
 export default function App() {
@@ -647,7 +648,7 @@ export default function App() {
   };
   const openCalendarFromHome = (date?: string) => {
     const target = date && /^\d{4}-\d{2}-\d{2}$/.test(date)
-      ? date : (businessTodayStr || calendarCursor || new Date().toISOString().slice(0, 10));
+      ? date : (businessTodayStr || calendarCursor || chinaDate());
     setViewMode('calendar'); setCalendarMode('week'); setCalendarCursor(target);
     setNav('calendar'); setTaskRouteId('');
     go(`/calendar?view=calendar&date=${target}`);

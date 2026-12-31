@@ -5,6 +5,7 @@ import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets } from 
 import { visibleProjectIds, visibleTaskWhere } from '../visibility.js';
 import { clampLimit, listResult, safeJson, selectRows } from '../pagination.js';
 import { businessToday } from '../env.js';
+import { chinaDayStartIso } from '../../shared/timezone.js';
 import type { AppConfig, ApiResponse } from '@shared/types';
 
 export const analytics = Router();
@@ -59,10 +60,11 @@ analytics.get('/stats', (req, res) => {
   }
   const trendWhere = `WHERE t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})${assigneeSql}${vt.sql} AND `;
   const trendParams = [...scope, ...mineParams, ...vt.params];
-  const createdRows = db.prepare(`SELECT substr(t.created_at,1,10) AS day, COUNT(*) AS n
-    FROM tasks t ${trendWhere}t.created_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
-  const doneRows = db.prepare(`SELECT substr(t.completed_at,1,10) AS day, COUNT(*) AS n
-    FROM tasks t ${trendWhere}t.status='DONE' AND t.completed_at IS NOT NULL AND t.completed_at >= ? GROUP BY day`).all(...trendParams, dayList[0]) as { day: string; n: number }[];
+  const trendStart = chinaDayStartIso(dayList[0]);
+  const createdRows = db.prepare(`SELECT substr(datetime(t.created_at, '+8 hours'),1,10) AS day, COUNT(*) AS n
+    FROM tasks t ${trendWhere}t.created_at >= ? GROUP BY day`).all(...trendParams, trendStart) as { day: string; n: number }[];
+  const doneRows = db.prepare(`SELECT substr(datetime(t.completed_at, '+8 hours'),1,10) AS day, COUNT(*) AS n
+    FROM tasks t ${trendWhere}t.status='DONE' AND t.completed_at IS NOT NULL AND t.completed_at >= ? GROUP BY day`).all(...trendParams, trendStart) as { day: string; n: number }[];
   const createdMap = Object.fromEntries(createdRows.map((r) => [r.day, r.n]));
   const doneMap = Object.fromEntries(doneRows.map((r) => [r.day, r.n]));
   const trend = dayList.map((day) => ({ day: `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`, created: createdMap[day] ?? 0, completed: doneMap[day] ?? 0 }));

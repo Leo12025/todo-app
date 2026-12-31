@@ -7,6 +7,7 @@ import { visibleProjectWhere, visibleTaskProjectWhere, visibleTaskWhere, visible
 import { safeJson } from '../pagination.js';
 import { computeUnread, dmInboxPayload, isConversationMember } from '../messageCenter.js';
 import { validDate } from '../validation.js';
+import { chinaDayStartIso, chinaNextDayStartIso } from '../../shared/timezone.js';
 import type { AuthUser } from '../auth.js';
 import type { ApiResponse, HomeActivity, HomeData, HomeLayoutInfo, HomeNotice, HomeTask, Note, TaskStatus } from '@shared/types';
 
@@ -141,10 +142,12 @@ home.get('/home', (req, res) => {
       SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
     FROM tasks t WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visT.sql}${visField.sql}`)
     .get(me, ...visT.params, ...visField.params) as { total: number; done: number | null };
+  const dayStart = chinaDayStartIso(today);
+  const dayEnd = chinaNextDayStartIso(today);
   const projectDoneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
-    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status = 'DONE' AND substr(t.completed_at, 1, 10) = ?${visT.sql}${visField.sql}`)
-    .get(me, today, ...visT.params, ...visField.params) as { n: number }).n;
-  const personalDoneToday = personal.filter((t) => t.status === 'DONE' && t.completed_at?.slice(0, 10) === today).length;
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status = 'DONE' AND t.completed_at >= ? AND t.completed_at < ?${visT.sql}${visField.sql}`)
+    .get(me, dayStart, dayEnd, ...visT.params, ...visField.params) as { n: number }).n;
+  const personalDoneToday = personal.filter((t) => t.status === 'DONE' && !!t.completed_at && t.completed_at >= dayStart && t.completed_at < dayEnd).length;
   const doneToday = projectDoneToday + personalDoneToday;
 
   const noticeRows = db.prepare(`SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id

@@ -3,6 +3,7 @@ import { db, DEFAULT_PASSWORD } from '../db.js';
 import { actor as currentActor, requireAdmin, asyncRoute, type AuthUser } from '../auth.js';
 import { businessToday } from '../env.js';
 import { addCalendarDays } from '@shared/datePhrase';
+import { chinaDayEndMs, chinaDayStartIso, chinaNextDayStartIso } from '../../shared/timezone.js';
 import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
 import { validateTaskFields, userExists, type TaskPatch } from '../validation.js';
@@ -56,7 +57,7 @@ function applyAutoRules(input: { title: string; description?: string; dueDate?: 
     if (rule.keyword.some((k) => text.includes(k))) return { priority: rule.value as Priority, source: 'auto' as const };
   }
   if (input.dueDate) {
-    const days = (new Date(`${input.dueDate}T23:59:59`).getTime() - Date.now()) / 86400000;
+    const days = (chinaDayEndMs(input.dueDate) - Date.now()) / 86400000;
     if (days >= 0 && days <= config.notification.remindBeforeDays) return { priority: 'HIGH' as Priority, source: 'auto' as const };
   }
   return { priority: null, source: 'manual' as const };
@@ -222,8 +223,7 @@ function mapUser(r: Record<string, unknown>) {
 /** 统一项目 DTO；合集入口复用同一映射，保证项目卡片字段一致 */
 export function projectDto(r: Record<string, unknown>, user: AuthUser, badges: { id: string; name: string }[] = []) {
   const me = user.id;
-  const d = new Date();
-  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = businessToday();
   const vt = visibleTaskWhere(user);
   const s = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN t.assignee_id=? AND t.status<>'DONE' THEN 1 ELSE 0 END) AS my_open,
@@ -511,11 +511,11 @@ export type MyTaskItem = {
   source: 'project' | 'personal'; completedAt: string | null;
 };
 
-function myTaskCondition(filter: MyTaskFilter, alias: string, today: string, inSoon: string): { sql: string; params: string[] } {
+function myTaskCondition(filter: MyTaskFilter, alias: string, today: string, inSoon: string, doneStart: string, doneEnd: string): { sql: string; params: string[] } {
   switch (filter) {
     case 'overdue': return { sql: `${alias}.status<>'DONE' AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date < ?`, params: [today] };
     case 'dueSoon': return { sql: `${alias}.status<>'DONE' AND ${alias}.due_date >= ? AND ${alias}.due_date <= ?`, params: [today, inSoon] };
-    case 'doneToday': return { sql: `${alias}.status='DONE' AND substr(${alias}.completed_at,1,10) = ?`, params: [today] };
+    case 'doneToday': return { sql: `${alias}.status='DONE' AND ${alias}.completed_at >= ? AND ${alias}.completed_at < ?`, params: [doneStart, doneEnd] };
     default: return { sql: `${alias}.status<>'DONE'`, params: [] };
   }
 }
@@ -528,6 +528,8 @@ export function queryMyTasks(
   const me = user.id;
   const today = businessToday(at);
   const inSoon = businessToday(new Date(at.getTime() + days * 86400000));
+  const doneStart = chinaDayStartIso(today);
+  const doneEnd = chinaNextDayStartIso(today);
   const vis = visibleTaskProjectWhere(user, 't');
   const vt = visibleTaskWhere(user, 't');
   const limit = paging ? clampLimit(paging.limit, MAX_LIMIT, getConfig().features?.pageSize ?? 100) : HARD_LIMIT;
@@ -538,13 +540,13 @@ export function queryMyTasks(
       SUM(CASE WHEN x.status<>'DONE' THEN 1 ELSE 0 END) AS open,
       SUM(CASE WHEN x.status<>'DONE' AND x.due_date IS NOT NULL AND x.due_date < ? THEN 1 ELSE 0 END) AS overdue,
       SUM(CASE WHEN x.status<>'DONE' AND x.due_date >= ? AND x.due_date <= ? THEN 1 ELSE 0 END) AS due_soon,
-      SUM(CASE WHEN x.status='DONE' AND substr(x.completed_at,1,10)=? THEN 1 ELSE 0 END) AS done_today
+      SUM(CASE WHEN x.status='DONE' AND x.completed_at>=? AND x.completed_at<? THEN 1 ELSE 0 END) AS done_today
     FROM (
       SELECT t.status, t.due_date, t.completed_at FROM tasks t
         WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}${vt.sql}
       UNION ALL
       SELECT pt.status, pt.due_date, pt.completed_at FROM personal_tasks pt WHERE pt.user_id=?
-    ) x`).get(today, today, inSoon, today, me, ...vis.params, ...vt.params, me) as {
+    ) x`).get(today, today, inSoon, doneStart, doneEnd, me, ...vis.params, ...vt.params, me) as {
       open: number | null; overdue: number | null; due_soon: number | null; done_today: number | null;
     };
   const counts: Record<MyTaskFilter, number> = {
@@ -553,8 +555,8 @@ export function queryMyTasks(
   };
 
   // 一条 UNION ALL 列表查询，服务端统一 LIMIT/OFFSET，避免两路全量 SQL 在内存拼接
-  const pc = myTaskCondition(filter, 't', today, inSoon);
-  const sc = myTaskCondition(filter, 'pt', today, inSoon);
+  const pc = myTaskCondition(filter, 't', today, inSoon, doneStart, doneEnd);
+  const sc = myTaskCondition(filter, 'pt', today, inSoon, doneStart, doneEnd);
   const order = filter === 'doneToday' ? 'x.completed_at DESC' : 'x.due_date IS NULL, x.due_date, x.code';
   const rows = db.prepare(`SELECT * FROM (
       SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name,

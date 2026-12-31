@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Note, NoteRevision, Project, Task } from '@shared/types';
+import { chinaDateTimeLabel } from '@shared/timezone';
 import { api } from '../api';
 import { NoteMarkdown } from '../components/NoteMarkdown';
 import { divButton } from '../components/a11y';
@@ -8,7 +9,7 @@ import { RelatedEvents } from '../components/CalendarTimeline';
 import { PageShell } from '../components/PageShell';
 import { readPref, writePref } from '../components/userPrefs';
 
-const time = (iso: string) => iso.replace('T', ' ').slice(0, 16);
+const time = (iso: string) => chinaDateTimeLabel(iso);
 const download = (filename: string, content: string, mime: string) => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type: mime }));

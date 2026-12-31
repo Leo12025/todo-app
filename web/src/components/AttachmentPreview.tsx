@@ -5,6 +5,7 @@ import {
   attachmentIconOf, attachmentKindOfExt, attachmentExtOf, formatFileSize,
   isInlineImageUrl, isTextAttachmentUrl,
 } from '@shared/attachments';
+import { formatChinaTime } from '@shared/timezone';
 
 const THUMB_CACHE = new Map<string, string>();
 const TEXT_PREVIEW_LIMIT = 200 * 1024;
@@ -79,7 +80,7 @@ export default function AttachmentPreview({ attachment, canWrite, onClose, onAnn
         <div className="preview-meta">
           <span className="badge">{kind}</span>
           <span>{formatFileSize(attachment.size)}</span>
-          <span>上传于 {new Date(attachment.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
+          <span>上传于 {formatChinaTime(attachment.createdAt)}</span>
         </div>
         <div className="preview-body">
           {isImage && <img src={attachment.url} alt={attachment.fileName} />}

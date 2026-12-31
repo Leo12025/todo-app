@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { addCalendarDays, weekdayIndex } from '@shared/datePhrase';
+import { chinaHour, formatChinaDateLabel, formatChinaTime } from '@shared/timezone';
 import type { HomeData, HomeLayout, HomeMetric, HomeNotice, HomeTask } from '@shared/types';
 import { api } from '../api';
 import { HomeLayoutDialog } from '../components/HomeLayoutDialog';
@@ -12,11 +13,11 @@ const NOTICE_LABEL: Record<string, string> = {
   ASSIGNED: '指派给你', STATUS_CHANGED: '状态更新', COMMENTED: '新留言',
   MENTIONED: '消息提醒', DIRECT_MESSAGE: '私信提醒', DUE_SOON: '即将到期', OVERDUE: '已逾期',
 };
-const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const time = (iso: string) => formatChinaTime(iso, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const dayText = (d: string | null) => d ? `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8, 10))} 日` : '无截止日';
 const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 const greeting = () => {
-  const h = new Date().getHours();
+  const h = chinaHour();
   return h < 6 ? '凌晨好' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好';
 };
 
@@ -71,12 +72,8 @@ export function HomePage({
   );
   const s = data.summary;
   const { layout, source } = data.layout;
-  const dateLabel = new Date(`${data.today}T00:00:00`).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
-  const inSoon = (() => {
-    const d = new Date(`${data.today}T00:00:00`);
-    d.setDate(d.getDate() + layout.dueSoonDays);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  })();
+  const dateLabel = formatChinaDateLabel(data.today);
+  const inSoon = addCalendarDays(data.today, layout.dueSoonDays);
   const headline = s.overdue > 0
     ? `有 ${s.overdue} 项任务已逾期，建议先处理`
     : s.dueSoon > 0 ? `今天有 ${s.mine} 项待办，其中 ${s.dueSoon} 项即将到期`

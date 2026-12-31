@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { AppConfig } from '@shared/types';
+import { chinaDate } from '@shared/timezone';
 import { api } from '../api';
 import { AdminSystemPanels } from '../components/SystemPanels';
 
@@ -471,7 +472,7 @@ function OpsSection({ announce, onSave, dirty }: SectionProps) {
       const blob = new Blob([JSON.stringify(r.config, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url; a.download = `todo-config-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+      a.href = url; a.download = `todo-config-${chinaDate()}.json`; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setInfo('已导出配置（凭据已脱敏）');
       announce('配置已导出（凭据已脱敏）');

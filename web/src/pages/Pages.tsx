@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { UnreadSummary, User, Project } from '@shared/types';
+import { formatChinaTime } from '@shared/timezone';
 import { api } from '../api';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
@@ -19,7 +20,7 @@ const DEFAULT_STATUS_COLORS: Record<string, string> = { TODO: '#94A3B8', IN_PROG
 const statusColor = (s: { key: string; color?: string }) =>
   /^#[0-9A-Fa-f]{6}$/.test(s.color ?? '') ? s.color! : (DEFAULT_STATUS_COLORS[s.key] ?? '#94A3B8');
 
-const time = (iso: string) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const time = (iso: string) => formatChinaTime(iso, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 function Card({ title, actions, children }: { title: string; actions?: React.ReactNode; children: React.ReactNode }) {
   return (

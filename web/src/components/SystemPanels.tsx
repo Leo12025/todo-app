@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { BackupInfo, NotificationPreferences, Paged, Project, TaskRecurrence } from '@shared/types';
 import type { TrashItem } from '@shared/types';
+import { chinaClock, chinaDate, formatChinaTime } from '@shared/timezone';
 import { api } from '../api';
 import { InlineLoading, LoadingSkeleton, RetryPanel } from './States';
 
@@ -25,7 +26,7 @@ const stamp = (v: unknown) => {
   const s = text(v);
   if (!s) return '';
   const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? s : d.toLocaleString('zh-CN', { hour12: false });
+  return Number.isNaN(d.getTime()) ? s : formatChinaTime(s);
 };
 const sizeText = (n: unknown) => {
   const v = Number(n);
@@ -155,14 +156,14 @@ export function DataTransferPanel({ onChanged }: SystemPanelProps = {}) {
     if (selectedProject) qs.set('projectId', selectedProject);
     if (format === 'json') {
       const rows = await api.get<unknown>(`/system/export?${qs.toString()}`);
-      downloadBlob(`tasks-${new Date().toISOString().slice(0, 10)}.json`,
+      downloadBlob(`tasks-${chinaDate()}.json`,
         new Blob([JSON.stringify(rowsOf(rows), null, 2)], { type: 'application/json;charset=utf-8' }));
       setInfo(`已导出 ${rowsOf(rows).length} 条任务（JSON）`);
     } else {
       const res = await fetch(`/api/system/export?${qs.toString()}`);
       if (!res.ok) throw new Error(`导出失败 (${res.status})`);
       const blob = await res.blob();
-      downloadBlob(`tasks-${new Date().toISOString().slice(0, 10)}.csv`, blob);
+      downloadBlob(`tasks-${chinaDate()}.csv`, blob);
       setInfo('已导出 CSV 文件');
     }
   });
@@ -213,13 +214,10 @@ const MUTED_TYPE_OPTIONS: { value: string; label: string; aliases: string[] }[] 
   { value: 'REPORT', label: '报告', aliases: ['REPORT'] },
 ];
 const splitMutedTypes = (raw: string) => raw.split(/[、,\s]+/).map((s) => s.trim()).filter(Boolean);
-/** 与后端 shouldNotify 同口径：按本地 HH:mm 判断，start===end 视为不开启，支持跨夜 */
+/** 与后端 shouldNotify 同口径：按 UTC+8 的 HH:mm 判断，start===end 视为不开启，支持跨夜 */
 function isWithinQuietHours(start: string, end: string, clock: string): boolean {
   if (!start || !end || start === end) return false;
   return start < end ? clock >= start && clock < end : clock >= start || clock < end;
-}
-function localClock(now: Date): string {
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
   const q = usePanelData<NotificationPreferences>('/system/notification-preferences');
@@ -229,9 +227,9 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [now, setNow] = useState(() => new Date());
+  const [clock, setClock] = useState(() => chinaClock());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    const timer = window.setInterval(() => setClock(chinaClock()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
   useEffect(() => {
@@ -250,7 +248,6 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
     const kept = mutedTokens.filter((t) => !opt.aliases.includes(t));
     setMutedText([...kept, ...(checked ? [opt.value] : [])].join('、'));
   };
-  const clock = localClock(now);
   const quietActive = quietOn && !!draft.quietHours
     && isWithinQuietHours(draft.quietHours.start, draft.quietHours.end, clock);
   const save = async () => {
@@ -308,7 +305,7 @@ export function NotificationPrefsPanel({ onChanged }: SystemPanelProps = {}) {
             : quietActive ? `当前（${clock}）处于免打扰时段`
               : `当前（${clock}）不在免打扰时段`}
         </span>
-        <small className="panel-hint">按本地时间判断，支持跨夜时段；免打扰仅影响个人提醒，群机器人不受影响。</small>
+        <small className="panel-hint">按北京时间（UTC+8）判断，支持跨夜时段；免打扰仅影响个人提醒，群机器人不受影响。</small>
       </div>
     </PanelSection>
   );
@@ -330,7 +327,7 @@ export function RecurrencePanel({ onChanged }: SystemPanelProps = {}) {
   const [title, setTitle] = useState('');
   const [rule, setRule] = useState('weekly');
   const [interval, setInterval] = useState(1);
-  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [startDate, setStartDate] = useState(() => chinaDate());
   const [projectId, setProjectId] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');

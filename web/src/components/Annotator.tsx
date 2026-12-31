@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { divButton, useFocusTrap } from './a11y';
 import type { Attachment } from '@shared/types';
+import { formatChinaTime } from '@shared/timezone';
 import { api } from '../api';
 
 type Tool = 'pen' | 'rect' | 'arrow' | 'eraser';
@@ -136,7 +137,7 @@ export default function Annotator({ attachment, onClose, onSaved }: {
             </div>
             <div className="tool-group"><button onClick={undo}>↶ 撤销</button><button onClick={clear}>清空</button></div>
             <div className="tool-group versions"><strong>历史版本 ({versions.length})</strong>
-              {versions.map((v) => <div key={v.id} className="version-row" {...divButton(() => restore(v), `恢复版本 v${v.version}`)}><span>v{v.version}{v.annotated ? ' · 标注' : ''}</span><small>{new Date(v.createdAt).toLocaleString('zh-CN', { hour12: false })}</small></div>)}
+              {versions.map((v) => <div key={v.id} className="version-row" {...divButton(() => restore(v), `恢复版本 v${v.version}`)}><span>v{v.version}{v.annotated ? ' · 标注' : ''}</span><small>{formatChinaTime(v.createdAt)}</small></div>)}
             </div>
           </div>
         </div>

@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { CHINA_TZ, chinaDate, chinaClock, chinaDayStartIso } from '../shared/timezone.js';
 
 const ENV_FILES = ['.env', '.env.local'];
 const LINE_RE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/;
@@ -63,6 +64,9 @@ function loadEnvFiles(): void {
 
 loadEnvFiles();
 
+// 固定宿主机 Node 进程时区为 UTC+8：让 new Date() 本地方法、SQLite 与日志窗口与业务时区完全一致
+process.env.TZ = CHINA_TZ;
+
 /** 端口校验：非法值快速失败，避免 Vite 代理指向错误端口后难以排查 */
 export function portOf(value: string | undefined, fallback: number, name: string): number {
   if (value === undefined || value === '') return fallback;
@@ -112,37 +116,22 @@ export const SEPARATE_DEV = process.env.SEPARATE_DEV === '1';
 if (process.env.PORT === undefined) process.env.PORT = String(SERVER_PORT);
 if (process.env.PUBLIC_BASE_URL === undefined) process.env.PUBLIC_BASE_URL = PUBLIC_BASE_URL;
 
-/** 业务时区：统一提醒、日报与统计的自然日口径，避免 UTC 与本地日混用 */
-export const BUSINESS_TZ = process.env.TZ || 'Asia/Shanghai';
+/** 业务时区固定为 UTC+8（中国时区），不受宿主环境变量影响 */
+export const BUSINESS_TZ = CHINA_TZ;
 /** 可信反向代理跳数；0 表示不信任 X-Forwarded-* 头 */
 export const TRUST_PROXY = Math.max(0, Math.min(10, Number(process.env.TRUST_PROXY) || 0));
 
-const dayFormat = new Intl.DateTimeFormat('en-CA', {
-  timeZone: BUSINESS_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
-});
-const partsFormat = new Intl.DateTimeFormat('en-US', {
-  timeZone: BUSINESS_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-});
-
 /** 业务时区下的今天（YYYY-MM-DD） */
 export function businessToday(at: Date = new Date()): string {
-  return dayFormat.format(at);
+  return chinaDate(at);
 }
 
 /** 业务时区下的当前时刻 HH:mm（00:00–23:59） */
 export function businessClock(at: Date = new Date()): string {
-  const parts = partsFormat.formatToParts(at);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
-  return `${get('hour')}:${get('minute')}`;
+  return chinaClock(at);
 }
 
 /** 业务时区下今天 00:00 对应的 UTC ISO 时间戳，用于按自然日去重 */
 export function businessDayStartIso(at: Date = new Date()): string {
-  const parts = partsFormat.formatToParts(at);
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
-  const wallAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
-  const offsetMs = wallAsUtc - Math.floor(at.getTime() / 1000) * 1000;
-  const [y, m, d] = businessToday(at).split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d) - offsetMs).toISOString();
+  return chinaDayStartIso(chinaDate(at));
 }

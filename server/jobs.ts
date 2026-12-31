@@ -16,6 +16,7 @@ import { replicateBackup } from './distributed.js';
 import { writeInboxReminder, shouldNotify } from './messageCenter.js';
 import { pruneDanglingEventLinks } from './eventLinks.js';
 import { cleanupOrphanUploads } from './attachments.js';
+import { chinaClockSeconds, chinaDayStartMs } from '../shared/timezone.js';
 import type { BackupInfo } from '@shared/types';
 
 export const BACKUP_DIR = path.join(DATA_DIR, 'backup');
@@ -60,7 +61,7 @@ schedule('remind', '*/10 * * * *', async () => {
   const config = getConfig();
   const days = config.notification.remindBeforeDays as number;
   const today = businessToday();
-  const todayStart = new Date(`${today}T00:00:00`).getTime();
+  const todayStart = chinaDayStartMs(today);
   const since = businessDayStartIso();
   const atTime = config.notification.dueTodayRemindTime ?? '09:00';
   const todayDueReady = businessClock() >= atTime;
@@ -84,7 +85,7 @@ schedule('remind', '*/10 * * * *', async () => {
   const todayDueItems: typeof tasks = [];
   db.transaction(() => {
     for (const task of tasks) {
-      const diff = Math.round((new Date(`${task.due_date}T00:00:00`).getTime() - todayStart) / 86400000);
+      const diff = Math.round((chinaDayStartMs(task.due_date) - todayStart) / 86400000);
       if (diff === 0) {
         if (!todayDueReady) continue;
         todayDueItems.push(task);
@@ -212,7 +213,7 @@ const BACKUP_FILE_RE = /^(\d{4}-\d{2}-\d{2}(?:-\d{6})?)\.db$/;
 /** 立即备份不覆盖已有文件：同日多次备份追加时分秒，仍冲突时用随机后缀 */
 function backupStem(date: string): string {
   if (!fs.existsSync(path.join(BACKUP_DIR, `${date}.db`))) return date;
-  let stem = `${date}-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`;
+  let stem = `${date}-${chinaClockSeconds().replace(/:/g, '')}`;
   while (fs.existsSync(path.join(BACKUP_DIR, `${stem}.db`))) stem = `${date}-${uid().replace(/\D/g, '').slice(0, 6).padEnd(6, '0')}`;
   return stem;
 }
@@ -302,11 +303,11 @@ function rotateBackups(todayStr: string) {
     .filter((f) => BACKUP_FILE_RE.test(f))
     .map((f) => ({ name: f, stem: BACKUP_FILE_RE.exec(f)![1], date: f.slice(0, 10) }))
     .sort((a, b) => b.date.localeCompare(a.date));
-  const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+  const todayMs = chinaDayStartMs(todayStr);
   const seenWeek = new Set<string>();
   const seenMonth = new Set<string>();
   for (const { name, stem, date } of files) {
-    const ageDays = Math.round((todayMs - new Date(`${date}T00:00:00Z`).getTime()) / 86400000);
+    const ageDays = Math.round((todayMs - chinaDayStartMs(date)) / 86400000);
     const weekKey = String(Math.floor(ageDays / 7));
     const monthKey = date.slice(0, 7);
     let keep = ageDays <= BACKUP_KEEP_DAYS;

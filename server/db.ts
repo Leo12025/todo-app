@@ -291,8 +291,8 @@ function seedDemo() {
   }
 
   const insertComment = db.prepare('INSERT INTO comments (id,task_id,author_id,content,created_at) VALUES (?,?,?,?,?)');
-  const t1620 = new Date('2026-12-20T16:08:00').toISOString();
-  const t1621 = new Date('2026-12-20T16:09:00').toISOString();
+  const t1620 = new Date('2026-12-20T16:08:00+08:00').toISOString();
+  const t1621 = new Date('2026-12-20T16:09:00+08:00').toISOString();
   insertComment.run('c-1', 't-XH-24', 'u-zhao', '第一版视觉稿已放到附件，重点看主视觉和留白。', t1620);
   insertComment.run('c-2', 't-XH-24', 'u-zhao', '导航区域建议再压缩 20px，首屏能多露出一块内容。', t1621);
 
