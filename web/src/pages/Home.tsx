@@ -3,6 +3,7 @@ import { addCalendarDays, weekdayIndex } from '@shared/datePhrase';
 import type { HomeData, HomeLayout, HomeMetric, HomeNotice, HomeTask } from '@shared/types';
 import { api } from '../api';
 import { HomeLayoutDialog } from '../components/HomeLayoutDialog';
+import { OverdueSnoozeActions, postponeOverdueTask } from '../components/OverdueSnoozeActions';
 import { divButton } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 
@@ -42,6 +43,8 @@ export function HomePage({
   const [noticeRead, setNoticeRead] = useState<Set<string>>(new Set());
   const [showLayout, setShowLayout] = useState(false);
   const [layoutError, setLayoutError] = useState('');
+  const [busySnooze, setBusySnooze] = useState('');
+  const [snoozeError, setSnoozeError] = useState('');
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try { setData(await api.get<HomeData>('/home')); }
@@ -84,6 +87,15 @@ export function HomePage({
     api.patch(`/inbox/${n.id}/read`, {}).catch(() => {});
     if (n.conversationId && onOpenConversation) onOpenConversation(n.conversationId);
     else if (n.taskId) onOpenTask(n.taskId);
+  };
+
+  const postponeOverdue = async (t: HomeTask, days: number) => {
+    setBusySnooze(`${t.source ?? 'project'}:${t.id}`); setSnoozeError('');
+    try {
+      await postponeOverdueTask(t, days, data.today);
+      await load();
+    } catch (e) { setSnoozeError(e instanceof Error ? e.message : '改期失败'); }
+    finally { setBusySnooze(''); }
   };
 
   const metricDefs: Record<HomeMetric, { label: string; value: string; hint: string; cls: string; go: () => void }> = {
@@ -150,19 +162,23 @@ export function HomePage({
           <button className="link-btn" onClick={() => onOpenMyTasks?.('open')}>查看全部 ›</button>
         </div>
         <div className="page-card-body">
+          {snoozeError && <div className="inline-error">{snoozeError}</div>}
           {data.attention.length === 0 ? <div className="empty">暂无待办任务</div> : data.attention.map((t) => {
+            const key = `${t.source ?? 'project'}:${t.id}`;
             const overdue = !!t.dueDate && t.dueDate < data.today;
             const soon = !!t.dueDate && t.dueDate >= data.today && t.dueDate <= inSoon;
             return (
-              <div key={`${t.source ?? 'project'}:${t.id}`} className="home-task"
-                {...divButton(() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id), `打开任务 ${t.title}`)}>
+              <div key={key} className={`home-task${overdue ? ' overdue' : ''}`}>
                 <span className={`state-mark ${t.status}`} />
-                <div className="home-task-main">
+                <div className="home-task-main"
+                  {...divButton(() => t.source === 'personal' ? onOpenPersonal() : onOpenTask(t.id), `打开任务 ${t.title}`)}>
                   <strong>{t.title}</strong>
                   <small>{t.code} · {t.projectName} · {STATUS_LABEL[t.status] ?? t.status}</small>
                 </div>
                 {(overdue || soon) && <span className={`badge ${overdue ? 'badge-overdue' : 'badge-due_soon'}`}>{overdue ? '已逾期' : '临期'}</span>}
                 <time className={overdue ? 'overdue' : ''}>{dayText(t.dueDate)}</time>
+                {overdue && <OverdueSnoozeActions today={data.today} busy={busySnooze === key}
+                  onPostpone={(days) => void postponeOverdue(t, days)} />}
               </div>
             );
           })}

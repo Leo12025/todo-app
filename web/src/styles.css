@@ -912,6 +912,9 @@ button.danger:hover { background: var(--danger-chip-bg); }
 .home-task time { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .home-task time.overdue { color: var(--danger); }
 .home-task > .state-mark { flex: 0 0 auto; }
+.home-task.overdue { flex-wrap: wrap; cursor: default; }
+.home-task.overdue .home-task-main { cursor: pointer; }
+.home-task.overdue .overdue-snooze { margin-left: auto; }
 .home-schedule-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
 .home-schedule-day { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; font: inherit; }
 .home-schedule-day small { color: var(--muted); font-size: 10px; }
@@ -1374,7 +1377,18 @@ button.danger:hover { background: var(--danger-chip-bg); }
   .task-list-main { flex: 1 1 calc(100% - 110px); }
   .task-list-row time { margin-left: auto; }
   .task-list-row .admin-actions { flex: 1 0 100%; justify-content: flex-end; }
+  .home-task.overdue .overdue-snooze, .task-list-row .overdue-snooze { flex: 1 0 100%; justify-content: flex-end; margin-left: 0; }
 }
+
+/* 逾期任务「1 / 2 / 3 天后处理」快捷改期 */
+.overdue-snooze { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.snooze-btn { border: 1px solid var(--border); background: var(--surface-3); color: var(--text);
+  border-radius: 6px; padding: 3px 7px; font: inherit; font-size: 11px; line-height: 1.5;
+  cursor: pointer; white-space: nowrap; }
+.snooze-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.snooze-btn:disabled { opacity: .55; cursor: not-allowed; }
+.inline-notice { background: var(--primary-soft); color: var(--primary); border-radius: 6px;
+  padding: 8px 12px; margin-bottom: 12px; font-size: 13px; }
 
 @media print {
   @page { size: A4 portrait; margin: 0; }
