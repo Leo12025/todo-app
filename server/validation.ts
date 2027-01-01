@@ -1,6 +1,7 @@
 import { db } from './db.js';
 import { validateSubtasksFormat } from '@shared/subtasks';
 import { knownStatusKeys } from '@shared/status';
+import { validateTaskTimeFields } from '@shared/taskTime';
 import type { AppConfig, Priority, TaskStatus } from '@shared/types';
 
 const PRIORITIES = new Set<string>(['LOW', 'MEDIUM', 'HIGH', 'URGENT']);
@@ -54,7 +55,7 @@ export function validateTaskFields(
     if (subtaskErr) return subtaskErr;
   }
   if ('dependsOn' in patch && patch.dependsOn !== undefined && !Array.isArray(patch.dependsOn)) return '前置任务格式无效';
-  return null;
+  return validateTaskTimeFields(patch);
 }
 
 export function normalizeTaskStatus(value: unknown): TaskStatus {

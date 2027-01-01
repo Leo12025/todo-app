@@ -121,6 +121,12 @@ export interface Task {
   status: TaskStatus;
   assigneeId: string | null;
   dueDate: string | null;
+  /** 计划时间档案：UTC ISO 时间戳；耗时由起止派生 */
+  plannedStartAt?: string | null;
+  plannedEndAt?: string | null;
+  plannedDurationMinutes?: number | null;
+  actualStartAt?: string | null;
+  actualDurationMinutes?: number | null;
   order: number;
   priority?: Priority | null;
   prioritySource?: 'manual' | 'auto';

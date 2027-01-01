@@ -10,6 +10,7 @@ import { TagPicker } from './TagPicker';
 import { StatusConfirmPanel, needsStatusConfirm } from './StatusSwitcher';
 import { divButton, useFocusTrap } from './a11y';
 import { VirtualList } from './VirtualList';
+import { PlannedTimeFields } from './TaskTimeFields';
 
 /** 触屏与键盘通用替代路径：用可聚焦菜单完成拖拽才能做的「改状态 / 改分组 / 改期」 */
 export function MoveMenuDialog({ title, options, onPick, onClose }: {
@@ -482,7 +483,10 @@ export function GlobalSearch({ projects, onClose, onOpenTask }: {
   );
 }
 
-export type PersonalTaskInput = { title: string; description?: string; dueDate?: string | null };
+export type PersonalTaskInput = {
+  title: string; description?: string; dueDate?: string | null;
+  plannedStartAt?: string | null; plannedEndAt?: string | null;
+};
 
 /** 个人空间新建任务表单：供「新建任务弹窗」与个人空间内联添加共用 */
 export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, defaultDueDate, variant = 'inline', onCancel, beforeFields }: {
@@ -499,6 +503,8 @@ export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, defaultD
   const today = useBusinessToday();
   const [dueDate, setDueDate] = useState(initialDueDate ?? defaultDueDate ?? '');
   const [dateTouched, setDateTouched] = useState(!!initialDueDate);
+  const [plannedStartAt, setPlannedStartAt] = useState<string | null>(null);
+  const [plannedEndAt, setPlannedEndAt] = useState<string | null>(null);
   const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -512,9 +518,11 @@ export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, defaultD
     if (!title.trim() || busy) return;
     setBusy(true); setError('');
     try {
-      const ok = await onCreate({ title: title.trim(), description: description.trim() || undefined, dueDate: dueDate || null });
+      const ok = await onCreate({ title: title.trim(), description: description.trim() || undefined,
+        dueDate: dueDate || null, plannedStartAt, plannedEndAt });
       if (ok === false) return;
-      setTitle(''); setDescription(''); setDueDate(initialDueDate ?? defaultDueDate ?? ''); setDateTouched(false); setUndoDate(null);
+      setTitle(''); setDescription(''); setDueDate(initialDueDate ?? defaultDueDate ?? ''); setDateTouched(false);
+      setPlannedStartAt(null); setPlannedEndAt(null); setUndoDate(null);
       await onCreated?.();
     } catch (err) { setError(err instanceof Error ? err.message : '创建失败'); }
     finally { setBusy(false); }
@@ -536,6 +544,8 @@ export function PersonalTaskForm({ onCreate, onCreated, initialDueDate, defaultD
         onChange={(e) => setDescription(e.target.value)} /></label>
       <label className="field"><span>截止日期</span><input type="date" value={dueDate}
         onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} /></label>
+      <PlannedTimeFields start={plannedStartAt} end={plannedEndAt}
+        onChange={({ plannedStartAt: s, plannedEndAt: e }) => { setPlannedStartAt(s); setPlannedEndAt(e); }} />
       <div className="rec-notice">个人空间任务仅自己可见，不占用项目编号，也不进入项目统计与合集。</div>
       {error && <div className="inline-error">{error}</div>}
     </div>
@@ -568,8 +578,8 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   defaultProjectId?: string; defaultTarget?: 'personal' | 'project'; initialDueDate?: string;
   defaultAssigneeId?: string; meId?: string; taskDefaults?: TaskCreateDefaults;
   onCreatePersonal?: (input: PersonalTaskInput) => Promise<boolean | void>;
-  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => Promise<boolean | void>;
-  onCreateBatch?: (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => Promise<boolean | void>;
+  onCreateProject?: (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[]; plannedStartAt?: string | null; plannedEndAt?: string | null }) => Promise<boolean | void>;
+  onCreateBatch?: (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; plannedStartAt?: string | null; plannedEndAt?: string | null }) => Promise<boolean | void>;
   onClose: () => void;
   subtasksEnabled?: boolean; subtasksAutoSuggest?: boolean;
 }) {
@@ -585,6 +595,8 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
   const [assigneeTouched, setAssigneeTouched] = useState(false);
   const [dueDate, setDueDate] = useState(initialDueDate ?? '');
   const [dateTouched, setDateTouched] = useState(!!initialDueDate);
+  const [plannedStartAt, setPlannedStartAt] = useState<string | null>(null);
+  const [plannedEndAt, setPlannedEndAt] = useState<string | null>(null);
   const [undoDate, setUndoDate] = useState<{ title: string; dueDate: string } | null>(null);
   const [taskSetId, setTaskSetId] = useState('');
   const [tagIds, setTagIds] = useState<string[]>([]);
@@ -665,9 +677,10 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
     try {
       const ok = batch
         ? await onCreateBatch?.({ projectId, titles: lines, assigneeId: assigneeId || undefined,
-          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds })
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds,
+          plannedStartAt: batch ? undefined : plannedStartAt, plannedEndAt: batch ? undefined : plannedEndAt })
         : await onCreateProject?.({ projectId, title: title.trim(), assigneeId: assigneeId || undefined,
-          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks });
+          dueDate: dueDate || undefined, taskSetId: taskSetId || null, tagIds, subtasks, plannedStartAt, plannedEndAt });
       if (ok !== false) onClose();
     } catch (e) { setError(e instanceof Error ? e.message : '创建失败'); }
     finally { setBusy(false); }
@@ -723,6 +736,8 @@ export function NewTaskDialog({ users, projects, sets, tagGroups, tags, onQuickC
           </select></label>
           <label className="field"><span>截止日期</span><input type="date" value={dueDate} onChange={(e) => { setDateTouched(true); setDueDate(e.target.value); }} />
             <small className="hint">预填默认值可在「个人设置 → 新建任务默认」中调整</small></label>
+          {!batch && <PlannedTimeFields start={plannedStartAt} end={plannedEndAt} disabled={batch}
+            onChange={({ plannedStartAt: s, plannedEndAt: e }) => { setPlannedStartAt(s); setPlannedEndAt(e); }} />}
           <div className="tool-group">
             <strong>标签</strong>
             {tagIds.length > 0 && <div className="tag-options" style={{ margin: '6px 0' }}>

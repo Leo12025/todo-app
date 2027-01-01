@@ -11,6 +11,7 @@ import {
 } from '../visibility.js';
 import { listResult, safeJson, selectRows } from '../pagination.js';
 import { validateTaskFields, validDate, type TaskPatch } from '../validation.js';
+import { validateTaskTimeFields } from '@shared/taskTime';
 import { normalizeSubtasks } from '@shared/subtasks';
 import { flushAccessLogs, recentAccessLogs } from '../hardening.js';
 import { liveStats } from '../events.js';
@@ -175,12 +176,15 @@ systemRoutes.delete('/system/trash', requireAdmin, (req, res) => {
 // ---------- 任务数据导出 / 导入 ----------
 const EXPORT_COLUMNS = [
   'code', 'title', 'description', 'status', 'assigneeId', 'dueDate', 'priority',
+  'plannedStartAt', 'plannedEndAt', 'actualStartAt', 'completedAt',
   'tags', 'subtasks', 'projectId', 'createdAt', 'updatedAt',
 ] as const;
 
 interface ExportRow {
   code: string; title: string; description: string | null; status: string;
   assigneeId: string | null; dueDate: string | null; priority: string | null;
+  plannedStartAt: string | null; plannedEndAt: string | null;
+  actualStartAt: string | null; completedAt: string | null;
   tags: string[]; subtasks: unknown[]; projectId: string;
   createdAt: string; updatedAt: string;
 }
@@ -197,6 +201,8 @@ function visibleTaskRows(req: Request, res: Response): ExportRow[] | null {
     code: r.code as string, title: r.title as string, description: (r.description as string) ?? null,
     status: r.status as string, assigneeId: (r.assignee_id as string) ?? null,
     dueDate: (r.due_date as string) ?? null, priority: (r.priority as string) ?? null,
+    plannedStartAt: (r.planned_start_at as string) ?? null, plannedEndAt: (r.planned_end_at as string) ?? null,
+    actualStartAt: (r.actual_start_at as string) ?? null, completedAt: (r.completed_at as string) ?? null,
     tags: safeJson<string[]>(r.tags, []), subtasks: safeJson<unknown[]>(r.subtasks, []),
     projectId: r.project_id as string, createdAt: r.created_at as string, updatedAt: r.updated_at as string,
   }));
@@ -263,6 +269,10 @@ const FIELD_ALIASES: Record<string, string> = {
   负责人: 'assigneeId', dueDate: 'dueDate', duedate: 'dueDate', 截止日期: 'dueDate',
   priority: 'priority', 优先级: 'priority', tags: 'tags', 标签: 'tags',
   subtasks: 'subtasks', 子任务: 'subtasks',
+  plannedStartAt: 'plannedStartAt', plannedstartat: 'plannedStartAt', 计划开始时间: 'plannedStartAt',
+  plannedEndAt: 'plannedEndAt', plannedendat: 'plannedEndAt', 预计完成时间: 'plannedEndAt',
+  actualStartAt: 'actualStartAt', actualstartat: 'actualStartAt', 实际开始时间: 'actualStartAt',
+  completedAt: 'completedAt', completedat: 'completedAt', 实际完成时间: 'completedAt',
 };
 
 /** 列别名归一 + 字符串字段转类型；id/code/时间戳等标识列一律忽略 */
@@ -314,12 +324,18 @@ systemRoutes.post('/system/import', (req, res) => {
     if (patch.dueDate && !validDate(patch.dueDate)) {
       return res.status(400).json(fail(`第 ${i + 1} 条截止日期格式应为 YYYY-MM-DD`));
     }
+    const timeErr = validateTaskTimeFields(patch);
+    if (timeErr) return res.status(400).json(fail(`第 ${i + 1} 条数据无效：${timeErr}`));
     rows.push({
       title: String(patch.title).trim(), description: (patch.description as string | null) ?? null,
       status: (patch.status as string | undefined) ?? 'TODO',
       assigneeId: (patch.assigneeId as string | null) ?? null,
       dueDate: (patch.dueDate as string | null) ?? null,
       priority: (patch.priority as string | null) ?? null,
+      plannedStartAt: (patch.plannedStartAt as string | null) ?? null,
+      plannedEndAt: (patch.plannedEndAt as string | null) ?? null,
+      actualStartAt: (patch.actualStartAt as string | null) ?? null,
+      completedAt: (patch.completedAt as string | null) ?? null,
       tags: Array.isArray(patch.tags) ? patch.tags.map(String) : [],
       subtasks: normalizeSubtasks(patch.subtasks),
     });
@@ -334,15 +350,17 @@ systemRoutes.post('/system/import', (req, res) => {
   db.transaction(() => {
     const seqStmt = db.prepare('UPDATE projects SET next_seq=next_seq+1 WHERE id=? RETURNING next_seq');
     const insert = db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,description,status,
-      assignee_id,due_date,sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      assignee_id,due_date,planned_start_at,planned_end_at,actual_start_at,completed_at,
+      sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     for (let i = 0; i < rows.length; i++) {
       const { next_seq } = seqStmt.get(project.id) as { next_seq: number };
       const code = `${project.code_prefix}-${next_seq}`;
       const id = `t-${uid()}`;
       const row = rows[i];
       insert.run(id, code, project.id, null, row.title, row.description, row.status, row.assigneeId,
-        row.dueDate, maxOrder + i + 1, row.priority, 'manual', JSON.stringify(row.tags),
+        row.dueDate, row.plannedStartAt, row.plannedEndAt, row.actualStartAt, row.completedAt,
+        maxOrder + i + 1, row.priority, 'manual', JSON.stringify(row.tags),
         JSON.stringify(row.subtasks), '[]', actor, ts, ts);
       activity(id, project.id, actor, 'TASK_CREATED', { code, title: row.title, imported: true });
       codes.push(code);
@@ -354,7 +372,10 @@ systemRoutes.post('/system/import', (req, res) => {
 
 interface ImportedTask {
   title: string; description: string | null; status: string; assigneeId: string | null;
-  dueDate: string | null; priority: string | null; tags: string[]; subtasks: unknown[];
+  dueDate: string | null; priority: string | null;
+  plannedStartAt: string | null; plannedEndAt: string | null;
+  actualStartAt: string | null; completedAt: string | null;
+  tags: string[]; subtasks: unknown[];
 }
 
 // ---------- 备份 / 恢复 ----------

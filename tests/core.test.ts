@@ -18,7 +18,8 @@ import { validDate, validateTaskFields } from '../server/validation.ts';
 import { getConfig, saveConfig, maskSecrets, publicConfigFor, validateConfig, mergeConfig, isValidAesKey, isValidClock,
   isAllowedAiEndpoint, DEFAULT_HOME_LAYOUT, HOME_MODULES, normalizeHomeLayout, validateHomeLayout } from '../server/config.ts';
 import { validateSubtasksFormat, normalizeSubtasks, subtaskStats, sameSubtasks, parseRuleTitles, suggestSubtasksFromRules } from '@shared/subtasks';
-import type { Subtask, Task } from '@shared/types';
+import { actualDurationMinutes, formatDurationMinutes, isValidIsoTimestamp, plannedDurationMinutes, validateTaskTimeFields } from '@shared/taskTime';
+import type { Subtask, Task, TaskStatus } from '@shared/types';
 import { encryptWecomMessage, decryptWecomMessage, verifyWecomSignature, wecomSignature } from '../server/wecomCrypto.ts';
 import { computeWorkbenchKeydata } from '../server/wecomWorkbench.ts';
 import { buildWeComAppMessage, buildWeComWebhookMessage } from '../server/wecomMessages.ts';
@@ -1989,4 +1990,174 @@ test('暂缓与放弃：不列入提醒、活跃统计与前置依赖，可确�
     db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
     invalidateReportCache();
   }
+});
+
+test('任务时间档案：ISO 校验、派生耗时、计划/实际时间随状态流转与批量/个人空间一致', async () => {
+  assert.equal(isValidIsoTimestamp('2026-12-31T02:00:00.000Z'), true);
+  assert.equal(isValidIsoTimestamp('2026-02-30T02:00:00.000Z'), false);
+  assert.equal(isValidIsoTimestamp('2026-12-31 10:00'), false);
+  assert.match(validateTaskTimeFields({ plannedStartAt: '2026-12-31T03:00:00.000Z', plannedEndAt: '2026-12-31T02:00:00.000Z' }) ?? '', /预计完成时间必须晚于/);
+  assert.match(validateTaskTimeFields({ actualStartAt: '2026-12-31T03:00:00.000Z', completedAt: '2026-12-31T02:00:00.000Z' }) ?? '', /实际完成时间不能早于/);
+  assert.equal(validateTaskTimeFields({ plannedStartAt: '2026-12-31T02:00:00.000Z', plannedEndAt: '2026-12-31T03:30:00.000Z' }), null);
+  assert.equal(plannedDurationMinutes('2026-12-31T02:00:00.000Z', '2026-12-31T03:30:00.000Z'), 90);
+  assert.equal(actualDurationMinutes('2026-12-31T02:00:00.000Z', '2026-12-31T02:08:00.000Z'), 8);
+  assert.equal(formatDurationMinutes(90), '1 小时 30 分钟');
+  assert.equal(formatDurationMinutes(8), '8 分钟');
+
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { extensions } = await import('../server/routes/extensions.ts');
+  const { personalRoutes } = await import('../server/routes/personal.ts');
+  const a = { id: 'u-time-a', name: '时间甲', role: 'admin' as const };
+  const pid = 'p-time-test';
+  const ts = new Date().toISOString();
+  const start = '2026-12-31T02:00:00.000Z';
+  const end = '2026-12-31T03:30:00.000Z';
+  db.prepare('DELETE FROM project_members WHERE project_id=?').run(pid);
+  db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+  db.prepare('DELETE FROM users WHERE id=?').run(a.id);
+  db.prepare('INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(a.id, a.name, 'time_a', a.role, null, '[]', ts);
+  db.prepare('INSERT INTO projects (id,name,code_prefix,owner_id,member_ids,created_at) VALUES (?,?,?,?,?,?)')
+    .run(pid, '时间测试项目', 'TIME', a.id, JSON.stringify([a.id]), ts);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = a; next(); });
+  app.use('/api', api, extensions, personalRoutes);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = async (method: string, url: string, body?: unknown) => {
+    const res = await fetch(`${base}${url}`, {
+      method, headers: { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() as { code: number; message: string; data: Record<string, unknown> } };
+  };
+  try {
+    const created = await call('POST', '/tasks', {
+      projectId: pid, title: '计划时段任务', dueDate: '2026-12-31',
+      plannedStartAt: start, plannedEndAt: end,
+    });
+    assert.equal(created.status, 200);
+    const taskId = String(created.json.data.id);
+    assert.equal(created.json.data.plannedStartAt, start);
+    assert.equal(created.json.data.plannedDurationMinutes, 90);
+    assert.equal(created.json.data.actualStartAt, null);
+
+    const bad = await call('PATCH', `/tasks/${taskId}`, { plannedEndAt: '2026-12-31T01:00:00.000Z' });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.message, /预计完成时间必须晚于/);
+
+    assert.equal((await call('PATCH', `/tasks/${taskId}`, { status: 'IN_PROGRESS' })).status, 200);
+    const working = db.prepare('SELECT actual_start_at, completed_at FROM tasks WHERE id=?').get(taskId) as
+      { actual_start_at: string | null; completed_at: string | null };
+    assert.ok(working.actual_start_at);
+    assert.equal(working.completed_at, null);
+
+    assert.equal((await call('PATCH', `/tasks/${taskId}`, { status: 'DONE' })).status, 200);
+    const done = await call('GET', `/tasks/${taskId}`);
+    assert.equal(done.json.data.actualStartAt, working.actual_start_at);
+    assert.ok(done.json.data.completedAt);
+    assert.equal(done.json.data.actualDurationMinutes,
+      actualDurationMinutes(String(done.json.data.actualStartAt), String(done.json.data.completedAt)));
+
+    // 重开视为新的执行区间，清空实际起止；计划时段可单独清空
+    assert.equal((await call('PATCH', `/tasks/${taskId}`, { status: 'TODO' })).status, 200);
+    const reopened = db.prepare('SELECT actual_start_at, completed_at FROM tasks WHERE id=?').get(taskId) as
+      { actual_start_at: string | null; completed_at: string | null };
+    assert.equal(reopened.actual_start_at, null);
+    assert.equal(reopened.completed_at, null);
+    const cleared = await call('PATCH', `/tasks/${taskId}`, { plannedStartAt: null, plannedEndAt: null });
+    assert.equal(cleared.json.data.plannedStartAt, null);
+    assert.equal(cleared.json.data.plannedDurationMinutes, null);
+
+    // 批量状态流转与单条同口径
+    const batchTask = await call('POST', '/tasks', { projectId: pid, title: '批量时间任务' });
+    const batchId = String(batchTask.json.data.id);
+    assert.equal((await call('POST', '/tasks/batch', { ids: [batchId], patch: { status: 'IN_PROGRESS' } })).status, 200);
+    const batchWorking = db.prepare('SELECT actual_start_at FROM tasks WHERE id=?').get(batchId) as { actual_start_at: string | null };
+    assert.ok(batchWorking.actual_start_at);
+    assert.equal((await call('POST', '/tasks/batch', { ids: [batchId], patch: { status: 'DONE' } })).status, 200);
+    const batchDone = db.prepare('SELECT actual_start_at, completed_at FROM tasks WHERE id=?').get(batchId) as
+      { actual_start_at: string | null; completed_at: string | null };
+    assert.equal(batchDone.actual_start_at, batchWorking.actual_start_at);
+    assert.ok(batchDone.completed_at);
+
+    // 个人空间同样支持计划时段与自动实际时间
+    const personal = await call('POST', '/personal/tasks', { title: '个人排期', plannedStartAt: start, plannedEndAt: end });
+    assert.equal(personal.status, 200);
+    const ptId = String(personal.json.data.id);
+    assert.equal(personal.json.data.plannedDurationMinutes, 90);
+    assert.equal((await call('PATCH', `/personal/tasks/${ptId}`, { status: 'IN_PROGRESS' })).status, 200);
+    assert.equal((await call('PATCH', `/personal/tasks/${ptId}`, { status: 'DONE' })).status, 200);
+    const ptDone = await call('GET', '/personal/tasks');
+    const pt = (ptDone.json.data as unknown as Record<string, unknown>[]).find((x) => x.id === ptId)!;
+    assert.ok(pt.actualStartAt);
+    assert.ok(pt.completedAt);
+    assert.equal(pt.actualDurationMinutes, actualDurationMinutes(String(pt.actualStartAt), String(pt.completedAt)));
+  } finally {
+    server.close();
+    const ids = (db.prepare('SELECT id FROM tasks WHERE project_id=?').all(pid) as { id: string }[]).map((r) => r.id);
+    for (const id of ids) {
+      db.prepare('DELETE FROM activities WHERE task_id=?').run(id);
+      db.prepare('DELETE FROM inbox WHERE task_id=?').run(id);
+    }
+    db.prepare('DELETE FROM tasks WHERE project_id=?').run(pid);
+    db.prepare('DELETE FROM personal_tasks WHERE user_id=?').run(a.id);
+    db.prepare('DELETE FROM projects WHERE id=?').run(pid);
+    db.prepare('DELETE FROM users WHERE id=?').run(a.id);
+  }
+});
+
+test('企微卡片展示计划时段与耗时，回调按配置完成态并兜底实际开始', async () => {
+  const cfg = getConfig();
+  const ts = new Date().toISOString();
+  const plannedStart = '2026-12-31T02:00:00.000Z';
+  const plannedEnd = '2026-12-31T03:30:00.000Z';
+  const actualStart = '2026-12-31T02:00:00.000Z';
+  const completed = '2026-12-31T02:08:00.000Z';
+  const plannedCard = buildTaskConfirmCard(cfg, {
+    id: 't-card-time', title: '卡片时间', project_id: 'p-card-time', due_date: '2026-12-31',
+    planned_start_at: plannedStart, planned_end_at: plannedEnd,
+  }, 'ww-time-user');
+  assert.match(String(plannedCard.sub_title_text), /计划 12-31 10:00–11:30（预计 1 小时 30 分钟）/);
+  const doneCard = buildTaskConfirmCard(cfg, {
+    id: 't-card-time', title: '卡片时间', project_id: 'p-card-time', due_date: '2026-12-31',
+    actual_start_at: actualStart, completed_at: completed,
+  }, 'ww-time-user');
+  assert.match(String(doneCard.sub_title_text), /实际 12-31 10:00–10:08 · 耗时 8 分钟/);
+  assert.match(chinaDateTimeLabel(actualStart), /2026-12-31 10:00/);
+
+  db.prepare('DELETE FROM activities WHERE task_id=?').run('t-card-time');
+  db.prepare('DELETE FROM inbox WHERE task_id=?').run('t-card-time');
+  db.prepare('DELETE FROM tasks WHERE id=?').run('t-card-time');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-card-time');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-card-time');
+  db.prepare('INSERT INTO users (id,name,username,role,password_hash,project_ids,created_at,wecom_user_id) VALUES (?,?,?,?,?,?,?,?)')
+    .run('u-card-time', '卡片时间成员', 'card_time', 'admin', null, '[]', ts, 'ww-time-user');
+  db.prepare('INSERT INTO projects (id,name,code_prefix,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?)')
+    .run('p-card-time', '卡片时间项目', 'CTIME', 'u-card-time', '["u-card-time"]', 'private', 'ACTIVE', ts);
+  db.prepare('INSERT INTO tasks (id,code,project_id,title,status,assignee_id,sort_order,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run('t-card-time', 'CTIME-1', 'p-card-time', '卡片点完成', 'IN_PROGRESS', 'u-card-time', 0, 'u-card-time', ts, ts);
+  const customCfg = structuredClone(cfg);
+  customCfg.task.statuses = customCfg.task.statuses.map((s) => s.key === 'DONE' ? { ...s, key: 'FINISHED' as TaskStatus } : s);
+  const key = makeCardEventKey(customCfg, 'ww-time-user', 't-card-time');
+  const res = await handleTemplateCardEvent({ wecomUserId: 'ww-time-user', eventKey: key, config: customCfg });
+  assert.equal(res.ok, true);
+  const row = db.prepare('SELECT status, actual_start_at, completed_at, created_at FROM tasks WHERE id=?').get('t-card-time') as
+    { status: string; actual_start_at: string | null; completed_at: string | null; created_at: string };
+  assert.equal(row.status, 'FINISHED');
+  assert.equal(row.actual_start_at, row.created_at);
+  assert.ok(row.completed_at);
+
+  db.prepare('DELETE FROM activities WHERE task_id=?').run('t-card-time');
+  db.prepare('DELETE FROM inbox WHERE task_id=?').run('t-card-time');
+  db.prepare('DELETE FROM tasks WHERE id=?').run('t-card-time');
+  db.prepare('DELETE FROM projects WHERE id=?').run('p-card-time');
+  db.prepare('DELETE FROM users WHERE id=?').run('u-card-time');
 });

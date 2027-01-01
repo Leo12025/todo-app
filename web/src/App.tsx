@@ -26,6 +26,9 @@ import { Kanban, CalendarView, type CalendarTask,
   BatchBar, TemplatesPanel, ArchivePanel, GlobalSearch, NewTaskDialog, TaskSetsPanel, useBusinessToday } from './components/Views';
 import { CalendarTimeline, RelatedEvents, type EventDraft } from './components/CalendarTimeline';
 import { TagPicker } from './components/TagPicker';
+import { ActualTimeSummary, isoToLocalInput, localInputToIso } from './components/TaskTimeFields';
+import { chinaDateTimeLabel } from '@shared/timezone';
+import { formatDurationMinutes, plannedDurationMinutes } from '@shared/taskTime';
 import { ProfileDialog } from './components/ProfileDialog';
 import { EventRecordDialog } from './components/EventRecordDialog';
 import { PageShell } from './components/PageShell';
@@ -222,6 +225,9 @@ export default function App() {
   const [picker, setPicker] = useState<'assignee' | 'taskSet' | null>(null);
   const [draftAssignee, setDraftAssignee] = useState('');
   const [draftTaskSet, setDraftTaskSet] = useState<string>('');
+  const [planTimeOpen, setPlanTimeOpen] = useState(false);
+  const [draftPlanStart, setDraftPlanStart] = useState('');
+  const [draftPlanEnd, setDraftPlanEnd] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -1304,7 +1310,7 @@ export default function App() {
   // 配置保存由设置页按分区发起 PATCH，这里只同步前端状态
   const applyConfig = (saved: AppConfig) => setConfig(saved);
 
-  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[] }) => {
+  const createProjectTask = async (input: { projectId: string; title: string; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; subtasks?: Subtask[]; plannedStartAt?: string | null; plannedEndAt?: string | null }) => {
     const { projectId: pid, ...rest } = input;
     try {
       const task = await api.post<TaskWithVersion>('/tasks', { projectId: pid, ...rest });
@@ -1318,7 +1324,7 @@ export default function App() {
     }
   };
 
-  const createProjectTasksBatch = async (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[] }) => {
+  const createProjectTasksBatch = async (input: { projectId: string; titles: string[]; assigneeId?: string; dueDate?: string; taskSetId?: string | null; tagIds?: string[]; plannedStartAt?: string | null; plannedEndAt?: string | null }) => {
     try {
       const r = await api.post<{ count: number; codes: string[] }>('/tasks/batch-create', input);
       if (input.projectId === projectIdRef.current) await loadTasks(input.projectId);
@@ -1331,7 +1337,7 @@ export default function App() {
     }
   };
 
-  const createPersonalTask = async (input: { title: string; description?: string; dueDate?: string | null }) => {
+  const createPersonalTask = async (input: { title: string; description?: string; dueDate?: string | null; plannedStartAt?: string | null; plannedEndAt?: string | null }) => {
     try {
       await api.post('/personal/tasks', input);
       bumpCalendar();
@@ -1765,6 +1771,41 @@ export default function App() {
                 </div>
                 <div className="prop-row"><span className="prop-label">截止日期</span><span>{formatDate(selected.dueDate)}</span></div>
                 <div className="prop-row">
+                  <span className="prop-label">计划时段</span>
+                  {planTimeOpen ? (
+                    <div className="popover-wrap">
+                      <div className="popover time-edit">
+                        <label className="field"><span>计划开始</span>
+                          <input type="datetime-local" value={draftPlanStart} onChange={(e) => setDraftPlanStart(e.target.value)} /></label>
+                        <label className="field"><span>预计完成</span>
+                          <input type="datetime-local" value={draftPlanEnd} onChange={(e) => setDraftPlanEnd(e.target.value)} /></label>
+                        <div className="actions">
+                          <button onClick={() => setPlanTimeOpen(false)}>取消</button>
+                          <button onClick={() => {
+                            const s = localInputToIso(draftPlanStart);
+                            const e = localInputToIso(draftPlanEnd);
+                            if (draftPlanStart && !s) { setError('计划开始时间无效'); return; }
+                            if (draftPlanEnd && !e) { setError('预计完成时间无效'); return; }
+                            if (s && e && Date.parse(e) <= Date.parse(s)) { setError('预计完成时间必须晚于计划开始时间'); return; }
+                            void patchTask({ plannedStartAt: s, plannedEndAt: e }).then(() => setPlanTimeOpen(false));
+                          }}>确定</button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <button className="clickable" onClick={() => {
+                      setDraftPlanStart(isoToLocalInput(selected.plannedStartAt));
+                      setDraftPlanEnd(isoToLocalInput(selected.plannedEndAt));
+                      setPlanTimeOpen(true);
+                    }}>
+                      {selected.plannedStartAt
+                        ? `${chinaDateTimeLabel(selected.plannedStartAt).slice(5)}${selected.plannedEndAt ? ` – ${chinaDateTimeLabel(selected.plannedEndAt).slice(5)}` : ' 开始'}${plannedDurationMinutes(selected.plannedStartAt, selected.plannedEndAt) !== null ? `（预计 ${formatDurationMinutes(plannedDurationMinutes(selected.plannedStartAt, selected.plannedEndAt))}）` : ''}`
+                        : '+ 设置计划时段'} ▾
+                    </button>
+                  )}
+                </div>
+                <ActualTimeSummary actualStartAt={selected.actualStartAt} completedAt={selected.completedAt} />
+                <div className="prop-row">
                   <span className="prop-label">标签</span>
                   <div className="popover-wrap tag-detail-wrap">
                     <div className="tag-chips">
@@ -2145,6 +2186,7 @@ function describeActivity(type: string, payload: Record<string, unknown>, users:
     case 'TASK_CREATED': return `创建了任务 ${String(payload.code)}`;
     case 'TASK_DELETED': return `删除了任务 ${String(payload.code ?? '')}`;
     case 'DUE_DATE_CHANGED': return `调整截止日期：${String(payload.from ?? '—')} → ${String(payload.to ?? '—')}`;
+    case 'TASK_TIME_CHANGED': return '调整了计划时段或实际开始时间';
     case 'PRIORITY_CHANGED': return `调整优先级为 ${PRIORITY_LABEL[String(payload.to)] ?? String(payload.to)}`;
     case 'DEPENDENCY_CHANGED': return '调整了前置任务';
     case 'ATTACHMENT_ADDED': return `上传了附件 ${String(payload.fileName ?? '')}`;

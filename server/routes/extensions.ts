@@ -12,6 +12,7 @@ import { listResult, safeJson, selectRows } from '../pagination.js';
 import type { ApiResponse } from '@shared/types';
 import { MAX_ANNOTATION_BYTES } from '@shared/attachments';
 import { businessToday } from '../env.js';
+import { isDoneStatus } from '@shared/status';
 
 const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
@@ -242,7 +243,10 @@ extensions.get('/search', (req, res) => {
 
 // ---------- 批量操作 ----------
 extensions.post('/tasks/batch', (req, res) => {
-  const { ids, patch } = req.body as { ids: string[]; patch: { status?: string; assigneeId?: string; dueDate?: string; archive?: boolean; taskSetId?: string | null } };
+  const { ids, patch } = req.body as { ids: string[]; patch: {
+    status?: string; assigneeId?: string; dueDate?: string; archive?: boolean; taskSetId?: string | null;
+    plannedStartAt?: string | null; plannedEndAt?: string | null; actualStartAt?: string | null;
+  } };
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json(fail('未选择任务'));
   if (ids.length > 100) return res.status(400).json(fail('单次最多批量操作 100 条任务'));
   if (ids.some((id) => typeof id !== 'string' || !id.trim())) return res.status(400).json(fail('任务 ID 无效'));
@@ -273,24 +277,38 @@ extensions.post('/tasks/batch', (req, res) => {
     }
     patch.taskSetId = typeof target === 'string' && target ? target : null;
   }
+  const config = getConfig();
   // 与单条更新一致：前置任务未完成时禁止标记完成
-  if (patch.status === 'DONE') {
+  if (patch.status && isDoneStatus(patch.status, config.task.statuses)) {
     for (const r of rows) {
       if (unfinishedDeps(depsOf(r.id), req.authUser!)) return res.status(400).json(fail(`${r.code} 的前置任务未完成`));
     }
   }
-  const allowed: Record<string, string> = { status: 'status', assigneeId: 'assignee_id', dueDate: 'due_date', taskSetId: 'task_set_id' };
+  const allowed: Record<string, string> = {
+    status: 'status', assigneeId: 'assignee_id', dueDate: 'due_date', taskSetId: 'task_set_id',
+    plannedStartAt: 'planned_start_at', plannedEndAt: 'planned_end_at', actualStartAt: 'actual_start_at',
+  };
   const sets: string[] = []; const values: unknown[] = [];
   for (const [key, col] of Object.entries(allowed)) {
     if (key in patch) { sets.push(`${col}=?`); values.push((patch as Record<string, unknown>)[key] ?? null); }
   }
   if (patch.archive) sets.push('archived=1');
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
+  const ts = now();
   if ('status' in patch) {
     sets.push(`completed_at=CASE WHEN status_is_done(?) THEN COALESCE(completed_at, ?) ELSE NULL END`);
-    values.push(patch.status, now());
+    values.push(patch.status, ts);
+    // 实际开始随状态流转采集；重开清空并视目标状态重新开始计时，完成且缺失时以创建时间兜底
+    if (!('actualStartAt' in patch)) {
+      sets.push(`actual_start_at=CASE
+        WHEN status_is_done(status)=1 AND status_is_done(?)=0 THEN CASE WHEN status_is_active(?) = 1 AND ? <> 'TODO' THEN ? ELSE NULL END
+        WHEN status_is_done(?) = 1 THEN COALESCE(actual_start_at, created_at)
+        WHEN status_is_active(?) = 1 AND ? <> 'TODO' THEN COALESCE(actual_start_at, ?)
+        ELSE actual_start_at END`);
+      values.push(patch.status, patch.status, patch.status, ts, patch.status, patch.status, patch.status, ts);
+    }
   }
-  sets.push('updated_at=?'); values.push(now());
+  sets.push('updated_at=?'); values.push(ts);
   sets.push('version=version+1');
   const me = currentActor(req);
   const placeholders = uniqueIds.map(() => '?').join(',');

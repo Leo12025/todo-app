@@ -5,7 +5,9 @@ import { PUBLIC_BASE_URL, businessToday } from './env.js';
 import { canViewProject, canViewTask, canWriteProjectTasks, projectRow, visibleTaskWhere } from './visibility.js';
 import { writeInboxReminder } from './messageCenter.js';
 import { depsOf, unfinishedDeps } from './taskRules.js';
-import { isActiveStatus, isDoneStatus } from '@shared/status';
+import { doneStatusKeys, isActiveStatus, isDoneStatus } from '@shared/status';
+import { actualDurationMinutes, formatDurationMinutes, isValidIsoTimestamp, plannedDurationMinutes } from '@shared/taskTime';
+import { chinaDateTimeLabel } from '@shared/timezone';
 import { sendWeComAppMessage, updateTemplateCard } from './wecomApi.js';
 import { syncWorkbenchForUser } from './wecomWorkbench.js';
 import type { AuthUser } from './auth.js';
@@ -62,6 +64,24 @@ function linkedCalendarOf(taskId: string) {
     { title: string; date: string; start_minute: number } | undefined;
 }
 
+/** 卡片时间行：未完成展示计划时段与预计用时，已完成展示实际区间与耗时 */
+function timeLabelOf(task: Record<string, unknown>): string {
+  const start = isValidIsoTimestamp(task.planned_start_at) ? chinaDateTimeLabel(task.planned_start_at as string) : '';
+  const end = isValidIsoTimestamp(task.planned_end_at) ? chinaDateTimeLabel(task.planned_end_at as string) : '';
+  const actualStart = isValidIsoTimestamp(task.actual_start_at) ? chinaDateTimeLabel(task.actual_start_at as string) : '';
+  const completed = isValidIsoTimestamp(task.completed_at) ? chinaDateTimeLabel(task.completed_at as string) : '';
+  const range = (from: string, to: string) => `${from.slice(5)}–${to.slice(0, 10) === from.slice(0, 10) ? to.slice(11) : to.slice(5)}`;
+  if (actualStart && completed) {
+    const dur = actualDurationMinutes(task.actual_start_at as string, task.completed_at as string);
+    return `实际 ${range(actualStart, completed)}${dur !== null ? ` · 耗时 ${formatDurationMinutes(dur)}` : ''}`;
+  }
+  if (start) {
+    const estimate = plannedDurationMinutes(task.planned_start_at as string, task.planned_end_at as string);
+    return `计划 ${end ? range(start, end) : `${start.slice(5)} 开始`}${estimate !== null ? `（预计 ${formatDurationMinutes(estimate)}）` : ''}`;
+  }
+  return '';
+}
+
 export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unknown>, wecomUserId: string): Record<string, unknown> {
   const taskId = String(task.id);
   const detailUrl = `${PUBLIC_BASE_URL}/?task=${encodeURIComponent(taskId)}`;
@@ -69,9 +89,10 @@ export function buildTaskConfirmCard(config: AppConfig, task: Record<string, unk
   const overdue = !!dueDate && dueDate < businessToday();
   const projectName = (db.prepare('SELECT name FROM projects WHERE id=?').get(task.project_id as string) as { name: string } | undefined)?.name;
   const due = dueDate ? `截止 ${dueDate}${overdue ? '（已逾期）' : ''}` : '未设截止日期';
+  const timeLine = timeLabelOf(task);
   const linked = linkedCalendarOf(taskId);
   const clock = linked ? `${String(Math.floor(linked.start_minute / 60)).padStart(2, '0')}:${String(linked.start_minute % 60).padStart(2, '0')}` : '';
-  const sub = [projectName ? `项目：${projectName}` : '', due,
+  const sub = [projectName ? `项目：${projectName}` : '', due, timeLine,
     linked ? `关联日程：${linked.date} ${clock} ${linked.title}` : '',
     '点「标记完成」即可在序点中把该任务置为已完成']
     .filter(Boolean).join(' · ');
@@ -188,15 +209,18 @@ export async function handleTemplateCardEvent(input: TemplateCardEventInput): Pr
     const blockers = unfinishedDeps(depsOf(taskId), actor);
     if (blockers) return { ok: false, error: `有 ${blockers} 条前置任务未完成`, taskId };
     const ts = now();
+    const doneKey = doneStatusKeys(config.task.statuses)[0] ?? 'DONE';
     db.transaction(() => {
-      db.prepare(`UPDATE tasks SET status='DONE', completed_at=COALESCE(completed_at, ?), updated_at=? WHERE id=?`)
-        .run(ts, ts, taskId);
+      // 卡片直接点完成时未经过「进行中」，实际开始以创建时间兜底，保证耗时可算
+      db.prepare(`UPDATE tasks SET status=?, completed_at=COALESCE(completed_at, ?),
+        actual_start_at=COALESCE(actual_start_at, created_at), updated_at=? WHERE id=?`)
+        .run(doneKey, ts, ts, taskId);
       db.prepare(`INSERT INTO activities (id,task_id,project_id,actor_id,type,payload,created_at) VALUES (?,?,?,?,?,?,?)`)
         .run(uid(), taskId, task.project_id as string, user.id, 'STATUS_CHANGED',
-          JSON.stringify({ from: task.status, to: 'DONE', actorName: user.name, via: 'wecom_card' }), ts);
+          JSON.stringify({ from: task.status, to: doneKey, actorName: user.name, via: 'wecom_card' }), ts);
       if (task.assignee_id && task.assignee_id !== user.id) {
         writeInboxReminder(task.assignee_id as string, 'STATUS_CHANGED', taskId,
-          { title: task.title, to: 'DONE', via: 'wecom_card' });
+          { title: task.title, to: doneKey, via: 'wecom_card' });
       }
     })();
     // 回调须 5 秒内响应，更新卡片与工作台数据异步执行且不阻塞主流程

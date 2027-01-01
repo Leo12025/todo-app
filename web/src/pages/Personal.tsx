@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { StatusConfig, TaskStatus } from '@shared/types';
 import { api } from '../api';
 import { PersonalTaskForm, useBusinessToday, type PersonalTaskInput } from '../components/Views';
+import { PlannedTimeFields, isoToLocalInput, localInputToIso } from '../components/TaskTimeFields';
 import { TaskListRow } from '../components/TaskListRow';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { PageMetric, PageShell } from '../components/PageShell';
@@ -9,7 +10,9 @@ import { isActiveStatus, isDoneStatus } from '@shared/status';
 
 type PersonalTask = {
   id: string; title: string; description: string | null; status: TaskStatus;
-  dueDate: string | null; createdAt: string; updatedAt: string; completedAt: string | null;
+  dueDate: string | null; plannedStartAt: string | null; plannedEndAt: string | null;
+  actualStartAt: string | null; actualDurationMinutes: number | null;
+  createdAt: string; updatedAt: string; completedAt: string | null;
 };
 
 export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHandled, onCreateTask }: {
@@ -40,7 +43,7 @@ export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHa
     return () => { alive = false; };
   }, [focusId, onFocusHandled]);
 
-  const update = async (id: string, patch: Partial<Pick<PersonalTask, 'title' | 'description' | 'status' | 'dueDate'>>) => {
+  const update = async (id: string, patch: Partial<Pick<PersonalTask, 'title' | 'description' | 'status' | 'dueDate' | 'plannedStartAt' | 'plannedEndAt'>>) => {
     setError('');
     try { await api.patch(`/personal/tasks/${id}`, patch); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : '更新失败'); }
@@ -49,11 +52,18 @@ export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHa
   const saveEdit = async () => {
     if (!editing) return;
     if (!editing.title.trim()) { setError('任务标题不能为空'); return; }
+    const startLocal = isoToLocalInput(editing.plannedStartAt);
+    const endLocal = isoToLocalInput(editing.plannedEndAt);
+    const plannedStartAt = startLocal ? localInputToIso(startLocal) : null;
+    const plannedEndAt = endLocal ? localInputToIso(endLocal) : null;
+    if (plannedStartAt && plannedEndAt && Date.parse(plannedEndAt) <= Date.parse(plannedStartAt)) {
+      setError('预计完成时间必须晚于计划开始时间'); return;
+    }
     setBusy(true);
     try {
       await update(editing.id, {
         title: editing.title.trim(), description: editing.description?.trim() || null,
-        dueDate: editing.dueDate || null,
+        dueDate: editing.dueDate || null, plannedStartAt, plannedEndAt,
       });
       setEditing(null);
     } finally { setBusy(false); }
@@ -88,6 +98,9 @@ export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHa
                   <input className="field-input" value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} placeholder="任务标题" />
                   <input className="field-input" value={editing.description ?? ''} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="备注" />
                   <input className="field-input" type="date" value={editing.dueDate ?? ''} onChange={(e) => setEditing({ ...editing, dueDate: e.target.value })} />
+                  <PlannedTimeFields start={editing.plannedStartAt} end={editing.plannedEndAt}
+                    onChange={({ plannedStartAt, plannedEndAt }) => setEditing({ ...editing, plannedStartAt, plannedEndAt })} />
+                  {editing.actualDurationMinutes !== null && <div className="hint">实际耗时 {editing.actualDurationMinutes} 分钟</div>}
                   <div className="config-actions">
                     <button className="primary small" disabled={busy} onClick={saveEdit}>保存</button>
                     <button onClick={() => setEditing(null)}>取消</button>

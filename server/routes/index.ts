@@ -8,7 +8,8 @@ import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
 import { validateTaskFields, userExists, type TaskPatch } from '../validation.js';
 import { normalizeSubtasks, sameSubtasks, suggestSubtasksFromRules, subtaskStats } from '@shared/subtasks';
-import { isDoneStatus } from '@shared/status';
+import { actualDurationMinutes, plannedDurationMinutes, validateTaskTimeFields } from '@shared/taskTime';
+import { isActiveStatus, isDoneStatus } from '@shared/status';
 import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken, suggestProjectPrefixes } from '../projectPrefix.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
 import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, dmInboxPayload, isConversationMember, lastMessageOf, writeInboxReminder } from '../messageCenter.js';
@@ -484,6 +485,11 @@ function mapTask(r: Record<string, unknown>, tagMap?: Map<string, Tag[]>): Task 
     taskSetId: (r.task_set_id as string) ?? undefined, title: r.title as string,
     description: r.description as string | undefined, status: r.status as TaskStatus,
     assigneeId: (r.assignee_id as string) ?? null, dueDate: (r.due_date as string) ?? null,
+    plannedStartAt: (r.planned_start_at as string) ?? null,
+    plannedEndAt: (r.planned_end_at as string) ?? null,
+    plannedDurationMinutes: plannedDurationMinutes(r.planned_start_at as string | null, r.planned_end_at as string | null),
+    actualStartAt: (r.actual_start_at as string) ?? null,
+    actualDurationMinutes: actualDurationMinutes(r.actual_start_at as string | null, r.completed_at as string | null),
     order: r.sort_order as number,
     priority: (r.priority as Priority) ?? null,
     prioritySource: r.priority_source as 'manual' | 'auto',
@@ -744,6 +750,7 @@ api.put('/tasks/:id/visibility', (req, res) => {
 api.post('/tasks', (req, res) => {
   const input = req.body as {
     projectId: string; title: string; assigneeId?: string; dueDate?: string;
+    plannedStartAt?: string | null; plannedEndAt?: string | null; actualStartAt?: string | null;
     taskSetId?: string; description?: string; priority?: Priority; dependsOn?: string[]; tagIds?: string[];
     subtasks?: unknown; sensitivity?: TaskSensitivity;
   };
@@ -776,10 +783,13 @@ api.post('/tasks', (req, res) => {
     const ts = now();
     const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=? AND deleted_at IS NULL').get(input.projectId) as { m: number | null }).m ?? 0;
     db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,description,status,assignee_id,due_date,
+      planned_start_at,planned_end_at,actual_start_at,
       sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at,sensitivity)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       id, code, input.projectId, taskSet.value, input.title.trim(), input.description ?? null,
-      'TODO', assigneeId, input.dueDate ?? null, maxOrder + 1,
+      'TODO', assigneeId, input.dueDate ?? null,
+      input.plannedStartAt || null, input.plannedEndAt || null, input.actualStartAt || null,
+      maxOrder + 1,
       input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
       '[]', JSON.stringify(subtasks), JSON.stringify(dependsOn), currentActor(req), ts, ts, sensitivity,
     );
@@ -801,6 +811,7 @@ api.post('/tasks', (req, res) => {
 api.post('/tasks/batch-create', (req, res) => {
   const input = req.body as {
     projectId: string; titles?: string[]; assigneeId?: string; dueDate?: string;
+    plannedStartAt?: string | null; plannedEndAt?: string | null; actualStartAt?: string | null;
     taskSetId?: string; description?: string; priority?: Priority; tagIds?: string[];
     subtasks?: unknown; sensitivity?: TaskSensitivity;
   };
@@ -835,8 +846,9 @@ api.post('/tasks/batch-create', (req, res) => {
     const maxOrder = (db.prepare('SELECT MAX(sort_order) AS m FROM tasks WHERE project_id=? AND deleted_at IS NULL')
       .get(input.projectId) as { m: number | null }).m ?? 0;
     const insert = db.prepare(`INSERT INTO tasks (id,code,project_id,task_set_id,title,description,status,assignee_id,due_date,
+      planned_start_at,planned_end_at,actual_start_at,
       sort_order,priority,priority_source,tags,subtasks,depends_on,created_by,created_at,updated_at,sensitivity)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     const out: string[] = [];
     for (let i = 0; i < titles.length; i++) {
       const title = titles[i];
@@ -846,7 +858,9 @@ api.post('/tasks/batch-create', (req, res) => {
       const ts = now();
       const auto = applyAutoRules({ ...shared, title }, config);
       insert.run(id, code, input.projectId, taskSet.value, title, input.description ?? null,
-        'TODO', assigneeId, input.dueDate ?? null, maxOrder + i + 1,
+        'TODO', assigneeId, input.dueDate ?? null,
+        input.plannedStartAt || null, input.plannedEndAt || null, input.actualStartAt || null,
+        maxOrder + i + 1,
         input.priority ?? auto.priority, input.priority ? 'manual' : auto.source,
         '[]', JSON.stringify(subtasks), '[]', actor, ts, ts, sensitivity);
       if (Array.isArray(input.tagIds)) {
@@ -911,14 +925,29 @@ api.patch('/tasks/:id', (req, res) => {
   const depErr = validateDependencies(req.params.id, current.project_id as string, effectiveDeps, req.authUser!);
   if (depErr) return res.status(400).json(fail(depErr));
   if ('dependsOn' in patch) patch.dependsOn = effectiveDeps;
-  if (patch.status === 'DONE') {
+  const statuses = config.task.statuses;
+  const toDone = 'status' in patch ? isDoneStatus(String(patch.status), statuses) : isDoneStatus(String(current.status), statuses);
+  const fromDone = isDoneStatus(String(current.status), statuses);
+  const ts = now();
+  // 完成时刻由状态流转决定，实际开始不能晚于完成时刻
+  const effectiveActualStart = 'actualStartAt' in patch
+    ? (patch.actualStartAt || null) : (current.actual_start_at as string | null);
+  const effectiveCompletedAt = toDone ? (current.completed_at ?? ts) : null;
+  const timeErr = validateTaskTimeFields({
+    plannedStartAt: 'plannedStartAt' in patch ? patch.plannedStartAt : current.planned_start_at,
+    plannedEndAt: 'plannedEndAt' in patch ? patch.plannedEndAt : current.planned_end_at,
+    actualStartAt: effectiveActualStart, completedAt: effectiveCompletedAt,
+  });
+  if (timeErr) return res.status(400).json(fail(timeErr, 400));
+  if (toDone) {
     const blockers = unfinishedDeps(effectiveDeps, req.authUser!);
     if (blockers) return res.status(400).json(fail(`有 ${blockers} 条前置任务未完成`));
   }
 
   const allowed: Record<string, string> = {
     title: 'title', description: 'description', status: 'status', assigneeId: 'assignee_id',
-    dueDate: 'due_date', order: 'sort_order', priority: 'priority', subtasks: 'subtasks',
+    dueDate: 'due_date', plannedStartAt: 'planned_start_at', plannedEndAt: 'planned_end_at',
+    actualStartAt: 'actual_start_at', order: 'sort_order', priority: 'priority', subtasks: 'subtasks',
     dependsOn: 'depends_on', taskSetId: 'task_set_id',
   };
   const sets: string[] = [];
@@ -947,10 +976,24 @@ api.patch('/tasks/:id', (req, res) => {
 
   if ('status' in patch) {
     sets.push('completed_at=?');
-    values.push(isDoneStatus(String(patch.status), config.task.statuses) ? (current.completed_at ?? now()) : null);
+    values.push(toDone ? (current.completed_at ?? ts) : null);
+    // 实际开始随状态流转自动采集；重开视为新的执行区间，未经历进行中直接在完成时以创建时间兜底
+    if (!('actualStartAt' in patch)) {
+      const working = isActiveStatus(String(patch.status), statuses) && patch.status !== 'TODO';
+      if (fromDone && !toDone) {
+        sets.push('actual_start_at=?');
+        values.push(working ? ts : null);
+      } else if (toDone && !current.actual_start_at) {
+        sets.push('actual_start_at=?');
+        values.push(current.created_at as string);
+      } else if (!toDone && working && !current.actual_start_at) {
+        sets.push('actual_start_at=?');
+        values.push(ts);
+      }
+    }
   }
   sets.push('updated_at=?');
-  values.push(now());
+  values.push(ts);
   sets.push('version=version+1');
   values.push(req.params.id);
 
@@ -974,6 +1017,17 @@ api.patch('/tasks/:id', (req, res) => {
     }
     if ('dueDate' in patch && patch.dueDate !== current.due_date) {
       activity(req.params.id, current.project_id as string, actor, 'DUE_DATE_CHANGED', { from: current.due_date, to: patch.dueDate });
+    }
+    if (['plannedStartAt', 'plannedEndAt', 'actualStartAt'].some((k) => k in patch)) {
+      const changed = ['plannedStartAt', 'plannedEndAt', 'actualStartAt'].some((k) =>
+        (patch as Record<string, unknown>)[k] !== null && (patch as Record<string, unknown>)[k] !== current[k === 'actualStartAt' ? 'actual_start_at' : k === 'plannedStartAt' ? 'planned_start_at' : 'planned_end_at']);
+      if (changed) {
+        activity(req.params.id, current.project_id as string, actor, 'TASK_TIME_CHANGED', {
+          plannedStartAt: 'plannedStartAt' in patch ? patch.plannedStartAt ?? null : current.planned_start_at,
+          plannedEndAt: 'plannedEndAt' in patch ? patch.plannedEndAt ?? null : current.planned_end_at,
+          actualStartAt: 'actualStartAt' in patch ? patch.actualStartAt ?? null : current.actual_start_at,
+        });
+      }
     }
     if ('priority' in patch) {
       activity(req.params.id, current.project_id as string, actor, 'PRIORITY_CHANGED', { to: patch.priority });
