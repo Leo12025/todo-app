@@ -5,6 +5,7 @@ import { PUBLIC_BASE_URL, businessToday } from './env.js';
 import { canViewProject, canViewTask, canWriteProjectTasks, projectRow, visibleTaskWhere } from './visibility.js';
 import { writeInboxReminder } from './messageCenter.js';
 import { depsOf, unfinishedDeps } from './taskRules.js';
+import { isActiveStatus, isDoneStatus } from '@shared/status';
 import { sendWeComAppMessage, updateTemplateCard } from './wecomApi.js';
 import { syncWorkbenchForUser } from './wecomWorkbench.js';
 import type { AuthUser } from './auth.js';
@@ -122,7 +123,7 @@ export async function sendTaskConfirmCard(taskId: string, actor: AuthUser, confi
   if (!project || !canViewProject(actor, project) || !canWriteProjectTasks(actor, project) || !canViewTask(actor, task, project)) {
     return { ok: false, message: '无权操作该任务' };
   }
-  if (task.status === 'DONE') return { ok: false, message: '任务已完成，无需再次确认' };
+  if (!isActiveStatus(String(task.status), config.task.statuses)) return { ok: false, message: '任务已完成或已暂缓/放弃，无需再次确认' };
   const assigneeId = task.assignee_id as string | null;
   const assignee = assigneeId
     ? db.prepare('SELECT wecom_user_id FROM users WHERE id=?').get(assigneeId) as { wecom_user_id: string | null } | undefined
@@ -137,7 +138,7 @@ export async function sendAutoTaskCard(task: Record<string, unknown>, wecomUserI
   const n = config.notification;
   if (!weComAppReady(config)) return { ok: false, message: '企微应用未配置' };
   if (n.wecomCardEnabled === false || n.wecomCardAutoPush === false) return { ok: false, message: '企微卡片自动推送未启用' };
-  if (task.status === 'DONE' || task.archived) return { ok: false, message: '任务已完成或已归档' };
+  if (!isActiveStatus(String(task.status), config.task.statuses) || task.archived) return { ok: false, message: '任务不可提醒或已归档' };
   const taskId = String(task.id);
   if (unfinishedDeps(depsOf(taskId))) return { ok: false, message: '有前置任务未完成，暂不推送确认卡片' };
   const result = await deliverTaskCard(config, task, wecomUserId, `auto:${taskId}`);
@@ -179,7 +180,10 @@ export async function handleTemplateCardEvent(input: TemplateCardEventInput): Pr
     return { ok: false, error: '无权操作该任务或项目已结项', taskId };
   }
 
-  const alreadyDone = task.status === 'DONE';
+  const alreadyDone = isDoneStatus(String(task.status), config.task.statuses);
+  if (!alreadyDone && !isActiveStatus(String(task.status), config.task.statuses)) {
+    return { ok: false, error: '任务已暂缓或放弃，请先恢复后再完成', taskId };
+  }
   if (!alreadyDone) {
     const blockers = unfinishedDeps(depsOf(taskId), actor);
     if (blockers) return { ok: false, error: `有 ${blockers} 条前置任务未完成`, taskId };

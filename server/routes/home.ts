@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db.js';
+import { isActiveStatus, isDoneStatus } from '@shared/status';
 import { actor as currentActor } from '../auth.js';
 import { getConfig, normalizeHomeLayout, validateHomeLayout } from '../config.js';
 import { businessToday } from '../env.js';
@@ -114,7 +115,7 @@ home.get('/home', (req, res) => {
   // 我的未完成任务（跨项目，未归档，仅可见项目与可见任务）
   const mine = db.prepare(`SELECT t.id, t.code, t.title, t.status, t.due_date, t.project_id, p.name AS project_name
     FROM tasks t JOIN projects p ON p.id = t.project_id
-    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE'${visP.sql}${visField.sql}
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND status_is_active(t.status)=1${visP.sql}${visField.sql}
     LIMIT 500`).all(me, ...visP.params, ...visField.params) as {
       id: string; code: string; title: string; status: string; due_date: string | null; project_id: string; project_name: string;
     }[];
@@ -122,7 +123,8 @@ home.get('/home', (req, res) => {
   // 个人空间任务：仅当前用户可见，与项目任务一起纳入「需要关注」与概览计数
   const personal = db.prepare(`SELECT id, title, status, due_date, completed_at FROM personal_tasks WHERE user_id=? LIMIT 500`)
     .all(me) as { id: string; title: string; status: string; due_date: string | null; completed_at: string | null }[];
-  const personalOpen = personal.filter((t) => t.status !== 'DONE');
+  const statusOptions = getConfig().task.statuses;
+  const personalOpen = personal.filter((t) => isActiveStatus(t.status, statusOptions));
 
   const toTask = (r: typeof mine[number]): HomeTask => ({
     id: r.id, code: r.code, title: r.title, status: r.status as TaskStatus,
@@ -140,15 +142,16 @@ home.get('/home', (req, res) => {
   ).slice(0, layout.attentionLimit);
 
   const totals = db.prepare(`SELECT COUNT(*) AS total,
-      SUM(CASE WHEN t.status = 'DONE' THEN 1 ELSE 0 END) AS done
-    FROM tasks t WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visT.sql}${visField.sql}`)
+      SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done
+    FROM tasks t WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?
+      AND (status_is_active(t.status)=1 OR status_is_done(t.status)=1)${visT.sql}${visField.sql}`)
     .get(me, ...visT.params, ...visField.params) as { total: number; done: number | null };
   const dayStart = chinaDayStartIso(today);
   const dayEnd = chinaNextDayStartIso(today);
   const projectDoneToday = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t
-    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status = 'DONE' AND t.completed_at >= ? AND t.completed_at < ?${visT.sql}${visField.sql}`)
+    WHERE t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND status_is_done(t.status)=1 AND t.completed_at >= ? AND t.completed_at < ?${visT.sql}${visField.sql}`)
     .get(me, dayStart, dayEnd, ...visT.params, ...visField.params) as { n: number }).n;
-  const personalDoneToday = personal.filter((t) => t.status === 'DONE' && !!t.completed_at && t.completed_at >= dayStart && t.completed_at < dayEnd).length;
+  const personalDoneToday = personal.filter((t) => isDoneStatus(t.status, statusOptions) && !!t.completed_at && t.completed_at >= dayStart && t.completed_at < dayEnd).length;
   const doneToday = projectDoneToday + personalDoneToday;
 
   const noticeRows = db.prepare(`SELECT i.* FROM inbox i LEFT JOIN tasks t ON t.id=i.task_id
@@ -198,7 +201,7 @@ home.get('/home', (req, res) => {
 
   const projectLoad = db.prepare(`SELECT p.id, p.name, p.code_prefix,
       (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ?${visField.sql}) AS total,
-      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND t.status <> 'DONE'${visField.sql}) AS open
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0 AND t.deleted_at IS NULL AND t.assignee_id = ? AND status_is_active(t.status)=1${visField.sql}) AS open
     FROM projects p WHERE 1=1${visP.sql} ORDER BY open DESC, p.name LIMIT 100`).all(me, ...visField.params, me, ...visField.params, ...visP.params) as { id: string; name: string; code_prefix: string; total: number; open: number }[];
 
   const data: HomeData = {

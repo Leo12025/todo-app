@@ -8,6 +8,7 @@ import { hashPassword } from '../password.js';
 import { depsOf, normalizeDeps, unfinishedDeps, validateDependencies } from '../taskRules.js';
 import { validateTaskFields, userExists, type TaskPatch } from '../validation.js';
 import { normalizeSubtasks, sameSubtasks, suggestSubtasksFromRules, subtaskStats } from '@shared/subtasks';
+import { isDoneStatus } from '@shared/status';
 import { normalizeProjectPrefix, validateProjectPrefix, isPrefixTaken, suggestProjectPrefixes } from '../projectPrefix.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig, maskSecrets, publicConfigFor } from '../config.js';
 import { DM_INBOX_TYPES, DM_INBOX_TYPE_SQL, dmInboxPayload, isConversationMember, lastMessageOf, writeInboxReminder } from '../messageCenter.js';
@@ -226,9 +227,9 @@ export function projectDto(r: Record<string, unknown>, user: AuthUser, badges: {
   const today = businessToday();
   const vt = visibleTaskWhere(user);
   const s = db.prepare(`SELECT COUNT(*) AS total,
-      SUM(CASE WHEN t.assignee_id=? AND t.status<>'DONE' THEN 1 ELSE 0 END) AS my_open,
-      SUM(CASE WHEN t.assignee_id=? AND t.status='DONE' THEN 1 ELSE 0 END) AS my_done,
-      SUM(CASE WHEN t.assignee_id=? AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS my_overdue
+      SUM(CASE WHEN t.assignee_id=? AND status_is_active(t.status)=1 THEN 1 ELSE 0 END) AS my_open,
+      SUM(CASE WHEN t.assignee_id=? AND status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS my_done,
+      SUM(CASE WHEN t.assignee_id=? AND status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS my_overdue
     FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.project_id=?${vt.sql}`).get(me, me, me, today, r.id, ...vt.params) as {
       total: number; my_open: number | null; my_done: number | null; my_overdue: number | null;
     };
@@ -513,10 +514,10 @@ export type MyTaskItem = {
 
 function myTaskCondition(filter: MyTaskFilter, alias: string, today: string, inSoon: string, doneStart: string, doneEnd: string): { sql: string; params: string[] } {
   switch (filter) {
-    case 'overdue': return { sql: `${alias}.status<>'DONE' AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date < ?`, params: [today] };
-    case 'dueSoon': return { sql: `${alias}.status<>'DONE' AND ${alias}.due_date >= ? AND ${alias}.due_date <= ?`, params: [today, inSoon] };
-    case 'doneToday': return { sql: `${alias}.status='DONE' AND ${alias}.completed_at >= ? AND ${alias}.completed_at < ?`, params: [doneStart, doneEnd] };
-    default: return { sql: `${alias}.status<>'DONE'`, params: [] };
+    case 'overdue': return { sql: `status_is_active(${alias}.status)=1 AND ${alias}.due_date IS NOT NULL AND ${alias}.due_date < ?`, params: [today] };
+    case 'dueSoon': return { sql: `status_is_active(${alias}.status)=1 AND ${alias}.due_date >= ? AND ${alias}.due_date <= ?`, params: [today, inSoon] };
+    case 'doneToday': return { sql: `status_is_done(${alias}.status)=1 AND ${alias}.completed_at >= ? AND ${alias}.completed_at < ?`, params: [doneStart, doneEnd] };
+    default: return { sql: `status_is_active(${alias}.status)=1`, params: [] };
   }
 }
 
@@ -537,10 +538,10 @@ export function queryMyTasks(
 
   // 一条条件聚合同时算出四项计数：项目任务与个人空间 UNION ALL 后 SUM(CASE...)
   const countsRow = db.prepare(`SELECT
-      SUM(CASE WHEN x.status<>'DONE' THEN 1 ELSE 0 END) AS open,
-      SUM(CASE WHEN x.status<>'DONE' AND x.due_date IS NOT NULL AND x.due_date < ? THEN 1 ELSE 0 END) AS overdue,
-      SUM(CASE WHEN x.status<>'DONE' AND x.due_date >= ? AND x.due_date <= ? THEN 1 ELSE 0 END) AS due_soon,
-      SUM(CASE WHEN x.status='DONE' AND x.completed_at>=? AND x.completed_at<? THEN 1 ELSE 0 END) AS done_today
+      SUM(CASE WHEN status_is_active(x.status)=1 THEN 1 ELSE 0 END) AS open,
+      SUM(CASE WHEN status_is_active(x.status)=1 AND x.due_date IS NOT NULL AND x.due_date < ? THEN 1 ELSE 0 END) AS overdue,
+      SUM(CASE WHEN status_is_active(x.status)=1 AND x.due_date >= ? AND x.due_date <= ? THEN 1 ELSE 0 END) AS due_soon,
+      SUM(CASE WHEN status_is_done(x.status)=1 AND x.completed_at>=? AND x.completed_at<? THEN 1 ELSE 0 END) AS done_today
     FROM (
       SELECT t.status, t.due_date, t.completed_at FROM tasks t
         WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}${vt.sql}
@@ -616,13 +617,13 @@ api.get('/projects/:id/tasks', (req, res) => {
   if (assignee) { sql += ' AND t.assignee_id=?'; params.push(assignee); }
   if (q) { sql += ' AND (t.title LIKE ? OR t.code LIKE ?)'; params.push(`%${q}%`, `%${q}%`); }
   // 快捷筛选下推服务端，使分页的 total 与筛选口径一致
-  if (quick === 'todo') sql += " AND t.status<>'DONE'";
+  if (quick === 'todo') sql += " AND status_is_active(t.status)=1";
   else if (quick === 'overdue') {
-    sql += " AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ?";
+    sql += " AND status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date < ?";
     params.push(businessToday());
   } else if (quick === 'dueSoon') {
     const today = businessToday();
-    sql += " AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ?";
+    sql += " AND status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ?";
     params.push(today, addCalendarDays(today, 3));
   }
   const tf = tagFilterSql(parseTagIds(req.query.tagIds), 't');
@@ -946,7 +947,7 @@ api.patch('/tasks/:id', (req, res) => {
 
   if ('status' in patch) {
     sets.push('completed_at=?');
-    values.push(patch.status === 'DONE' ? (current.completed_at ?? now()) : null);
+    values.push(isDoneStatus(String(patch.status), config.task.statuses) ? (current.completed_at ?? now()) : null);
   }
   sets.push('updated_at=?');
   values.push(now());
@@ -960,9 +961,12 @@ api.patch('/tasks/:id', (req, res) => {
 
     // 写审计与通知
     if (patch.status && patch.status !== current.status) {
-      activity(req.params.id, current.project_id as string, actor, 'STATUS_CHANGED', { from: current.status, to: patch.status });
+      const rawReason = (patch as Record<string, unknown>).statusReason;
+      const reason = typeof rawReason === 'string' && rawReason.trim()
+        ? rawReason.trim().slice(0, 200) : undefined;
+      activity(req.params.id, current.project_id as string, actor, 'STATUS_CHANGED', { from: current.status, to: patch.status, ...(reason ? { reason } : {}) });
       const assignee = current.assignee_id as string | null;
-      if (assignee && assignee !== actor) inbox(assignee, 'STATUS_CHANGED', req.params.id, { title: current.title, to: patch.status });
+      if (assignee && assignee !== actor) inbox(assignee, 'STATUS_CHANGED', req.params.id, { title: current.title, to: patch.status, ...(reason ? { reason } : {}) });
     }
     if ('assigneeId' in patch && patch.assigneeId !== current.assignee_id) {
       activity(req.params.id, current.project_id as string, actor, 'ASSIGNEE_CHANGED', { from: current.assignee_id, to: patch.assigneeId });

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AiConfig, AppConfig } from '@shared/types';
+import { defaultStatusConfigs, isDoneStatus } from '@shared/status';
 import { hashPasswordSync } from './password.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -159,11 +160,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   ai: { ...DEFAULT_AI_CONFIG },
   brand: { name: '序点', primaryColor: '#2563EB', fontFamily: 'MiSans' },
   task: {
-    statuses: [
-      { key: 'TODO', label: '待开始', color: '#94A3B8', icon: 'circle' },
-      { key: 'IN_PROGRESS', label: '进行中', color: '#EAB308', icon: 'half' },
-      { key: 'DONE', label: '已完成', color: '#22C55E', icon: 'check' },
-    ],
+    statuses: defaultStatusConfigs(),
     priority: {
       enabled: false,
       mode: 'both',
@@ -286,7 +283,7 @@ function seedDemo() {
   for (const [code, title, status, assignee, due, order] of tasks) {
     insertTask.run(
       `t-${code}`, code, 'p-xinghe', 'ts-home', title, status, assignee, due, order,
-      'u-admin', now, now, status === 'DONE' ? now : null,
+      'u-admin', now, now, isDoneStatus(status) ? now : null,
     );
   }
 

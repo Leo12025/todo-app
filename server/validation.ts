@@ -1,10 +1,10 @@
 import { db } from './db.js';
 import { validateSubtasksFormat } from '@shared/subtasks';
+import { knownStatusKeys } from '@shared/status';
 import type { AppConfig, Priority, TaskStatus } from '@shared/types';
 
 const PRIORITIES = new Set<string>(['LOW', 'MEDIUM', 'HIGH', 'URGENT']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const DEFAULT_STATUSES = new Set<string>(['TODO', 'IN_PROGRESS', 'DONE']);
 
 export function validDate(value: unknown): value is string {
   if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
@@ -25,9 +25,7 @@ export function validateTaskFields(
   config: AppConfig,
   opts: { partial?: boolean } = {},
 ): string | null {
-  const statusKeys = new Set<string>(config.task?.statuses?.length
-    ? config.task.statuses.map((s) => s.key)
-    : [...DEFAULT_STATUSES]);
+  const statusKeys = new Set<string>(knownStatusKeys(config.task?.statuses));
 
   if ('title' in patch) {
     if (typeof patch.title !== 'string' || !patch.title.trim()) return '任务标题不能为空';

@@ -6,6 +6,8 @@ import { foldActivities, describeAction, userName } from '../eventFold.js';
 import { projectNoteSummary } from '../notes.js';
 import { writeInboxReminder } from '../messageCenter.js';
 import { safeJson } from '../pagination.js';
+import { getConfig } from '../config.js';
+import { isActiveStatus, isDoneStatus } from '@shared/status';
 import { businessToday } from '../env.js';
 import { chinaDateOfIso, chinaDateTimeLabel } from '../../shared/timezone.js';
 import type { AuthUser } from '../auth.js';
@@ -47,9 +49,10 @@ export function buildPayload(project: ProjectRow, version: number, meta: CloseBo
     WHERE t.project_id=? AND t.deleted_at IS NULL${taskFilter} ORDER BY c.created_at, c.rowid LIMIT 1000`)
     .all(pid, ...taskParams) as Record<string, unknown>[];
 
-  const total = tasks.length;
-  const done = tasks.filter((t) => t.status === 'DONE').length;
-  const openTasks = tasks.filter((t) => t.status !== 'DONE');
+  const statuses = getConfig().task.statuses;
+  const total = tasks.filter((t) => isActiveStatus(String(t.status), statuses) || isDoneStatus(String(t.status), statuses)).length;
+  const done = tasks.filter((t) => isDoneStatus(String(t.status), statuses)).length;
+  const openTasks = tasks.filter((t) => isActiveStatus(String(t.status), statuses));
   const today = businessToday();
   const dueDate = (t: Record<string, unknown>) => String(t.due_date ?? '—');
   const overdue = openTasks.filter((t) => t.due_date && String(t.due_date) < today);

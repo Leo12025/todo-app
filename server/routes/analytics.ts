@@ -33,11 +33,11 @@ analytics.get('/stats', (req, res) => {
   const vt = visibleTaskWhere(req.authUser!, 't');
 
   const totals = db.prepare(`SELECT
-      COUNT(*) AS total,
+      SUM(CASE WHEN status_is_active(t.status)=1 OR status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS total,
       SUM(CASE WHEN t.status='TODO' THEN 1 ELSE 0 END) AS todo,
       SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
-      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
+      SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
     FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})${assigneeSql}${vt.sql}`)
     .get(today, ...scope, ...mineParams, ...vt.params) as Record<string, number>;
 
@@ -45,10 +45,10 @@ analytics.get('/stats', (req, res) => {
   const restrictAssignee = mineOnly || req.authUser!.role !== 'admin';
   const assigneeParams = restrictAssignee ? [me] : [];
   const byAssignee = db.prepare(`SELECT u.id, u.name,
-      COUNT(t.id) AS total,
-      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN status_is_active(t.status)=1 OR status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS total,
+      SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done,
       SUM(CASE WHEN t.status='IN_PROGRESS' THEN 1 ELSE 0 END) AS in_progress,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue
     FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.archived=0 AND t.deleted_at IS NULL AND t.project_id IN (${inSql})${vt.sql}
     ${restrictAssignee ? 'WHERE u.id=?' : ''}
     GROUP BY u.id ORDER BY total DESC`).all(today, ...scope, ...vt.params, ...assigneeParams) as Record<string, unknown>[];
@@ -64,7 +64,7 @@ analytics.get('/stats', (req, res) => {
   const createdRows = db.prepare(`SELECT substr(datetime(t.created_at, '+8 hours'),1,10) AS day, COUNT(*) AS n
     FROM tasks t ${trendWhere}t.created_at >= ? GROUP BY day`).all(...trendParams, trendStart) as { day: string; n: number }[];
   const doneRows = db.prepare(`SELECT substr(datetime(t.completed_at, '+8 hours'),1,10) AS day, COUNT(*) AS n
-    FROM tasks t ${trendWhere}t.status='DONE' AND t.completed_at IS NOT NULL AND t.completed_at >= ? GROUP BY day`).all(...trendParams, trendStart) as { day: string; n: number }[];
+    FROM tasks t ${trendWhere}status_is_done(t.status)=1 AND t.completed_at IS NOT NULL AND t.completed_at >= ? GROUP BY day`).all(...trendParams, trendStart) as { day: string; n: number }[];
   const createdMap = Object.fromEntries(createdRows.map((r) => [r.day, r.n]));
   const doneMap = Object.fromEntries(doneRows.map((r) => [r.day, r.n]));
   const trend = dayList.map((day) => ({ day: `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`, created: createdMap[day] ?? 0, completed: doneMap[day] ?? 0 }));

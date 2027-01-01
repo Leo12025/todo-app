@@ -5,6 +5,7 @@ import { PersonalTaskForm, useBusinessToday, type PersonalTaskInput } from '../c
 import { TaskListRow } from '../components/TaskListRow';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { PageMetric, PageShell } from '../components/PageShell';
+import { isActiveStatus, isDoneStatus } from '@shared/status';
 
 type PersonalTask = {
   id: string; title: string; description: string | null; status: TaskStatus;
@@ -65,8 +66,8 @@ export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHa
     catch (e) { setError(e instanceof Error ? e.message : '删除失败'); }
   };
 
-  const open = tasks.filter((t) => t.status !== 'DONE').length;
-  const done = tasks.length - open;
+  const open = tasks.filter((t) => isActiveStatus(t.status, statuses)).length;
+  const done = tasks.filter((t) => isDoneStatus(t.status, statuses)).length;
 
   return (
     <PageShell title="个人空间" subtitle="仅自己可见 · 不占用项目编号，不进入项目统计与合集">
@@ -95,8 +96,9 @@ export function PersonalPage({ statuses, focusId = '', defaultDueDate, onFocusHa
               ) : (
                 <TaskListRow key={t.id}
                   status={t.status} statuses={statuses} title={t.title} subtitle={t.description ?? undefined}
-                  dueDate={t.dueDate} overdue={!!t.dueDate && !!today && t.dueDate < today && t.status !== 'DONE'}
+                  dueDate={t.dueDate} overdue={!!t.dueDate && !!today && t.dueDate < today && isActiveStatus(t.status, statuses)}
                   onChangeStatus={(next) => void update(t.id, { status: next })}
+                  onInactiveStatus={(next) => void update(t.id, { status: next })}
                   actions={<div className="admin-actions">
                     <button onClick={() => setEditing(t)}>编辑</button>
                     <button className="danger" onClick={() => remove(t)}>删除</button>

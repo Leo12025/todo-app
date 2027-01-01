@@ -67,7 +67,7 @@ schedule('remind', '*/10 * * * *', async () => {
   const todayDueReady = businessClock() >= atTime;
   const tasks = db.prepare(`SELECT t.id, t.title, t.due_date, t.assignee_id, t.status, u.id AS user_id, u.wecom_user_id
     FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id
-    WHERE t.archived=0 AND t.deleted_at IS NULL AND t.status<>'DONE' AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
+    WHERE t.archived=0 AND t.deleted_at IS NULL AND status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`).all() as {
     id: string; title: string; due_date: string; assignee_id: string; status: string; user_id: string | null; wecom_user_id: string | null;
   }[];
   const existsStmt = db.prepare('SELECT id FROM inbox WHERE user_id=? AND type=? AND task_id=? AND created_at>=?');

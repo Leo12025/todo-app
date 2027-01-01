@@ -2,7 +2,7 @@ import { db } from './db.js';
 import { businessToday } from './env.js';
 import type { FoldedEvent } from '@shared/types';
 
-const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
+const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成', ON_HOLD: '暂缓', ABANDONED: '已放弃' };
 const FOLDABLE = new Set(['TASK_CREATED', 'STATUS_CHANGED', 'ASSIGNEE_CHANGED']);
 
 export type UserNameMap = Map<string, string> | Record<string, string>;

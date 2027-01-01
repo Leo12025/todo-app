@@ -1,15 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useFocusTrap } from './a11y';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { DEFAULT_STATUS_CONFIGS, isInactiveStatus, statusKind } from '@shared/status';
 import type { StatusConfig, TaskStatus } from '@shared/types';
 
-export const STATUS_LABEL: Record<string, string> = { TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成' };
+export const STATUS_LABEL: Record<string, string> = {
+  TODO: '待开始', IN_PROGRESS: '进行中', DONE: '已完成', ON_HOLD: '暂缓', ABANDONED: '已放弃',
+};
 
-export const DEFAULT_STATUS_OPTIONS: StatusConfig[] = [
-  { key: 'TODO', label: STATUS_LABEL.TODO, color: '#94A3B8', icon: 'circle' },
-  { key: 'IN_PROGRESS', label: STATUS_LABEL.IN_PROGRESS, color: '#2563EB', icon: 'half' },
-  { key: 'DONE', label: STATUS_LABEL.DONE, color: '#16A34A', icon: 'check' },
-];
+export const DEFAULT_STATUS_OPTIONS: StatusConfig[] = DEFAULT_STATUS_CONFIGS;
 
 function resolveStatuses(statuses?: StatusConfig[]): StatusConfig[] {
   return statuses?.length ? statuses : DEFAULT_STATUS_OPTIONS;
@@ -24,27 +23,40 @@ export function statusLabel(status: TaskStatus, statuses?: StatusConfig[]) {
   return statuses?.find((s) => s.key === status)?.label ?? STATUS_LABEL[status] ?? String(status);
 }
 
-/** 按配置顺序判断流转方向：顺向（待开始→进行中→已完成）免确认，回退/重开需二次确认 */
+/** 只把活跃/已完成状态纳入线性推进链；暂缓与放弃走独立的二次确认动作 */
+function flowStatuses(statuses?: StatusConfig[]): StatusConfig[] {
+  const options = resolveStatuses(statuses);
+  return options.filter((s) => statusKind(s.key, options) !== 'inactive');
+}
+
+/** 按配置顺序判断流转方向：顺向（待开始→进行中→已完成）免确认，回退/重开及进出暂缓/放弃需二次确认 */
 export function needsStatusConfirm(from: TaskStatus, to: TaskStatus, statuses?: StatusConfig[]): boolean {
   if (from === to) return false;
   const options = resolveStatuses(statuses);
-  const fromIndex = options.findIndex((s) => s.key === from);
-  const toIndex = options.findIndex((s) => s.key === to);
+  if (isInactiveStatus(from, options) || isInactiveStatus(to, options)) return true;
+  const flow = flowStatuses(options);
+  const fromIndex = flow.findIndex((s) => s.key === from);
+  const toIndex = flow.findIndex((s) => s.key === to);
   if (fromIndex < 0 || toIndex < 0) return true;
   return toIndex < fromIndex;
 }
 
-/** 一键推进动作：最后一步指向起始状态（重开，需二次确认） */
+/** 一键推进动作：暂缓/放弃恢复为起始活跃状态；最后一步指向起始状态（重开，需二次确认） */
 export function nextStatusAction(status: TaskStatus, statuses?: StatusConfig[]):
   { target: TaskStatus; label: string; needsConfirm: boolean } | null {
   const options = resolveStatuses(statuses);
-  const index = options.findIndex((s) => s.key === status);
-  if (index < 0 || options.length < 2) return null;
-  if (index < options.length - 1) {
-    const next = options[index + 1];
-    return { target: next.key, label: next.key === 'DONE' ? '完成' : '开始', needsConfirm: false };
+  const flow = flowStatuses(options);
+  if (flow.length < 2) return null;
+  if (isInactiveStatus(status, options)) {
+    return { target: flow[0].key, label: '恢复', needsConfirm: true };
   }
-  return { target: options[0].key, label: '重开', needsConfirm: true };
+  const index = flow.findIndex((s) => s.key === status);
+  if (index < 0) return null;
+  if (index < flow.length - 1) {
+    const next = flow[index + 1];
+    return { target: next.key, label: statusKind(next.key, options) === 'done' ? '完成' : '开始', needsConfirm: false };
+  }
+  return { target: flow[0].key, label: '重开', needsConfirm: true };
 }
 
 export function statusConfirmText(from: TaskStatus, to: TaskStatus, title?: string, statuses?: StatusConfig[]): string {
@@ -59,26 +71,31 @@ export function confirmStatusChange(from: TaskStatus, to: TaskStatus, title?: st
 }
 
 /** 统一的轻量确认内容：浮层、看板目标列、批量弹窗共用，Enter 确认 / Esc 取消 */
-export function StatusConfirmPanel({ from, to, title, statuses, message, confirmLabel = '确认切换', onConfirm, onCancel }: {
+export function StatusConfirmPanel({ from, to, title, statuses, message, confirmLabel = '确认切换', reason = false, onConfirm, onCancel }: {
   from?: TaskStatus; to?: TaskStatus; title?: string; statuses?: StatusConfig[];
-  message?: string; confirmLabel?: string; onConfirm: () => void; onCancel: () => void;
+  message?: string; confirmLabel?: string; reason?: boolean;
+  onConfirm: (reason?: string) => void; onCancel: () => void;
 }) {
+  const [note, setNote] = useState('');
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter') { e.preventDefault(); onConfirm(); }
+      if (e.key === 'Enter') { e.preventDefault(); onConfirm(note.trim() || undefined); }
       else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onConfirm, onCancel]);
+  }, [onConfirm, onCancel, note]);
   return (
     <div className="status-confirm" onClick={(e) => e.stopPropagation()}>
       <div className="status-confirm-text">
         {message ?? (from && to ? statusConfirmText(from, to, title, statuses) : '')}
       </div>
+      {reason && <input type="text" className="status-confirm-reason" aria-label="原因（选填）"
+        placeholder="原因（选填）" value={note} maxLength={200}
+        onClick={(e) => e.stopPropagation()} onChange={(e) => setNote(e.target.value)} />}
       <div className="actions">
         <button type="button" onClick={onCancel}>取消</button>
-        <button type="button" className="primary" onClick={onConfirm}>{confirmLabel}</button>
+        <button type="button" className="primary" onClick={() => onConfirm(note.trim() || undefined)}>{confirmLabel}</button>
       </div>
     </div>
   );
@@ -246,5 +263,35 @@ export function StatusQuickButton({ status, statuses, title, disabled = false, o
         </div>
       )}
     </div>
+  );
+}
+
+/** 暂缓 / 放弃独立入口：与一键推进链分离，二次确认并可选填原因 */
+export function InactiveStatusActions({ status, statuses, title, disabled = false, onChange }: {
+  status: TaskStatus;
+  statuses?: StatusConfig[];
+  title?: string;
+  disabled?: boolean;
+  onChange: (next: TaskStatus, reason?: string) => void;
+}) {
+  const options = resolveStatuses(statuses);
+  const [target, setTarget] = useState<TaskStatus | null>(null);
+  const candidates = options.filter((s) => statusKind(s.key, options) === 'inactive' && s.key !== status);
+  if (!candidates.length || isInactiveStatus(status, options)) return null;
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      {candidates.map((s) => (
+        <button key={s.key} type="button" className="small" disabled={disabled}
+          title={`将任务设为「${s.label}」，不再列入提醒`}
+          onClick={() => setTarget(s.key)}>{s.label}</button>
+      ))}
+      {target && (
+        <StatusConfirmDialog from={status} to={target} title={title} statuses={options}
+          message={`确定将「${title ?? '该任务'}」设为「${statusLabel(target, options)}」？将不再列入到期/逾期提醒与活跃统计，之后可恢复。`}
+          confirmLabel={statusLabel(target, options)} reason
+          onConfirm={(reason) => { setTarget(null); onChange(target, reason); }}
+          onCancel={() => setTarget(null)} />
+      )}
+    </span>
   );
 }

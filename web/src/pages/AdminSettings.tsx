@@ -111,7 +111,7 @@ function TaskSection({ draft, set }: SectionProps) {
             onChange={(e) => set(['task', 'subtasks', 'autoSuggest'], e.target.checked)} />启用</label>
         </SettingRow>
       </SettingGroup>
-      <SettingGroup title="状态定义" hint="状态名称与颜色展示在任务列表、看板与筛选器中。">
+      <SettingGroup title="状态定义" hint="状态名称与颜色展示在任务列表、看板与筛选器中；「不提醒」状态不计入待办、逾期与前置依赖。">
         {draft.task.statuses.map((s, i) => (
           <div key={s.key} className="setting-row setting-rule-row">
             <div className="setting-label"><span>{s.key}</span></div>
@@ -121,6 +121,7 @@ function TaskSection({ draft, set }: SectionProps) {
               <input type="color" aria-label={`${s.key} 颜色`} value={statusColor(s)}
                 onChange={(e) => set(['task', 'statuses', String(i), 'color'], e.target.value)} />
               <code>{statusColor(s)}</code>
+              <span className="tag">{s.kind === 'inactive' ? '不提醒' : s.kind === 'done' ? '已完成' : '活跃'}</span>
             </div>
           </div>
         ))}

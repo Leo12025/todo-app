@@ -435,6 +435,7 @@ test('日程事件：字段校验、参与人可见性与回复状态', () => {
 
 test('日程关联：按查看者权限解析、越权拦截、反查与失效清理', () => {
   const ts = new Date().toISOString();
+  const linkDay = businessToday();
   const E = 'ce-link-1', T = 't-link-a', N = 'n-link-a', C = 'conv-link-a';
   // 先清理上次中断留下的依赖行，避免外键约束让用例不可重复执行
   db.prepare('DELETE FROM calendar_event_links WHERE event_id=?').run(E);
@@ -452,13 +453,13 @@ test('日程关联：按查看者权限解析、越权拦截、反查与失效�
   db.prepare('INSERT INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
     .run('p-link-a', '关联项目', 'LK', 1, 'u-link-a', '["u-link-a","u-link-b"]', 'public', 'ACTIVE', ts);
   db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(T, 'LK-1', 'p-link-a', '关联任务', 'TODO', 'u-link-b', '2026-12-26', 0, 'u-link-a', ts, ts);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(T, 'LK-1', 'p-link-a', '关联任务', 'TODO', 'u-link-b', linkDay, 0, 'u-link-a', ts, ts);
   db.prepare('INSERT INTO notes (id,author_id,project_id,title,content,pinned,created_at,updated_at) VALUES (?,?,?,?,?,0,?,?)')
     .run(N, 'u-link-a', null, '组织者的私密笔记', '仅自己可见', ts, ts);
   db.prepare('INSERT INTO conversations (id,type,name,member_ids,created_by,created_at,last_message_at) VALUES (?,?,?,?,?,?,?)')
     .run(C, 'GROUP', '讨论群', JSON.stringify(['u-link-a', 'u-link-b']), 'u-link-a', ts, ts);
   db.prepare(`INSERT INTO calendar_events (id,title,description,date,start_minute,end_minute,location,color,organizer_id,created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(E, '带关联的日程', '', '2026-12-26', 600, 660, '', 'blue', 'u-link-a', ts, ts);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(E, '带关联的日程', '', linkDay, 600, 660, '', 'blue', 'u-link-a', ts, ts);
   for (const id of ['u-link-a', 'u-link-b']) {
     db.prepare('INSERT INTO calendar_event_attendees (event_id,user_id,response,responded_at) VALUES (?,?,?,?)')
       .run(E, id, 'accepted', ts);
@@ -486,7 +487,7 @@ test('日程关联：按查看者权限解析、越权拦截、反查与失效�
   assert.deepEqual(linkedEvents('u-link-a', 'task', T).map((e) => e.id), [E]);
   assert.deepEqual(linkedEvents('u-link-b', 'note', N), []); // 目标无权，反查为空
   assert.deepEqual(linkedEvents('u-link-c', 'task', T), []); // 未受邀，反查为空
-  assert.deepEqual(queryCalendarEvents('u-link-b', '2026-12-26', '2026-12-26')[0].links.length, 3);
+  assert.deepEqual(queryCalendarEvents('u-link-b', linkDay, linkDay)[0].links.length, 3);
 
   // 企微确认卡片附带关联日程提示与直达按钮
   const cfg = getConfig();
@@ -742,8 +743,13 @@ test('企微互动卡片按钮签名与点选完成回调', async () => {
 
 test('三态顺向免确认、回退/重开需二次确认', () => {
   assert.deepEqual(DEFAULT_STATUS_OPTIONS.map((s) => [s.key, s.label]), [
-    ['TODO', '待开始'], ['IN_PROGRESS', '进行中'], ['DONE', '已完成'],
+    ['TODO', '待开始'], ['IN_PROGRESS', '进行中'], ['DONE', '已完成'], ['ON_HOLD', '暂缓'], ['ABANDONED', '已放弃'],
   ]);
+  assert.equal(needsStatusConfirm('TODO', 'ON_HOLD'), true);
+  assert.equal(needsStatusConfirm('ON_HOLD', 'TODO'), true);
+  assert.equal(needsStatusConfirm('DONE', 'ABANDONED'), true);
+  assert.deepEqual(nextStatusAction('ON_HOLD'), { target: 'TODO', label: '恢复', needsConfirm: true });
+  assert.deepEqual(nextStatusAction('ABANDONED'), { target: 'TODO', label: '恢复', needsConfirm: true });
   assert.equal(needsStatusConfirm('TODO', 'TODO'), false);
   assert.equal(needsStatusConfirm('TODO', 'IN_PROGRESS'), false);
   assert.equal(needsStatusConfirm('IN_PROGRESS', 'DONE'), false);
@@ -1879,5 +1885,108 @@ test('新建任务默认值：日期/负责人解析与个人偏好持久化', (
   } finally {
     db.prepare('DELETE FROM user_task_create_defaults WHERE user_id=?').run(uid);
     db.prepare('DELETE FROM users WHERE id=?').run(uid);
+  }
+});
+
+test('暂缓与放弃：不列入提醒、活跃统计与前置依赖，可确认恢复', async () => {
+  const express = (await import('express')).default;
+  const { api } = await import('../server/routes/index.ts');
+  const { unfinishedDeps } = await import('../server/taskRules.ts');
+  const { personalRoutes } = await import('../server/routes/personal.ts');
+  const { invalidateReportCache } = await import('../server/reports.ts');
+  const { isActiveStatus, isDoneStatus, isInactiveStatus, statusKind } = await import('@shared/status');
+  const config = getConfig();
+  assert.equal(statusKind('ON_HOLD', config.task.statuses), 'inactive');
+  assert.equal(statusKind('ABANDONED', config.task.statuses), 'inactive');
+  assert.equal(isActiveStatus('TODO', config.task.statuses), true);
+  assert.equal(isDoneStatus('DONE', config.task.statuses), true);
+  assert.equal(isInactiveStatus('ON_HOLD', config.task.statuses), true);
+
+  const a = { id: 'u-hold-a', name: '暂缓甲', role: 'admin' as const };
+  const b = { id: 'u-hold-b', name: '暂缓乙', role: 'member' as const };
+  const projectId = 'p-hold-test';
+  const mainId = 't-hold-main';
+  const depId = 't-hold-dep';
+  const ptId = 'pt-hold-test';
+  const ts = new Date().toISOString();
+  const yesterday = new Date(Date.now() - 86400000);
+  const due = businessToday(yesterday);
+  const reminderSql = `SELECT t.id FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL
+    AND status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.assignee_id IS NOT NULL`;
+
+  db.prepare(`INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run(a.id, a.name, 'hold_a', a.role, null, '[]', ts);
+  db.prepare(`INSERT OR REPLACE INTO users (id,name,username,role,password_hash,project_ids,created_at) VALUES (?,?,?,?,?,?,?)`)
+    .run(b.id, b.name, 'hold_b', b.role, null, '[]', ts);
+  db.prepare(`INSERT OR REPLACE INTO projects (id,name,code_prefix,next_seq,owner_id,member_ids,visibility,status,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(projectId, '暂缓测试项目', 'HOLD', 1, a.id, JSON.stringify([a.id, b.id]), 'public', 'ACTIVE', ts);
+  for (const [id, code, title, dependsOn] of [
+    [depId, 'HOLD-1', '前置任务', '[]'], [mainId, 'HOLD-2', '后续任务', JSON.stringify([depId])],
+  ] as const) {
+    db.prepare(`INSERT INTO tasks (id,code,project_id,title,status,assignee_id,due_date,sort_order,created_by,depends_on,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, code, projectId, title, 'TODO', b.id, due, 0, a.id, dependsOn, ts, ts);
+  }
+  db.prepare(`INSERT INTO personal_tasks (id,user_id,title,description,status,due_date,sort_order,created_at,updated_at,completed_at)
+    VALUES (?,?,?,?,?,?,?,?,?,NULL)`).run(ptId, b.id, '个人暂缓任务', null, 'TODO', due, 0, ts, ts);
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { req.authUser = req.header('x-test-actor') === b.id ? b : a; next(); });
+  app.use('/api', api, personalRoutes);
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('无法确定测试服务端口');
+  const base = `http://127.0.0.1:${addr.port}/api`;
+  const call = (method: string, url: string, body: unknown, actor = a.id) => fetch(`${base}${url}`, {
+    method, headers: { 'content-type': 'application/json', 'x-test-actor': actor }, body: JSON.stringify(body),
+  });
+
+  try {
+    assert.equal(unfinishedDeps([depId, mainId], b), 2);
+    assert.equal((db.prepare(reminderSql).all() as { id: string }[]).length, 2);
+    assert.equal(queryMyTasks(b, 'overdue').counts.overdue, 3); // 2 项目 + 1 个人
+
+    // 暂缓 / 放弃：写入原因、清空完成时间、退出提醒与活跃统计
+    const holdRes = await call('PATCH', `/tasks/${mainId}`, { status: 'ON_HOLD', statusReason: '等外部接口' });
+    assert.equal(holdRes.status, 200);
+    assert.equal((await holdRes.json() as { data: Task }).data.status, 'ON_HOLD');
+    const abandonRes = await call('PATCH', `/tasks/${depId}`, { status: 'ABANDONED', statusReason: '需求取消' });
+    assert.equal(abandonRes.status, 200);
+    assert.equal((await abandonRes.json() as { data: Task }).data.status, 'ABANDONED');
+    assert.equal((await call('PATCH', `/personal/tasks/${ptId}`, { status: 'ON_HOLD' }, b.id)).status, 200);
+
+    const act = db.prepare(`SELECT payload FROM activities WHERE task_id=? AND type='STATUS_CHANGED' ORDER BY rowid DESC LIMIT 1`)
+      .get(mainId) as { payload: string };
+    assert.equal(JSON.parse(act.payload).reason, '等外部接口');
+    assert.equal((db.prepare('SELECT completed_at FROM tasks WHERE id=?').get(mainId) as { completed_at: string | null }).completed_at, null);
+
+    assert.equal(unfinishedDeps([depId, mainId], b), 0); // 非活跃状态不再阻塞下游
+    assert.equal((db.prepare(reminderSql).all() as { id: string }[]).length, 0);
+    invalidateReportCache();
+    const mine = queryMyTasks(b, 'open');
+    assert.equal(mine.counts.open, 0);
+    assert.equal(mine.counts.overdue, 0);
+    assert.equal(mine.items.length, 0);
+    assert.equal(queryMyTasks(b, 'overdue').items.length, 0);
+    assert.equal(buildReport('day', b).overview.total, 0);
+    assert.equal(buildReport('day', b).overview.overdue, 0);
+    assert.equal(computeWorkbenchKeydata(b).items.find((x) => x.key === '我的待办')?.data, '0');
+
+    // 恢复为活跃状态后重新进入提醒与统计
+    assert.equal((await call('PATCH', `/tasks/${mainId}`, { status: 'TODO' })).status, 200);
+    assert.equal((db.prepare(reminderSql).all() as { id: string }[]).length, 1);
+    assert.equal(queryMyTasks(b, 'open').counts.open, 1);
+    assert.equal(queryMyTasks(b, 'overdue').counts.overdue, 1);
+  } finally {
+    server.close();
+    db.prepare('DELETE FROM activities WHERE task_id IN (?,?)').run(mainId, depId);
+    db.prepare('DELETE FROM inbox WHERE task_id IN (?,?)').run(mainId, depId);
+    db.prepare('DELETE FROM tasks WHERE id IN (?,?)').run(mainId, depId);
+    db.prepare('DELETE FROM personal_tasks WHERE id=?').run(ptId);
+    db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
+    db.prepare('DELETE FROM users WHERE id IN (?,?)').run(a.id, b.id);
+    invalidateReportCache();
   }
 });

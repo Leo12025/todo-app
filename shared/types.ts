@@ -1,6 +1,8 @@
 // 前后端共享类型 —— 唯一数据源
 
-export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
+export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE' | 'ON_HOLD' | 'ABANDONED';
+/** active=待办（参与提醒/逾期/依赖），done=已完成，inactive=暂缓/放弃（不参与提醒与活跃统计） */
+export type StatusKind = 'active' | 'done' | 'inactive';
 export type Priority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
 export type ProjectVisibility = 'public' | 'private' | 'member';
 export type ProjectStatus = 'ACTIVE' | 'CLOSED';
@@ -187,6 +189,8 @@ export interface StatusConfig {
   label: string;
   color: string;
   icon: string;
+  /** 语义分类；缺省时按内置状态推断（DONE→done，ON_HOLD/ABANDONED→inactive，其余→active） */
+  kind?: StatusKind;
 }
 
 /** AI 能力预留配置：密钥只从 apiKeyEnv 指定的环境变量读取，不入库、不下发 */

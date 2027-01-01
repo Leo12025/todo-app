@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Project, Subtask, Tag, TagGroup, Task, TaskCreateDefaults, TaskSet, TaskStatus, User, AppConfig, StatusConfig } from '@shared/types';
 import { applyDatePhrase, parseDatePhrases, addCalendarDays, dateParts, shiftCalendarMonth, weekdayIndex } from '@shared/datePhrase';
 import { makeSubtaskId } from '@shared/subtasks';
+import { isDoneStatus } from '@shared/status';
 import { formatChinaTime } from '@shared/timezone';
 import { DEFAULT_TASK_CREATE_DEFAULTS, resolveDefaultAssignee, resolveDefaultDueDate } from '@shared/taskDefaults';
 import { api } from '../api';
@@ -119,7 +120,7 @@ export function Kanban({ tasks, config, users, sets, groupBy, onOpen, onMove, on
           onClick={(e) => { e.stopPropagation(); setMoveMenu({ id: t.id, title: `${t.code} ${t.title}` }); }}>⋯</button>
         <div className="kanban-code">{t.code}{groupBy === 'taskSet' && (
           <span className="kanban-status" title={st?.label ?? t.status}>
-            <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
+            <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : isDoneStatus(t.status, statuses) ? ' check' : ''}`} style={{ borderColor: st?.color }} />
             {st?.label ?? t.status}
           </span>
         )}</div>
@@ -212,7 +213,7 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
       list.push(t); map.set(t.dueDate, list);
     }
     for (const list of map.values()) {
-      list.sort((a, b) => Number(a.status === 'DONE') - Number(b.status === 'DONE') || a.code.localeCompare(b.code));
+      list.sort((a, b) => Number(isDoneStatus(a.status, statuses)) - Number(isDoneStatus(b.status, statuses)) || a.code.localeCompare(b.code));
     }
     return map;
   }, [tasks]);
@@ -251,10 +252,10 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
     const chipA11y = divButton(() => onOpenTask(t), `打开任务 ${t.code} ${t.title}`);
     return (
       <div key={`${t.source ?? 'project'}:${t.id}`}
-        className={`cal-chip${t.status === 'DONE' ? ' done' : ''}${t.source === 'personal' ? ' personal' : ''}`}
+        className={`cal-chip${isDoneStatus(t.status, statuses) ? ' done' : ''}${t.source === 'personal' ? ' personal' : ''}`}
         draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', JSON.stringify({ id: t.id, source: t.source ?? 'project' }))}
         {...chipA11y} onClick={(e) => { e.stopPropagation(); chipA11y.onClick(e); }} title={`${t.code} ${t.title}`}>
-        <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : t.status === 'DONE' ? ' check' : ''}`} style={{ borderColor: st?.color }} />
+        <span className={`status-dot${t.status === 'IN_PROGRESS' ? ' half' : isDoneStatus(t.status, statuses) ? ' check' : ''}`} style={{ borderColor: st?.color }} />
         <span className="cal-chip-code">{t.source === 'personal' ? '个人' : t.code}</span>
         <span className="cal-chip-title">{t.title}</span>
         {compact ? null : t.projectName ? <span className="cal-chip-proj">{t.projectName}</span> : null}
@@ -308,7 +309,7 @@ export function CalendarView({ tasks, today, mode, cursor, focusDate, config, on
                 <>
                   <div className="cal-cell-chips">{list.slice(0, 3).map((t) => chip(t, true))}</div>
                   {list.length > 3 && <button className="cal-more" onClick={(e) => { e.stopPropagation(); setSelectedDay(d.date); }}>+{list.length - 3} 更多</button>}
-                  <div className="cal-cell-dots">{list.slice(0, 6).map((t, i) => <i key={i} className={t.status === 'DONE' ? 'done' : ''} style={{ background: statusOf(t.status)?.color ?? '#2563EB' }} />)}</div>
+                  <div className="cal-cell-dots">{list.slice(0, 6).map((t, i) => <i key={i} className={isDoneStatus(t.status, statuses) ? 'done' : ''} style={{ background: statusOf(t.status)?.color ?? '#2563EB' }} />)}</div>
                 </>
               ) : <div className="cal-cell-chips week">{list.map((t) => chip(t, false))}</div>}
             </div>

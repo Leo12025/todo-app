@@ -5,6 +5,7 @@ import { OverdueSnoozeActions, postponeOverdueTask } from '../components/Overdue
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { TaskListRow } from '../components/TaskListRow';
 import { PageMetric, PageShell } from '../components/PageShell';
+import { isActiveStatus } from '@shared/status';
 
 export type MyTaskFilter = 'open' | 'overdue' | 'dueSoon' | 'doneToday';
 export type MyTaskItem = {
@@ -91,7 +92,7 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
             <div className="task-list">
               {items.map((t) => {
                 const key = `${t.source}:${t.id}`;
-                const overdue = !!t.dueDate && t.dueDate < today && t.status !== 'DONE';
+                const overdue = !!t.dueDate && t.dueDate < today && isActiveStatus(t.status, statuses);
                 return <TaskListRow key={key}
                   status={t.status} statuses={statuses} title={t.title}
                   subtitle={`${t.code} · ${t.projectName}`}
@@ -101,7 +102,8 @@ export function MyTasksPage({ filter, statuses, onFilterChange, dueSoonDays = 3,
                   actions={overdue && today ? <OverdueSnoozeActions today={today} busy={busySnooze === key}
                     onPostpone={(days) => void postpone(t, days)} /> : undefined}
                   onOpen={() => onOpenTask(t.id, t.source)}
-                  onChangeStatus={(next) => void changeStatus(t, next)} />;
+                  onChangeStatus={(next) => void changeStatus(t, next)}
+                  onInactiveStatus={(next) => void changeStatus(t, next)} />;
               })}
             </div>
           )}

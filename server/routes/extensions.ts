@@ -287,7 +287,7 @@ extensions.post('/tasks/batch', (req, res) => {
   if (patch.archive) sets.push('archived=1');
   if (!sets.length) return res.status(400).json(fail('无更新内容'));
   if ('status' in patch) {
-    sets.push(`completed_at=CASE WHEN ?='DONE' THEN COALESCE(completed_at, ?) ELSE NULL END`);
+    sets.push(`completed_at=CASE WHEN status_is_done(?) THEN COALESCE(completed_at, ?) ELSE NULL END`);
     values.push(patch.status, now());
   }
   sets.push('updated_at=?'); values.push(now());

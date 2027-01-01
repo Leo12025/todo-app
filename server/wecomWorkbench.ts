@@ -43,10 +43,10 @@ export function computeWorkbenchKeydata(user: AuthUser, config: AppConfig = getC
   const vis = visibleTaskProjectWhere(user, 't');
   const vt = visibleTaskWhere(user, 't');
   const counts = db.prepare(`SELECT
-      SUM(CASE WHEN t.status<>'DONE' THEN 1 ELSE 0 END) AS mine,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ? THEN 1 ELSE 0 END) AS dueSoon,
-      SUM(CASE WHEN t.status='DONE' AND t.completed_at>=? AND t.completed_at<? THEN 1 ELSE 0 END) AS doneToday
+      SUM(CASE WHEN status_is_active(t.status)=1 THEN 1 ELSE 0 END) AS mine,
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date < ? THEN 1 ELSE 0 END) AS overdue,
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date >= ? AND t.due_date <= ? THEN 1 ELSE 0 END) AS dueSoon,
+      SUM(CASE WHEN status_is_done(t.status)=1 AND t.completed_at>=? AND t.completed_at<? THEN 1 ELSE 0 END) AS doneToday
     FROM tasks t WHERE t.archived=0 AND t.deleted_at IS NULL AND t.assignee_id=?${vis.sql}${vt.sql}`)
     .get(today, today, soon, dayStart, dayEnd, user.id, ...vis.params, ...vt.params) as Record<string, number | null>;
   const unread = computeUnread(user.id).total;

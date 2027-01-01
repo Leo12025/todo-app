@@ -4,6 +4,7 @@ import { api } from '../api';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { TagPicker } from '../components/TagPicker';
 import { CollectionDialog } from '../components/CollectionDialog';
+import { STATUS_LABEL } from '../components/StatusSwitcher';
 
 type GlobalTask = Task & { projectName: string; projectVisibility?: string };
 type PermissionFilter = 'all' | 'task' | 'manage' | 'readonly';
@@ -145,7 +146,7 @@ export function ProjectHubPage({
                     <span className="g-code">{t.code}</span>
                     <span className="g-title">{t.title}</span>
                     <span className="g-project">{t.projectName}</span>
-                    <span className="g-status">{t.status === 'DONE' ? '已完成' : t.status === 'IN_PROGRESS' ? '进行中' : '待开始'}</span>
+                    <span className="g-status">{STATUS_LABEL[t.status] ?? t.status}</span>
                   </button>
                 ))}
               </div>

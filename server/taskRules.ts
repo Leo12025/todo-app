@@ -32,7 +32,7 @@ export function unfinishedDeps(dependsOn: string[], user?: AuthUser): number {
   const placeholders = dependsOn.map(() => '?').join(',');
   const vt = user ? visibleTaskWhere(user, 't') : { sql: '', params: [] as string[] };
   const row = db.prepare(`SELECT COUNT(*) AS n FROM tasks t
-    WHERE t.id IN (${placeholders}) AND t.status<>'DONE' AND t.archived=0 AND t.deleted_at IS NULL${vt.sql}`)
+    WHERE t.id IN (${placeholders}) AND status_is_active(t.status)=1 AND t.archived=0 AND t.deleted_at IS NULL${vt.sql}`)
     .get(...dependsOn, ...vt.params) as { n: number };
   return row.n;
 }

@@ -257,6 +257,7 @@ button { cursor: pointer; }
 .status-confirm-overlay { position: fixed; inset: 0; background: var(--backdrop-soft); display: grid; place-items: center; z-index: 120; padding: 20px; }
 .status-confirm-modal { background: var(--surface); border-radius: 10px; box-shadow: var(--shadow); min-width: 260px; max-width: min(420px, 92vw); padding: 8px; }
 .status-confirm-modal .status-confirm-text { font-size: 13px; padding: 6px 6px 2px; }
+.status-confirm-reason { display: block; width: 100%; box-sizing: border-box; margin: 8px 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; }
 .kanban-drop-confirm { margin: 0 8px 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,.12); padding: 6px; }
 
 /* ===== 手机 UI（≤600px）：单列 + 底部导航 + 全屏详情 ===== */

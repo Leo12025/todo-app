@@ -5,6 +5,7 @@ import { useFocusTrap } from '../components/a11y';
 import { LoadingSkeleton, RetryPanel } from '../components/States';
 import { PageShell } from '../components/PageShell';
 import { readPref, writePref } from '../components/userPrefs';
+import { STATUS_LABEL } from '../components/StatusSwitcher';
 
 type Stats = {
   total: number;
@@ -165,7 +166,7 @@ export function DependencyPicker({ task, tasks, onSave, onClose }: {
                 <input type="checkbox" checked={selected.includes(t.id)} onChange={() => toggle(t.id)} />
                 <span className="badge">{t.code}</span>
                 <span className="dep-title">{t.title}</span>
-                <span className={`dep-status ${t.status}`}>{t.status === 'DONE' ? '已完成' : t.status === 'IN_PROGRESS' ? '进行中' : '待开始'}</span>
+                <span className={`dep-status ${t.status}`}>{STATUS_LABEL[t.status] ?? t.status}</span>
               </label>
             ))}
           </div>

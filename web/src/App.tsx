@@ -32,7 +32,8 @@ import { PageShell } from './components/PageShell';
 import { readPref, writePref } from './components/userPrefs';
 import { ProjectDialog } from './components/ProjectDialog';
 import { VirtualList } from './components/VirtualList';
-import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, STATUS_LABEL, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
+import { StatusSwitcher, StatusQuickButton, StatusConfirmDialog, InactiveStatusActions, STATUS_LABEL, needsStatusConfirm, statusLabel } from './components/StatusSwitcher';
+import { isActiveStatus, isDoneStatus, isInactiveStatus } from '@shared/status';
 
 type NavKey = 'home' | 'tasks' | 'calendar' | 'myTasks' | 'personal' | 'notes' | 'inbox' | 'messages' | 'activities' | 'stats' | 'reports' | 'projects' | 'users' | 'config';
 const NAV_KEYS: NavKey[] = ['home', 'tasks', 'calendar', 'myTasks', 'personal', 'notes', 'inbox', 'messages', 'activities', 'stats', 'reports', 'projects', 'users', 'config'];
@@ -136,8 +137,8 @@ function softColor(hex: string) {
   return `rgb(${c((n >> 16) & 255)}, ${c((n >> 8) & 255)}, ${c(n & 255)})`;
 }
 
-function isOverdue(date: string | null, status: TaskStatus) {
-  if (!date || status === 'DONE') return false;
+function isOverdue(date: string | null, status: TaskStatus, statuses?: StatusConfig[]) {
+  if (!date || !isActiveStatus(status, statuses)) return false;
   return chinaDayEndMs(date) < Date.now();
 }
 
@@ -168,8 +169,8 @@ function shouldTryWeComAutoLogin() {
 }
 
 // 距今天数内的未完成任务（不含已逾期）
-function isDueWithin(date: string | null, status: TaskStatus, days: number) {
-  if (!date || status === 'DONE') return false;
+function isDueWithin(date: string | null, status: TaskStatus, days: number, statuses?: StatusConfig[]) {
+  if (!date || !isActiveStatus(status, statuses)) return false;
   const left = chinaDayEndMs(date) - Date.now();
   return left >= 0 && left <= days * 86400000;
 }
@@ -217,6 +218,7 @@ export default function App() {
   const [quickFilter, setQuickFilter] = useState<QuickFilter>(() => readUrlState(new URLSearchParams(location.search)).quickFilter);
   const [showDone, setShowDone] = useState(true);
   const [showTodo, setShowTodo] = useState(true);
+  const [showInactive, setShowInactive] = useState(false);
   const [picker, setPicker] = useState<'assignee' | 'taskSet' | null>(null);
   const [draftAssignee, setDraftAssignee] = useState('');
   const [draftTaskSet, setDraftTaskSet] = useState<string>('');
@@ -772,14 +774,20 @@ export default function App() {
 
   // 搜索、快捷筛选与标签筛选已下推服务端，与分页 total 同口径；此处只做稳定引用
   const filtered = tasks;
-  const undone = useMemo(() => filtered.filter((t) => t.status !== 'DONE'), [filtered]);
-  const done = useMemo(() => filtered.filter((t) => t.status === 'DONE'), [filtered]);
+  const statusOptions = config?.task.statuses ?? NO_STATUS_OPTIONS;
+  const undone = useMemo(() => filtered.filter((t) => isActiveStatus(t.status, statusOptions)), [filtered, statusOptions]);
+  const done = useMemo(() => filtered.filter((t) => isDoneStatus(t.status, statusOptions)), [filtered, statusOptions]);
+  const inactive = useMemo(() => filtered.filter((t) => isInactiveStatus(t.status, statusOptions)), [filtered, statusOptions]);
   const listEntries = useMemo<ListEntry[]>(() => [
     { kind: 'group', key: 'g-todo', title: `未完成 ${undone.length}`, open: showTodo, onToggle: () => setShowTodo(!showTodo) },
     ...(showTodo ? undone.map((t) => ({ kind: 'task' as const, key: t.id, task: t })) : []),
     { kind: 'group', key: 'g-done', title: `已完成 ${done.length}`, open: showDone, onToggle: () => setShowDone(!showDone) },
     ...(showDone ? done.map((t) => ({ kind: 'task' as const, key: t.id, task: t })) : []),
-  ], [undone, done, showTodo, showDone]);
+    ...(inactive.length ? [
+      { kind: 'group' as const, key: 'g-inactive', title: `暂缓/放弃 ${inactive.length}`, open: showInactive, onToggle: () => setShowInactive(!showInactive) },
+      ...(showInactive ? inactive.map((t) => ({ kind: 'task' as const, key: t.id, task: t })) : []),
+    ] : []),
+  ], [undone, done, inactive, showTodo, showDone, showInactive]);
   const goPage = useCallback((p: number) => {
     if (!projectId) return;
     const totalPages = Math.max(1, Math.ceil(taskTotal / taskPageSize));
@@ -819,13 +827,14 @@ export default function App() {
     setCursorStack(stack);
     loadTasks(projectId).catch(swallow('游标返回失败'));
   }, [projectId, cursorStack, loadTasks]);
-  const doneAll = useMemo(() => tasks.filter((t) => t.status === 'DONE').length, [tasks]);
+  const doneAll = useMemo(() => tasks.filter((t) => isDoneStatus(t.status, statusOptions)).length, [tasks, statusOptions]);
+  const activeAll = useMemo(() => tasks.filter((t) => isActiveStatus(t.status, statusOptions)).length, [tasks, statusOptions]);
   const overview = useMemo(() => ({
-    todo: tasks.length - doneAll,
-    overdue: tasks.filter((t) => isOverdue(t.dueDate, t.status)).length,
-    dueSoon: tasks.filter((t) => isDueWithin(t.dueDate, t.status, 3)).length,
-    completion: tasks.length ? Math.round(doneAll / tasks.length * 100) : 0,
-  }), [tasks, doneAll]);
+    todo: activeAll,
+    overdue: tasks.filter((t) => isOverdue(t.dueDate, t.status, statusOptions)).length,
+    dueSoon: tasks.filter((t) => isDueWithin(t.dueDate, t.status, 3, statusOptions)).length,
+    completion: activeAll + doneAll ? Math.round(doneAll / (activeAll + doneAll) * 100) : 0,
+  }), [tasks, activeAll, doneAll, statusOptions]);
   const userName = (id?: string | null) => users.find((u) => u.id === id)?.name ?? '未分配';
 
   useEffect(() => { if (businessTodayStr) setCalendarCursor((c) => c || businessTodayStr); }, [businessTodayStr]);
@@ -890,7 +899,7 @@ export default function App() {
   };
   const openProjectTasks = (id: string) => switchProject(id);
 
-  const patchTaskById = async (id: string, patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null }) => {
+  const patchTaskById = async (id: string, patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null; statusReason?: string }) => {
     const prev = tasks.find((t) => t.id === id);
     if (!prev) return;
     const { taskSetId, ...rest } = patch;
@@ -907,7 +916,7 @@ export default function App() {
     }
   };
 
-  const patchTask = async (patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null }) => {
+  const patchTask = async (patch: Omit<Partial<Task>, 'taskSetId'> & { taskSetId?: string | null; statusReason?: string }) => {
     if (!selected) return;
     await patchTaskById(selected.id, patch);
     setPicker(null);
@@ -1347,7 +1356,6 @@ export default function App() {
   const canWriteProjectTasks = currentPermission ? currentPermission.canWriteTasks : isAdmin;
   const canEditProject = currentPermission ? currentPermission.canEditProject : isAdmin;
   const writableProjects = projects.filter((p) => p.myPermission ? p.myPermission.canWriteTasks : isAdmin);
-  const statusOptions = config?.task.statuses ?? NO_STATUS_OPTIONS;
   const subtasksEnabled = config?.task.subtasks.enabled !== false;
   const selectedSubtaskStats = subtaskStats(selected?.subtasks ?? []);
   const toggleQuick = (key: Exclude<QuickFilter, 'all'>) => setQuickFilter((f) => f === key ? 'all' : key);
@@ -1678,6 +1686,11 @@ export default function App() {
                     <Group title={`已完成 ${done.length}`} open={showDone} onToggle={() => setShowDone(!showDone)}>
                       {done.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} {...rowHandlers(t.id)} subtasksEnabled={subtasksEnabled} />)}
                     </Group>
+                    {inactive.length > 0 && (
+                      <Group title={`暂缓/放弃 ${inactive.length}`} open={showInactive} onToggle={() => setShowInactive(!showInactive)}>
+                        {inactive.map((t) => <TaskRow key={t.id} task={t} wide statuses={statusOptions} selected={t.id === selectedId} userName={userName(t.assigneeId)} noteCount={noteCounts[t.id] ?? 0} checked={selectedRows.has(t.id)} {...rowHandlers(t.id)} subtasksEnabled={subtasksEnabled} />)}
+                      </Group>
+                    )}
                   </>
                 )}
               </div>
@@ -1726,6 +1739,8 @@ export default function App() {
                       onChange={(next) => void patchTask({ status: next })} />
                     <StatusQuickButton status={selected.status} statuses={statusOptions} title={selected.title}
                       onChange={(next) => void patchTask({ status: next })} />
+                    <InactiveStatusActions status={selected.status} statuses={statusOptions} title={selected.title}
+                      onChange={(next, reason) => void patchTask({ status: next, ...(reason ? { statusReason: reason } : {}) })} />
                   </span>
                 </div>
                 <div className="prop-row">
@@ -1846,8 +1861,10 @@ export default function App() {
                     {(selected.dependsOn ?? []).length === 0 ? <span className="muted">无</span> : (
                       selected.dependsOn!.map((depId) => {
                         const dep = tasks.find((t) => t.id === depId);
-                        return <span key={depId} className={`dep-chip${dep?.status === 'DONE' ? ' done' : ''}`} title={dep?.title}>
-                          {dep?.code ?? depId}{dep?.status === 'DONE' ? ' ✓' : ' · 未完成'}
+                        const depDone = dep ? isDoneStatus(dep.status, statusOptions) : false;
+                        const depActive = dep ? isActiveStatus(dep.status, statusOptions) : false;
+                        return <span key={depId} className={`dep-chip${depDone ? ' done' : ''}`} title={dep?.title}>
+                          {dep?.code ?? depId}{depDone ? ' ✓' : depActive ? ' · 未完成' : ` · ${dep ? statusLabel(dep.status, statusOptions) : '未知'}`}
                         </span>;
                       })
                     )}
@@ -2112,7 +2129,7 @@ const TaskRow = memo(function TaskRow({ task, selected, wide, statuses, userName
         <span className={`state-mark ${task.status}`} />{statuses.find((s) => s.key === task.status)?.label ?? STATUS_LABEL[task.status]}
       </div>}
       <div className="cell-user"><Avatar name={userName} small />{userName}</div>
-      <div className={`cell-date${isOverdue(task.dueDate, task.status) ? ' overdue' : ''}`}>{formatDate(task.dueDate)}</div>
+      <div className={`cell-date${isOverdue(task.dueDate, task.status, statuses) ? ' overdue' : ''}`}>{formatDate(task.dueDate)}</div>
     </div>
   );
 });

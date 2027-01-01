@@ -1,7 +1,18 @@
 import { db, DEFAULT_AI_CONFIG } from './db.js';
 import { WECOM_MESSAGE_TYPES, type AppConfig, type HomeLayout, type HomeMetric, type HomeModule, type SystemFeatures } from '@shared/types';
+import { activeStatusKeys, doneStatusKeys, normalizeStatusConfigs, STATUS_KINDS } from '@shared/status';
 
 let cache: AppConfig | null = null;
+let activeStatusSet = new Set(activeStatusKeys());
+let doneStatusSet = new Set(doneStatusKeys());
+
+/** 供 SQL 使用的状态语义判定，随配置实时刷新，避免把「非活跃状态」硬编码成 DONE */
+function refreshStatusSets(statuses: ReturnType<typeof normalizeStatusConfigs>) {
+  activeStatusSet = new Set(activeStatusKeys(statuses));
+  doneStatusSet = new Set(doneStatusKeys(statuses));
+}
+db.function('status_is_active', { deterministic: false }, (status: unknown) => activeStatusSet.has(String(status)) ? 1 : 0);
+db.function('status_is_done', { deterministic: false }, (status: unknown) => doneStatusSet.has(String(status)) ? 1 : 0);
 
 export function getConfig(): AppConfig {
   if (!cache) {
@@ -12,6 +23,7 @@ export function getConfig(): AppConfig {
       ...parsed,
       task: {
         ...parsed.task,
+        statuses: normalizeStatusConfigs(parsed.task?.statuses),
         subtasks: {
           enabled: parsed.task?.subtasks?.enabled ?? true,
           autoSuggest: parsed.task?.subtasks?.autoSuggest ?? false,
@@ -37,6 +49,7 @@ export function getConfig(): AppConfig {
         reportMonthlyEnabled: parsed.notification?.reportMonthlyEnabled ?? false,
       },
     };
+    refreshStatusSets(cache.task.statuses);
   }
   return structuredClone(cache);
 }
@@ -45,6 +58,7 @@ export function saveConfig(next: AppConfig) {
   db.prepare('UPDATE app_config SET data=?, updated_at=?, updated_by=? WHERE id=?')
     .run(JSON.stringify(next), next.updatedAt, next.updatedBy, 'default');
   cache = structuredClone(next);
+  refreshStatusSets(cache.task.statuses);
 }
 
 const TOP_KEYS = new Set(['brand', 'task', 'notification', 'ai', 'home', 'features']);
@@ -198,9 +212,12 @@ export function validateConfig(c: AppConfig): string | null {
   const keys = new Set<string>();
   for (const s of c.task.statuses) {
     if (!s.key || !s.label || !/^#[0-9A-Fa-f]{6}$/.test(s.color ?? '')) return '状态定义不完整';
+    if (s.kind !== undefined && !STATUS_KINDS.includes(s.kind)) return '状态语义分类无效';
     if (keys.has(s.key)) return '状态标识不能重复';
     keys.add(s.key);
   }
+  const kinds = normalizeStatusConfigs(c.task.statuses);
+  if (!activeStatusKeys(kinds).length || !doneStatusKeys(kinds).length) return '状态定义需包含活跃状态与已完成状态';
   for (const group of [c.task.priority, c.task.tags, c.task.subtasks]) {
     if (!group || !Array.isArray(group.rules)) return '自动规则配置无效';
     for (const r of group.rules) {

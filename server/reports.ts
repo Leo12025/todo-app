@@ -116,7 +116,7 @@ export function leftoverClosure(visible: string[], taskFilter?: TaskFilterInput)
   chunked(list, (chunk) => {
     const ph = chunk.map(() => '?').join(',');
     const agg = db.prepare(`SELECT COUNT(*) AS existing,
-        SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done
+        SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done
       FROM tasks t WHERE t.deleted_at IS NULL AND t.id IN (${ph})${vf.sql}`).get(...chunk, ...vf.params) as { existing: number; done: number | null };
     existing += agg.existing;
     closed += agg.done ?? 0;
@@ -154,11 +154,11 @@ export function buildReport(
     WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.created_at>=? AND t.created_at<?${vf.sql}
     GROUP BY t.project_id, t.assignee_id`).all(...projectIds, fromIso, toIso, ...vf.params) as AggRow[];
   const completedAgg = db.prepare(`SELECT t.project_id, t.assignee_id, COUNT(*) AS n FROM tasks t
-    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.status='DONE' AND t.completed_at>=? AND t.completed_at<?${vf.sql}
+    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND status_is_done(t.status)=1 AND t.completed_at>=? AND t.completed_at<?${vf.sql}
     GROUP BY t.project_id, t.assignee_id`).all(...projectIds, fromIso, toIso, ...vf.params) as AggRow[];
   const prevCreated = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.created_at>=? AND t.created_at<?${vf.sql}`)
     .get(...projectIds, prevFromIso, prevToIso, ...vf.params) as { n: number }).n;
-  const prevCompleted = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND t.status='DONE' AND t.completed_at>=? AND t.completed_at<?${vf.sql}`)
+  const prevCompleted = (db.prepare(`SELECT COUNT(*) AS n FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql}) AND status_is_done(t.status)=1 AND t.completed_at>=? AND t.completed_at<?${vf.sql}`)
     .get(...projectIds, prevFromIso, prevToIso, ...vf.params) as { n: number }).n;
 
   const createdByProject = new Map<string, number>();
@@ -179,17 +179,19 @@ export function buildReport(
     if (r.assignee_id) bump(completedByUser, String(r.assignee_id), r.n);
   }
 
-  const totals = db.prepare(`SELECT COUNT(*) AS total, SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
+  const totals = db.prepare(`SELECT SUM(CASE WHEN status_is_active(t.status)=1 OR status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS total,
+      SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
     FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})${vf.sql}`)
     .get(today, ...projectIds, ...vf.params) as { total: number; done: number | null; overdue: number | null };
   const total = totals.total ?? 0;
   const done = totals.done ?? 0;
   const overdue = totals.overdue ?? 0;
 
-  const projectStats = db.prepare(`SELECT t.project_id, COUNT(*) AS total,
-      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
+  const projectStats = db.prepare(`SELECT t.project_id,
+      SUM(CASE WHEN status_is_active(t.status)=1 OR status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS total,
+      SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
     FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})${vf.sql} GROUP BY t.project_id`)
     .all(today, ...projectIds, ...vf.params) as { project_id: string; total: number; done: number; overdue: number }[];
   const pstat = new Map(projectStats.map((r) => [r.project_id, r]));
@@ -204,9 +206,10 @@ export function buildReport(
   })).sort((a, b) => b.created + b.completed - a.created - a.completed || a.name.localeCompare(b.name));
   const closedProjects = projects.filter((p) => p.status === 'CLOSED' && p.closed_at && p.closed_at >= fromIso && p.closed_at < toIso).length;
 
-  const byMember = db.prepare(`SELECT u.id, u.name, COUNT(t.id) AS total,
-      SUM(CASE WHEN t.status='DONE' THEN 1 ELSE 0 END) AS done,
-      SUM(CASE WHEN t.status<>'DONE' AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
+  const byMember = db.prepare(`SELECT u.id, u.name,
+      SUM(CASE WHEN status_is_active(t.status)=1 OR status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS total,
+      SUM(CASE WHEN status_is_done(t.status)=1 THEN 1 ELSE 0 END) AS done,
+      SUM(CASE WHEN status_is_active(t.status)=1 AND t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END) AS overdue
     FROM users u LEFT JOIN tasks t ON t.assignee_id=u.id AND t.deleted_at IS NULL AND t.archived=0 AND t.project_id IN (${inSql})${vf.sql}
     GROUP BY u.id ORDER BY total DESC`).all(today, ...projectIds, ...vf.params) as { id: string; name: string; total: number; done: number; overdue: number }[];
   const memberList = byMember.map((r) => ({
@@ -219,7 +222,7 @@ export function buildReport(
   const openTasks = db.prepare(`SELECT t.*, la.last_activity FROM tasks t
     LEFT JOIN (SELECT a.task_id, MAX(a.created_at) AS last_activity FROM activities a
       WHERE a.project_id IN (${inSql}) GROUP BY a.task_id) la ON la.task_id=t.id
-    WHERE t.deleted_at IS NULL AND t.archived=0 AND t.status<>'DONE' AND t.project_id IN (${inSql})${vf.sql}`)
+    WHERE t.deleted_at IS NULL AND t.archived=0 AND status_is_active(t.status)=1 AND t.project_id IN (${inSql})${vf.sql}`)
     .all(...projectIds, ...projectIds, ...vf.params) as Record<string, unknown>[];
   const staleCutoff = new Date(at.getTime() - 7 * 86400000).toISOString();
   const candidates: { t: Record<string, unknown>; kind: 'OVERDUE' | 'STALLED' | 'BLOCKED'; deps: string[] }[] = [];
@@ -240,7 +243,7 @@ export function buildReport(
   const openDeps = new Set<string>();
   chunked(depIds, (chunk) => {
     const ph = chunk.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT t.id FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND t.status<>'DONE' AND t.id IN (${ph})${vf.sql}`)
+    const rows = db.prepare(`SELECT t.id FROM tasks t WHERE t.deleted_at IS NULL AND t.archived=0 AND status_is_active(t.status)=1 AND t.id IN (${ph})${vf.sql}`)
       .all(...chunk, ...vf.params) as { id: string }[];
     for (const r of rows) openDeps.add(r.id);
   });

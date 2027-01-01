@@ -4,6 +4,7 @@ import { actor as currentActor, requireAdmin, asyncRoute } from '../auth.js';
 import { getConfig, saveConfig, mergeConfig, validateConfig } from '../config.js';
 import { getAiProvider, parseJsonObject } from '../ai/provider.js';
 import { guardProjectView, guardTaskView, projectRow } from '../visibility.js';
+import { isActiveStatus, isDoneStatus } from '@shared/status';
 import type { AiConfig, AiJobKind, AiJobStatus, ApiResponse } from '@shared/types';
 
 export const aiRoutes = Router();
@@ -184,8 +185,8 @@ function collectContext(kind: 'summarize_project' | 'summarize_task', projectId?
     project: { name: p?.name, description: p?.description, createdAt: p?.created_at },
     stats: {
       total: tasks.length,
-      done: tasks.filter((t) => t.status === 'DONE').length,
-      open: tasks.filter((t) => t.status !== 'DONE').length,
+      done: tasks.filter((t) => isDoneStatus(String(t.status), getConfig().task.statuses)).length,
+      open: tasks.filter((t) => isActiveStatus(String(t.status), getConfig().task.statuses)).length,
     },
     tasks,
     comments: comments.map((c) => clip(c.content, 200)),
